@@ -14,6 +14,7 @@ const defaultLabels = {
   Diamond: "钻石", Legendary: "传说", Multicast: "多重施放", Destroy: "摧毁",
   Golden: "黄金", Heavy: "沉重", Icy: "冰霜", Turbo: "加速", Shielded: "护盾", Restorative: "回复",
   Toxic: "剧毒", Fiery: "炽焰", Shiny: "闪亮", Deadly: "致命", Radiant: "辉耀", Obsidian: "黑曜",
+  Mossy: "长青", Ethereal: "空灵", Mystical: "神秘", Tiny: "微型",
 };
 let labels = defaultLabels;
 const heroGlyph = { All: "✥", Common: "✧", Vanessa: "⚓", Pygmalien: "◈", Dooley: "⚙", Mak: "✣",
@@ -180,7 +181,6 @@ function facetGroup(title, action, options, selected, mode) {
 
 function art(row, lazy) {
   const art = element("span", `art ${row.type} ${row.size}`);
-  art.dataset.tier = row.tier;
   const missing = element("span", "missing", "暂无卡图");
   const picture = (source, className) => {
     const image = element("img", className);
@@ -209,7 +209,9 @@ function art(row, lazy) {
   }
   if (row.type === "Item") {
     const frame = element("img", "frame");
-    frame.src = `art/frame-${row.tier}-${row.size ?? "Small"}.webp`;
+    const framePath = `art/frame-${row.tier}-${row.size ?? "Small"}`;
+    frame.src = `${framePath}.webp`;
+    art.style.setProperty("--frame-opening", `url("${framePath}-opening.webp")`);
     frame.alt = "";
     frame.loading = lazy ? "lazy" : "eager";
     frame.addEventListener("error", () => frame.remove(), { once: true });
@@ -227,24 +229,61 @@ function gridCard(row) {
   return card;
 }
 
-// Convert the Core merger's native TMP color and Fusion tokens to inert DOM nodes.
+const tooltipEffects = new Map([
+  ["武器", [null, "#9fabed"]], ["伤害", ["Damage", "#ff613d"]], ["灼烧", ["Burn", "#ff9b49"]],
+  ["剧毒", ["Poison", "#43cd69"]], ["毒素", ["Poison", "#43cd69"]], ["治疗", ["Health", "#aff55a"]],
+  ["生命再生量", ["Regen", "#8fe930"]], ["生命再生", ["Regen", "#8fe930"]],
+  ["护盾", ["Shield", "#f5d021"]], ["冻结", ["Freeze", "#6cd9fa"]], ["减速", ["Slowness", "#cda06e"]],
+  ["加速", ["Haste", "#45ead1"]], ["暴击率", ["CritChance", "#ff6953"]],
+  ["价值", ["CurrencyGem", "#f5d021"]], ["充能", ["Charge", "#e8c773"]], ["摧毁", ["Destroy", "#f47c60"]],
+  ["多重施放", ["Multicast", "#e2a8f3"]], ["吸血", ["Lifesteal", "#fe7ca5"]],
+  ["冷却", ["Cooldown", "#e8c773"]], ["弹药", ["Ammo", "#e8c773"]],
+]);
+const tooltipPattern = new RegExp(`([+−-]?\\d+(?:\\.\\d+)?%?)?(${[...tooltipEffects.keys()].join("|")})`, "g");
+const tooltipIcons = new Set(["Fusion", ...[...tooltipEffects.values()].map(([icon]) => icon).filter(Boolean)]);
+
+function tooltipIcon(name) {
+  const image = element("img", "tooltip-icon");
+  image.src = `art/tooltip-${name}.webp`;
+  image.alt = "";
+  return image;
+}
+
+function appendEffectText(parent, text) {
+  let cursor = 0;
+  for (const match of text.matchAll(tooltipPattern)) {
+    parent.append(text.slice(cursor, match.index));
+    const [icon, color] = tooltipEffects.get(match[2]);
+    const emphasis = element("strong", "effect-term");
+    emphasis.style.color = color;
+    if (icon) emphasis.append(tooltipIcon(icon));
+    emphasis.append(match[0]);
+    parent.append(emphasis);
+    cursor = match.index + match[0].length;
+  }
+  parent.append(text.slice(cursor));
+}
+
+// Render only supported TMP markup, and style keywords in the game's plain-text descriptions.
 function rich(text) {
   const fragment = document.createDocumentFragment();
-  const stack = [fragment];
+  const stack = [{ node: fragment }];
   for (const token of text.split(/(<[^>]+>)/g)) {
-    const parent = stack.at(-1);
+    const { node: parent, close } = stack.at(-1);
     const color = /^<color=(#[a-f\d]{6}|#[a-f\d]{8})>$/i.exec(token);
-    if (color) {
-      const span = element("span");
-      span.style.color = color[1];
+    const sprite = /^<sprite name="?([a-z]+)"?>$/i.exec(token);
+    if (color || token === "<nobr>") {
+      const span = element("span", color ? "" : "tier-values");
+      if (color) span.style.color = color[1];
       parent.append(span);
-      stack.push(span);
-    } else if (token === "</color>" && stack.length > 1) {
+      stack.push({ node: span, close: color ? "</color>" : "</nobr>" });
+    } else if (token === close) {
       stack.pop();
-    } else if (/^<sprite name="?Fusion"?>$/i.test(token)) {
-      parent.append(element("span", "fusion", "››"));
+    } else if (sprite && tooltipIcons.has(sprite[1])) {
+      // Keep tier arrows in the text flow for copy and accessibility.
+      parent.append(sprite[1] === "Fusion" ? element("span", "fusion", "››") : tooltipIcon(sprite[1]));
     } else if (!token.startsWith("<")) {
-      parent.append(document.createTextNode(token));
+      appendEffectText(parent, token);
     }
   }
   return fragment;
@@ -285,7 +324,9 @@ function inspect(row, cell) {
       const line = element("div", "enchantment");
       const effects = element("div");
       effects.append(...entry.effects.map(text => effectLine(text)));
-      line.append(element("strong", "", label(entry.name)), effects);
+      const name = element("strong", "enchantment-name", label(entry.name));
+      name.style.color = entry.color;
+      line.append(name, effects);
       list.append(line);
     }
     ui.body.append(toggle, list);

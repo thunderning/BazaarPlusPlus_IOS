@@ -18,6 +18,7 @@
     <Compile Include="$(Core)/GameState/EncounterIdsSnapshot.cs;$(Core)/GameState/TheDragonsHeroId.cs" />
     <Compile Include="$(Core)/Game/Supporters/BPPSupporterSample.cs" />
     <Compile Include="$(Core)/Game/EncounterPreview/EncounterPreviewText.cs" />
+    <Compile Include="$(Core)/Game/ItemEnchantPreview/ItemEnchantPreviewText.cs" />
     <Compile Include="$(Core)/Localization/*.cs;$(Core)/Logging/*.cs;$(Core)/Ui/*.cs" />
     <EmbeddedResource Include="$(Core)/Data/CollectionSources/collection-sources.json" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.2" />

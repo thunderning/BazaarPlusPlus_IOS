@@ -7,6 +7,7 @@ using BazaarPlusPlus.Game.CollectionPanel;
 using BazaarPlusPlus.Game.CollectionPanel.Data;
 using BazaarPlusPlus.Game.CollectionPanel.Sources;
 using BazaarPlusPlus.Game.CollectionPanel.Tooltips;
+using BazaarPlusPlus.Game.ItemEnchantPreview;
 using BazaarPlusPlus.Localization;
 
 [assembly: SupportedOSPlatform("browser")]
@@ -50,9 +51,11 @@ public static partial class Program
             effects = MergeEffects(card.Preview),
             cooldown = MergeStat(card.Preview, tier => tier.Cooldown is > 0 ? tier.Cooldown / 1000 : null),
             ammo = MergeStat(card.Preview, tier => tier.Ammo is > 0 ? tier.Ammo : null),
-            enchantments = card.Enchantments.Select(entry => new
+            enchantments = card.Enchantments.OrderBy(entry =>
+                TryFacet(entry.Key, out CardEnchantment type) ? (int)type : int.MaxValue).Select(entry => new
             {
                 name = entry.Key,
+                color = "#" + ItemEnchantPreviewText.ColorHex(entry.Key),
                 effects = MergeEffects(entry.Value),
             }).Where(entry => entry.effects.Length > 0),
         };
@@ -194,7 +197,7 @@ public static partial class Program
             .Select(id => CollectionTierTooltipTextMerger.Merge(tiers
                 .Where(tier => tier.Effects.ContainsKey(id))
                 .Select(tier => new CollectionTierTooltipText(Facet<CardTier>(tier.Tier), tier.Effects[id]))
-                .ToArray())).Where(text => !string.IsNullOrWhiteSpace(text)).ToArray();
+                .ToArray(), keepValuesTogether: true)).Where(text => !string.IsNullOrWhiteSpace(text)).ToArray();
 
     private static string MergeStat(PreviewTier[] tiers, Func<PreviewTier, double?> stat) =>
         CollectionTierTooltipTextMerger.Merge(tiers

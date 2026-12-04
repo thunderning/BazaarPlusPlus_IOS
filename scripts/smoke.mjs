@@ -136,6 +136,23 @@ try {
     await capture(`${query.toLowerCase()}-detail.png`);
     await click("#back");
   }
+  const bayonet = "6146cacd-202c-489f-88c0-f77ef3e0fda6";
+  await search("Bayonet");
+  await until(ids, values => values?.includes(bayonet), "Bayonet result");
+  await click(`[data-card-id="${bayonet}"]`);
+  await click(".enchant-toggle");
+  const enchantmentNames = await evaluate(`Array.from(document.querySelectorAll('.enchantment-name'), label =>
+    [label.textContent, getComputedStyle(label).color])`);
+  assert.deepEqual(enchantmentNames.slice(0, 3), [["致命", "rgb(244, 82, 60)"],
+    ["炽焰", "rgb(251, 148, 62)"], ["黄金", "rgb(245, 208, 33)"]]);
+  assert(enchantmentNames.some(([name, color]) => name === "长青" && color === "rgb(143, 233, 48)"));
+  await until(() => evaluate("document.querySelector('.enchantment img[src$=\"CritChance.webp\"]')?.naturalWidth"),
+    width => width > 0, "critical chance tooltip icon");
+  assert(await evaluate("getComputedStyle(document.querySelector('.inspection-art .image')).maskImage.includes('-opening.webp')"));
+  await capture("bayonet-enchantments.png");
+  await evaluate("[...document.querySelectorAll('.enchantment-name')].find(label => label.textContent === '长青').scrollIntoView()");
+  await capture("bayonet-mossy.png");
+  await click("#back");
   await search("Piranha");
   const piranha = "840b6bc5-4786-40bc-b864-cc5c2b78641a";
   const chum = "c7435ab5-dd8b-4c78-a5a4-6b2795dacaf3";

@@ -13,12 +13,17 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 import UnityPy
+from PIL import Image, ImageDraw, ImageFilter
 
 APP = "Payload/TheBazaar.app/"
 ADDRESSABLES = APP + "Data/Raw/aa/"
 HERO_SKINS = {
     "van": "Vanessa", "pyg": "Pygmalien", "doo": "Dooley", "mak": "Mak",
     "ste": "Stelle", "jul": "Jules", "kar": "Karnok", "dra": "TheDragons",
+}
+TOOLTIP_ICONS = {
+    "Ammo", "Burn", "Charge", "Cooldown", "CritChance", "CurrencyGem", "Damage", "Destroy", "Freeze",
+    "Fusion", "Haste", "Health", "Lifesteal", "Multicast", "Poison", "Regen", "Shield", "Slowness",
 }
 
 
@@ -73,6 +78,20 @@ def card_asset_names(catalog):
     return {guid: next(iter(names)) for guid, names in by_guid.items() if len(names) == 1}
 
 
+def frame_opening(image):
+    # Flood the transparent opening only. The opaque frame separates it from the exterior.
+    opening = image.getchannel("A").point(lambda value: 0 if value < 128 else 255)
+    ImageDraw.floodfill(opening, (image.width // 2, image.height // 2), 128)
+    opening = opening.point(lambda value: 255 if value == 128 else 0)
+    bounds = opening.getbbox()
+    if not bounds or bounds[0] == 0 or bounds[1] == 0 or bounds[2] == image.width or bounds[3] == image.height:
+        raise ValueError("Native card frame opening meets its outer edge")
+    # Extend the fill slightly under the opaque edge so resampling does not expose a seam.
+    mask = Image.new("RGBA", image.size)
+    mask.putalpha(opening.filter(ImageFilter.MaxFilter(5)))
+    return mask
+
+
 def extract_frames(container, save):
     sizes = {"S": "Small", "M": "Medium", "L": "Large"}
     extracted = set()
@@ -88,7 +107,9 @@ def extract_frames(container, save):
             sprite = component.read_typetree().get("m_Sprite")
             if sprite and sprite["m_FileID"] == 0:
                 image = component.assetsfile.objects[sprite["m_PathID"]].read().image
-                save(image, f"frame-{frame[1]}-{sizes[frame[2]]}")
+                name = f"frame-{frame[1]}-{sizes[frame[2]]}"
+                save(image, name)
+                save(frame_opening(image), f"{name}-opening")
                 extracted.add(frame.groups())
                 break
     if len(extracted) != 15:
@@ -124,6 +145,15 @@ def extract_art(ipa, rows, identities, output):
                 by_asset[assets[row["artKey"].lower()]].append(row)
         environment = UnityPy.Environment()
         bundles = {}
+        icon_bundle = next(name for name in source.namelist() if PurePosixPath(name).name == "fonts_assets_all.bundle")
+        icons = UnityPy.load(source.read(icon_bundle))
+        found_icons = set()
+        for pointer in icons.objects:
+            if pointer.type.name == "Sprite" and (name := pointer.peek_name()) in TOOLTIP_ICONS:
+                save(pointer.read().image, f"tooltip-{name}", 96)
+                found_icons.add(name)
+        if found_icons != TOOLTIP_ICONS:
+            raise ValueError(f"Missing tooltip sprites: {TOOLTIP_ICONS - found_icons}")
         for name in source.namelist():
             base = PurePosixPath(name).name
             if re.fullmatch(r"(card_(?!vfx_)[\w]+|skills|cardframes|[\w]*achievements[\w]*)_assets_all\.bundle", base):
