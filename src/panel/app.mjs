@@ -23,6 +23,7 @@ const storageKey = "bazaar.catalog.hero";
 const native = globalThis.webkit?.messageHandlers?.catalog;
 let core, data, rows, model, portraits, focusedCard, searchTimer, composing = false, more = false, selector = "";
 let seed, revision, refreshing = false;
+const missingLiveArt = new Set();
 
 function element(tag, className = "", text = "") {
   const node = document.createElement(tag);
@@ -172,16 +173,30 @@ function art(row, lazy) {
   const art = element("span", `art ${row.type} ${row.size}`);
   art.dataset.tier = row.tier;
   const missing = element("span", "missing", "暂无卡图");
-  if (row.art) {
-    const image = element("img", "image");
-    image.src = row.art;
+  const picture = (source, className) => {
+    const image = element("img", className);
     image.alt = lazy ? "" : row.name;
     image.loading = lazy ? "lazy" : "eager";
     image.decoding = "async";
-    image.addEventListener("error", () => image.replaceWith(missing), { once: true });
-    art.append(image);
-  } else {
-    art.append(missing);
+    image.src = source;
+    return image;
+  };
+  const fallback = row.art ? picture(row.art, "image") : missing;
+  fallback.addEventListener("error", () => fallback.replaceWith(missing), { once: true });
+  art.append(fallback);
+  if (row.currentArt && (!lazy || !missingLiveArt.has(row.currentArt))) {
+    const current = picture(row.currentArt, "image live-image");
+    current.addEventListener("load", () => {
+      missingLiveArt.delete(row.currentArt);
+      fallback.remove();
+      missing.remove();
+      current.classList.add("loaded");
+    }, { once: true });
+    current.addEventListener("error", () => {
+      missingLiveArt.add(row.currentArt);
+      current.remove();
+    }, { once: true });
+    art.append(current);
   }
   if (row.type === "Item") {
     const frame = element("img", "frame");
@@ -331,7 +346,7 @@ async function refreshCatalog(initial = false) {
     if (unchanged) sourceStatus("");
     if (preview || unchanged) return;
     if (!initial && (ui.catalog.hidden || ui.inspection.open || composing)) return;
-    const input = liveCatalog(seed, snapshot);
+    const input = liveCatalog(seed, snapshot, version);
     const serialized = JSON.stringify(input);
     if (!initial) {
       if (searchTimer !== undefined) {
@@ -342,6 +357,7 @@ async function refreshCatalog(initial = false) {
       model = JSON.parse(core.Refresh(serialized));
     }
     setCatalog(input, serialized);
+    missingLiveArt.clear();
     revision = version;
     sourceStatus("");
     if (!initial) {

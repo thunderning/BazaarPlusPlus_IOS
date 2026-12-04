@@ -1,5 +1,6 @@
 #import "CatalogServer.h"
 #import "GameCatalog.h"
+#import "CatalogArtwork.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -27,7 +28,8 @@ static void Respond(int client, NSString *status, NSString *type, NSData *body, 
         SendAll(client, body.bytes, body.length);
 }
 
-static void Serve(int client, NSString *directory, NSString *prefix, NSString *authority, GameCatalog *catalog) {
+static void Serve(int client, NSString *directory, NSString *prefix, NSString *authority,
+                  GameCatalog *catalog, CatalogArtwork *artwork) {
     struct timeval timeout = {4, 0};
     int enabled = 1;
     setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
@@ -72,6 +74,21 @@ static void Serve(int client, NSString *directory, NSString *prefix, NSString *a
                 Respond(client, body ? @"200 OK" : @"304 Not Modified", @"application/json",
                         body ?: NSData.data, head, revision);
             }
+            return;
+        }
+        if ([relative hasPrefix:@"current-art/"]) {
+            NSArray<NSString *> *components = [relative componentsSeparatedByString:@"/"];
+            if (!head && components.count == 3 && [[NSUUID alloc] initWithUUIDString:components[1]] &&
+                [[NSUUID alloc] initWithUUIDString:components[2]]) {
+                BOOL skill = NO;
+                NSString *key = [catalog artKeyForCard:components[2] revision:components[1] skill:&skill];
+                NSData *image = key ? [artwork imageForKey:key skill:skill revision:components[1]] : nil;
+                if (image) {
+                    Respond(client, @"200 OK", @"image/png", image, NO, components[1]);
+                    return;
+                }
+            }
+            Respond(client, @"404 Not Found", @"text/plain", NSData.data, head, nil);
             return;
         }
         if ([relative rangeOfString:@"^[A-Za-z0-9_./-]+$" options:NSRegularExpressionSearch].location != NSNotFound &&
@@ -121,6 +138,7 @@ static void Serve(int client, NSString *directory, NSString *prefix, NSString *a
     dispatch_queue_t requests = dispatch_queue_create("bpp.catalog.requests", DISPATCH_QUEUE_CONCURRENT);
     dispatch_semaphore_t limit = dispatch_semaphore_create(16);
     GameCatalog *catalog = [GameCatalog new];
+    CatalogArtwork *artwork = [CatalogArtwork new];
     _listener = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)listener, 0, queue);
     dispatch_source_set_event_handler(_listener, ^{
         int client;
@@ -132,7 +150,7 @@ static void Serve(int client, NSString *directory, NSString *prefix, NSString *a
             int connection = client;
             dispatch_async(requests, ^{
                 @autoreleasepool {
-                    Serve(connection, directory, prefix, authority, catalog);
+                    Serve(connection, directory, prefix, authority, catalog, artwork);
                     close(connection);
                     dispatch_semaphore_signal(limit);
                 }

@@ -157,6 +157,7 @@ input::placeholder { color: #a59174; }
   background: #39251a;
   box-shadow: 0 0 0 2px #201710, inset 0 0 8px #100a03;
 }
+.art .live-image:not(.loaded) { opacity: 0; }
 .art.Medium .image, .art.Medium .missing { aspect-ratio: 3 / 4; }
 .art.Large .image, .art.Large .missing { aspect-ratio: 1; }
 .art.Skill .image, .art.Skill .missing {

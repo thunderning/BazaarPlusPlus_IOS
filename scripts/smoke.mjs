@@ -149,6 +149,10 @@ try {
   await click(`[data-card-id="${sharpenedSteel}"]`);
   assert.equal(await text("#card-name"), "钢铁磨砺");
   assert.match(await text(".detail-body"), /3.*6.*9.*12%/);
+  if (mode === "--live") {
+    await until(() => evaluate("document.querySelector('.inspection-art .live-image.loaded')?.naturalWidth"),
+      width => width > 0, "skill artwork");
+  }
   await capture("skill-detail.png");
   await click("#back");
   let hotReload;
@@ -166,13 +170,20 @@ try {
     assert.equal(await evaluate("document.querySelector('#search').value"), "Piranha");
     await click(`[data-card-id="${newCard}"]`);
     assert.equal(await text("#card-name"), "新食人鱼");
-    assert.equal(await text(".inspection-art .missing"), "暂无卡图");
+    const currentImage = ".inspection-art .live-image.loaded";
+    const imagePath = selector => evaluate(`document.querySelector(${JSON.stringify(selector)})?.currentSrc`);
+    const originalArt = await until(() => imagePath(currentImage), path => path?.endsWith(newCard), "new card artwork");
     await click("#back");
     await click(`[data-card-id="${piranha}"]`);
     assert.match(await text(".detail-body"), /37伤害/);
     await capture("refreshed-item.png");
     await click("#back");
-    hotReload = { added: newCard, removed: chum, changed: piranha, damage: 37, preservedQuery: true };
+    const artworkUpdate = await fetch(new URL("./test/revise-art", url), { method: "POST" });
+    assert.equal(artworkUpdate.status, 204);
+    const currentGridArt = `[data-card-id="${newCard}"] .live-image.loaded`;
+    await until(() => imagePath(currentGridArt),
+      path => path?.endsWith(newCard) && path !== originalArt, "art-only update", 20000);
+    hotReload = { added: newCard, removed: chum, changed: piranha, damage: 37, preservedQuery: true, artwork: true };
   }
   await click("#close");
   assert.equal(await evaluate("document.querySelector('#catalog').hidden"), true);

@@ -21,6 +21,20 @@ static NSArray<NSString *> *CacheRevision(NSString *directory) {
     return revision;
 }
 
+static NSArray<NSString *> *ArtworkRevision(NSString *documents) {
+    NSString *directory = [documents stringByAppendingPathComponent:@"com.unity.addressables"];
+    NSArray<NSString *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:nil];
+    NSMutableArray<NSString *> *revisions = [NSMutableArray array];
+    for (NSString *file in [files sortedArrayUsingSelector:@selector(compare:)]) {
+        if ([file.pathExtension isEqual:@"hash"] || [file.pathExtension isEqual:@"bin"] ||
+            [file.pathExtension isEqual:@"json"]) {
+            [revisions addObject:file];
+            [revisions addObject:FileRevision([directory stringByAppendingPathComponent:file])];
+        }
+    }
+    return revisions;
+}
+
 static BOOL Query(NSString *path, const char *sql, BOOL (^consume)(sqlite3_stmt *)) {
     sqlite3 *db = NULL;
     sqlite3_stmt *statement = NULL;
@@ -48,7 +62,7 @@ static NSString *ColumnText(sqlite3_stmt *statement, int index) {
                                           encoding:NSUTF8StringEncoding] : nil;
 }
 
-static NSData *ReadSnapshot(NSString *directory, BOOL hasTranslations) {
+static NSData *ReadSnapshot(NSString *directory, BOOL hasTranslations, NSMutableDictionary *artKeys) {
     NSMutableArray *templates = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSString *> *translations = [NSMutableDictionary dictionary];
     NSString *dbPath = [directory stringByAppendingPathComponent:@"GameData.db"];
@@ -72,6 +86,11 @@ static NSData *ReadSnapshot(NSString *directory, BOOL hasTranslations) {
                 if (card[key]) projection[key] = card[key];
             }
             [templates addObject:projection];
+            id key = card[@"ArtKey"];
+            if ([key isKindOfClass:NSString.class] && [key length] > 0 && [key length] <= 250 &&
+                ![card[@"SpawningEligibility"] isEqual:@"Never"]) {
+                artKeys[[card[@"Id"] lowercaseString]] = @[key, @([type isEqual:@"TCardSkill"])];
+            }
             count++;
         } else if ([card[@"ArtKey"] isKindOfClass:NSString.class]) {
             id localization = card[@"Localization"];
@@ -99,7 +118,9 @@ static NSData *ReadSnapshot(NSString *directory, BOOL hasTranslations) {
 
 @implementation GameCatalog {
     NSArray<NSString *> *_fileRevision;
+    NSArray<NSString *> *_artworkRevision;
     NSData *_snapshot;
+    NSDictionary<NSString *, NSArray *> *_artKeys;
     NSString *_revision;
 }
 
@@ -110,20 +131,35 @@ static NSData *ReadSnapshot(NSString *directory, BOOL hasTranslations) {
         if (!documents) return nil;
         NSString *directory = [documents stringByAppendingPathComponent:@"prod/cache"];
         NSArray<NSString *> *before = CacheRevision(directory);
+        NSArray<NSString *> *artwork = ArtworkRevision(documents);
         if ([before[0] isEqual:@"-"]) return nil;
-        if ([before[2] isEqual:@"-"] && [before[6] isEqual:@"-"] && [_fileRevision isEqual:before]) {
+        if ([before[2] isEqual:@"-"] && [before[6] isEqual:@"-"] && [_fileRevision isEqual:before] &&
+            [_artworkRevision isEqual:artwork]) {
             *currentRevision = _revision;
             return [revision isEqual:_revision] ? nil : _snapshot;
         }
-        NSData *data = ReadSnapshot(directory, ![before[4] isEqual:@"-"]);
-        if (!data || ![before isEqual:CacheRevision(directory)]) return nil;
-        if (![_snapshot isEqual:data]) {
+        NSMutableDictionary *artKeys = [NSMutableDictionary dictionary];
+        NSData *data = ReadSnapshot(directory, ![before[4] isEqual:@"-"], artKeys);
+        if (!data || ![before isEqual:CacheRevision(directory)] || ![artwork isEqual:ArtworkRevision(documents)]) return nil;
+        if (![_snapshot isEqual:data] || ![_artworkRevision isEqual:artwork]) {
             _revision = NSUUID.UUID.UUIDString;
             _snapshot = data;
+            _artKeys = artKeys;
         }
         _fileRevision = before;
+        _artworkRevision = artwork;
         *currentRevision = _revision;
         return [revision isEqual:_revision] ? nil : _snapshot;
+    }
+}
+
+- (NSString *)artKeyForCard:(NSString *)cardID revision:(NSString *)revision skill:(BOOL *)skill {
+    @synchronized (self) {
+        if (![_revision isEqual:revision]) return nil;
+        NSArray *entry = _artKeys[cardID.lowercaseString];
+        if (!entry) return nil;
+        *skill = [entry[1] boolValue];
+        return entry[0];
     }
 }
 @end

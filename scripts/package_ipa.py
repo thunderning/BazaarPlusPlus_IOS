@@ -44,7 +44,7 @@ def platform_version(commands):
 
 def build_host(sdk, llvm, stage, version, marker):
     objects = []
-    for filename in ("Launcher.m", "CatalogServer.m", "GameCatalog.m"):
+    for filename in ("Launcher.m", "CatalogServer.m", "GameCatalog.m", "CatalogArtwork.m"):
         obj = stage / (filename + ".o")
         subprocess.run([
             str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{version[0]}",
@@ -96,6 +96,7 @@ def package(args):
         "build": marker, "game": "1.0.10 (13334)", "sourceRevision": source_revision,
         "coreRevision": inputs["coreRevision"], "catalogSha256": digest(catalog_path),
         "catalogSource": "game-cache-with-bundled-fallback",
+        "artworkSource": "unity-addressables-with-bundled-fallback",
         "addressablesCatalog": catalog["catalogHash"], "cards": len(catalog["cards"]),
         "excludedWithoutArt": catalog["excludedWithoutArt"],
         "gameDataSha256": catalog["gameDataSha256"], "translationSha256": catalog["translationSha256"],

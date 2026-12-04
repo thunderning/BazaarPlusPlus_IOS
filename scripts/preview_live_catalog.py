@@ -14,6 +14,7 @@ from uuid import uuid4
 PIRANHA = "840b6bc5-4786-40bc-b864-cc5c2b78641a"
 CHUM = "c7435ab5-dd8b-4c78-a5a4-6b2795dacaf3"
 NEW_CARD = "5ba93d88-4cd0-4d5b-9d89-7589604bec05"
+SKILL = "813b4dd8-3fd3-4824-be6e-bce2b1f175a3"
 TRANSLATION = "catalog-refresh-fixture"
 
 
@@ -22,6 +23,7 @@ class Fixture:
         self.lock = Lock()
         self.revision = str(uuid4())
         self.updated = False
+        self.replaced_art = False
         self.game = work / "GameData.db"
         self.zh = work / "zh-CN.bytes"
         for original, copy in ((source / "GameData.db", self.game), (source / "translations/zh-CN.bytes", self.zh)):
@@ -61,6 +63,25 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*args, **kwargs)
 
     def do_GET(self):
+        if self.path.startswith("/current-art/"):
+            with self.fixture.lock:
+                current = f"/current-art/{self.fixture.revision}/"
+                if self.path == current + SKILL:
+                    card = SKILL
+                elif self.path == current + NEW_CARD and self.fixture.updated:
+                    card = "6146cacd-202c-489f-88c0-f77ef3e0fda6" if self.fixture.replaced_art else PIRANHA
+                else:
+                    card = None
+            if card is None:
+                self.send_error(404)
+                return
+            data = (Path(self.directory) / "art" / f"{card}.webp").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/webp")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path != "/current-catalog.json":
             return super().do_GET()
         with self.fixture.lock:
@@ -76,11 +97,15 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(data)
 
     def do_POST(self):
-        if self.path != "/test/revise":
-            self.send_error(404)
-            return
         with self.fixture.lock:
-            self.fixture.update()
+            if self.path == "/test/revise":
+                self.fixture.update()
+            elif self.path == "/test/revise-art" and self.fixture.updated:
+                self.fixture.replaced_art = True
+                self.fixture.revision = str(uuid4())
+            else:
+                self.send_error(404)
+                return
         self.send_response(204)
         self.end_headers()
 

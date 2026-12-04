@@ -136,7 +136,7 @@ export function projectTemplates(templates, translations) {
   return { cards, identities };
 }
 
-export function liveCatalog(seed, snapshot) {
+export function liveCatalog(seed, snapshot, revision) {
   const { cards, identities } = projectTemplates(snapshot.templates, snapshot.translations);
   if (!cards.some(card => !card.never && card.artKey)) throw new Error("游戏缓存没有可用卡牌");
   const labels = { ...seed.labels };
@@ -145,6 +145,9 @@ export function liveCatalog(seed, snapshot) {
     if (translation && !translation.includes("<")) labels[name] = translation;
   }
   const art = new Map(seed.cards.filter(card => card.art).map(card => [card.artKey.toLowerCase(), card.art]));
-  for (const card of cards) card.art = art.get(card.artKey.toLowerCase());
+  for (const card of cards) {
+    card.art = art.get(card.artKey.toLowerCase());
+    card.currentArt = `current-art/${encodeURIComponent(revision)}/${encodeURIComponent(card.id)}`;
+  }
   return { cards, identities, labels, portraits: seed.portraits };
 }
