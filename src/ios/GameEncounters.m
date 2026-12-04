@@ -131,6 +131,7 @@ static BOOL WriteText(Object *label, NSString *text) {
 @property(nonatomic) NSString *original;
 @property(nonatomic) NSString *rendered;
 @property(nonatomic) NSMutableArray<NSDictionary *> *samples;
+@property(nonatomic) NSString *status;
 @end
 
 @implementation EncounterTooltip
@@ -144,6 +145,12 @@ static BOOL WriteText(Object *label, NSString *text) {
     NSData *record = [NSJSONSerialization dataWithJSONObject:@{@"build": @BPP_BUILD_MARKER, @"samples": self.samples}
         options:NSJSONWritingPrettyPrinted error:nil];
     [record writeToURL:[caches URLByAppendingPathComponent:@"BPPEncounterTooltips.json"] atomically:YES];
+}
+
+- (void)observe:(NSString *)status {
+    if ([self.status isEqual:status]) return;
+    self.status = status;
+    [self record:status query:nil preview:nil];
 }
 
 - (void)startWorker {
@@ -172,10 +179,12 @@ static BOOL WriteText(Object *label, NSString *text) {
 }
 
 - (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self record:@"worker-load-error" query:nil preview:error.localizedDescription];
     [self resetWorker:view];
 }
 
 - (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self record:@"worker-load-error" query:nil preview:error.localizedDescription];
     [self resetWorker:view];
 }
 
@@ -220,10 +229,15 @@ static BOOL WriteText(Object *label, NSString *text) {
 }
 
 - (void)update {
-    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || !BindEncounterAPI()) return;
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (!BindEncounterAPI()) {
+        [self observe:@"unity-unavailable"];
+        return;
+    }
     NSString *role = EncounterRole();
     if (!role) {
         [self clear];
+        [self observe:@"outside-encounter"];
         return;
     }
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -231,22 +245,46 @@ static BOOL WriteText(Object *label, NSString *text) {
 
     ClassInfo *data = FindClass("TheBazaar", "Data");
     Object *parent = StaticProperty(data, "TooltipParentComponent");
-    Object *controller = Get(parent, "get_CardTooltipController");
-    Object *card = Get(controller, "get_CurrentCard");
-    NSString *type = EnumName(Get(card, "get_Type"));
-    if (![type isEqual:@"EventEncounter"] && ![type isEqual:@"EncounterStep"]) {
+    Object *controller = NULL;
+    Object *label = NULL;
+    NSString *idString = nil;
+    NSString *text = nil;
+    BOOL hasCard = NO;
+    BOOL hasEvent = NO;
+    ClassInfo *behaviour = FindClass("UnityEngine", "Behaviour");
+    ClassInfo *tmpText = FindClass("TMPro", "TMP_Text");
+    const char *getters[] = {"get_CardTooltipController", "get_SecondaryCardTooltipController", "get_AuxiliaryTooltipController"};
+    for (size_t index = 0; parent && index < sizeof(getters) / sizeof(*getters); index++) {
+        Object *candidate = Get(parent, getters[index]);
+        Object *card = Get(candidate, "get_CurrentCard") ?: Get(Get(candidate, "get_CurrentTooltipData"), "get_CardInstance");
+        if (!card) continue;
+        hasCard = YES;
+        ClassInfo *cardType = unity.object_get_class(card);
+        const char *className = game.class_get_name(cardType) ?: "";
+        if (strcmp(className, "EventEncounterCard") && strcmp(className, "EncounterStepCard")) {
+            NSString *kind = EnumName(Get(card, "get_Type"));
+            if (![kind isEqual:@"EventEncounter"] && ![kind isEqual:@"EncounterStep"]) continue;
+        }
+        hasEvent = YES;
+        Object *textLabel = PassiveText(candidate);
+        if (!textLabel || !tmpText || !unity.class_is_assignable_from(tmpText, unity.object_get_class(textLabel))) continue;
+        Object *active = Call(Method(behaviour, "get_isActiveAndEnabled", 0), textLabel, NULL, NULL);
+        if (!active || !*(const bool *)unity.object_unbox(active)) continue;
+        NSString *visible = ManagedString(Call(Method(tmpText, "get_text", 0), textLabel, NULL, NULL));
+        NSString *templateID = TemplateID(Get(card, "get_TemplateId"));
+        if (!visible.length || !templateID) continue;
+        controller = candidate;
+        label = textLabel;
+        text = visible;
+        idString = templateID;
+        break;
+    }
+    if (!label) {
         [self clear];
+        [self observe:!parent ? @"tooltip-parent-unavailable" : !hasCard ? @"no-active-card" : !hasEvent ? @"other-card" : @"event-text-unavailable"];
         return;
     }
-
-    Object *label = PassiveText(controller);
-    Object *active = Get(label, "get_isActiveAndEnabled");
-    NSString *text = active && *(const bool *)unity.object_unbox(active) ? ManagedString(Get(label, "get_text")) : nil;
-    NSString *idString = TemplateID(Get(card, "get_TemplateId"));
-    if (!text.length || !idString) {
-        [self clear];
-        return;
-    }
+    [self observe:@"event-tooltip-found"];
     BOOL hasPreview = self.label && unity.gchandle_get_target(self.label) == label && [text isEqual:self.rendered];
     NSString *nativeText = hasPreview ? self.original : text;
 
@@ -268,7 +306,7 @@ static BOOL WriteText(Object *label, NSString *text) {
     self.label = unity.gchandle_new(label, false);
     self.original = nativeText;
     self.rendered = combined;
-    Object *rect = Get(controller, "get_PositioningRectTransform");
+    Object *rect = Get(controller, "get_PositioningRectTransform") ?: Get(controller, "get_TooltipRectTransform");
     if (rect) {
         void *args[] = {rect};
         Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "MarkLayoutForRebuild", 1), NULL, args, NULL);
