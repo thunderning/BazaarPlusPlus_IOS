@@ -103,21 +103,35 @@ static NSString *EncounterRole(void) {
     return nil;
 }
 
-static Object *PassiveText(Object *controller) {
+static Object *PassiveEffect(Object *controller) {
+    if (!controller) return NULL;
     ClassInfo *controllerType = FindClass("TheBazaar.UI.Tooltips", "CardTooltipController");
     FieldInfo *passive = controllerType ? unity.class_get_field_from_name(controllerType, "passiveEffectText") : NULL;
-    Object *effect = passive ? unity.field_get_value_object(passive, controller) : NULL;
+    return passive ? unity.field_get_value_object(passive, controller) : NULL;
+}
+
+static Object *PassiveText(Object *effect) {
     if (!effect) return NULL;
     FieldInfo *text = unity.class_get_field_from_name(unity.object_get_class(effect), "textObject");
     return text ? unity.field_get_value_object(text, effect) : NULL;
 }
 
-static BOOL WriteText(Object *label, NSString *text) {
-    ClassInfo *type = FindClass("TMPro", "TMP_Text");
-    if (!label || !type || !unity.class_is_assignable_from(type, unity.object_get_class(label))) return NO;
+static BOOL WriteText(Object *controller, NSString *text) {
+    Object *effect = PassiveEffect(controller);
+    if (!effect) return NO;
+    ClassInfo *type = unity.object_get_class(effect);
     void *args[] = {unity.string_new(text.UTF8String)};
     BOOL success = NO;
-    if (args[0]) Call(Method(type, "set_text", 1), label, args, &success);
+    if (args[0]) Call(Method(type, "SetText", 1), effect, args, &success);
+    if (!success) return NO;
+    Call(Method(type, "ForceRebuildLayout", 0), effect, NULL, NULL);
+    Object *rect = Get(controller, "get_PositioningRectTransform") ?: Get(controller, "get_TooltipRectTransform");
+    if (rect) {
+        void *rectArgs[] = {rect};
+        Call(Method(FindClass("UnityEngine", "Canvas"), "ForceUpdateCanvases", 0), NULL, NULL, NULL);
+        Call(Method(FindClass("TheBazaar.Utilities", "TempoUIUtility"), "ForceRebuildRecursive", 1), NULL, rectArgs, NULL);
+        Call(Method(unity.object_get_class(controller), "KeepTooltipWithinBounds", 0), controller, NULL, NULL);
+    }
     return success;
 }
 
@@ -130,9 +144,10 @@ static BOOL WriteText(Object *label, NSString *text) {
 @property(nonatomic) NSTimeInterval resolvedAt;
 @property(nonatomic) NSDictionary *query;
 @property(nonatomic) NSString *preview;
-@property(nonatomic) GCHandle label;
+@property(nonatomic) GCHandle controller;
 @property(nonatomic) NSString *original;
 @property(nonatomic) NSString *rendered;
+@property(nonatomic) NSString *composed;
 @property(nonatomic) NSMutableArray<NSDictionary *> *samples;
 @property(nonatomic) NSString *status;
 @end
@@ -221,13 +236,15 @@ static BOOL WriteText(Object *label, NSString *text) {
 }
 
 - (void)clear {
-    if (!self.label) return;
-    Object *label = unity.gchandle_get_target(self.label);
-    if ([ManagedString(Get(label, "get_text")) isEqual:self.rendered]) WriteText(label, self.original);
-    unity.gchandle_free(self.label);
-    self.label = 0;
+    if (!self.controller) return;
+    Object *controller = unity.gchandle_get_target(self.controller);
+    Object *label = PassiveText(PassiveEffect(controller));
+    if ([ManagedString(Get(label, "get_text")) isEqual:self.rendered]) WriteText(controller, self.original);
+    unity.gchandle_free(self.controller);
+    self.controller = 0;
     self.original = nil;
     self.rendered = nil;
+    self.composed = nil;
     [self record:@"clear" query:nil preview:nil];
 }
 
@@ -269,7 +286,7 @@ static BOOL WriteText(Object *label, NSString *text) {
             if (![kind isEqual:@"EventEncounter"] && ![kind isEqual:@"EncounterStep"]) continue;
         }
         hasEvent = YES;
-        Object *textLabel = PassiveText(candidate);
+        Object *textLabel = PassiveText(PassiveEffect(candidate));
         if (!textLabel || !tmpText || !unity.class_is_assignable_from(tmpText, unity.object_get_class(textLabel))) continue;
         Object *active = Call(Method(behaviour, "get_isActiveAndEnabled", 0), textLabel, NULL, NULL);
         if (!active || !*(const bool *)unity.object_unbox(active)) continue;
@@ -288,7 +305,7 @@ static BOOL WriteText(Object *label, NSString *text) {
         return;
     }
     [self observe:@"event-tooltip-found"];
-    BOOL hasPreview = self.label && unity.gchandle_get_target(self.label) == label && [text isEqual:self.rendered];
+    BOOL hasPreview = self.controller && unity.gchandle_get_target(self.controller) == controller && [text isEqual:self.rendered];
     NSString *nativeText = hasPreview ? self.original : text;
 
     Object *run = StaticProperty(data, "Run");
@@ -300,20 +317,18 @@ static BOOL WriteText(Object *label, NSString *text) {
 
     BOOL resolved = [self.query isEqual:query];
     if (!resolved || now - self.resolvedAt >= 5) [self request:query at:now];
-    NSString *combined = resolved && self.preview.length && self.preview.length <= 8192 ?
-        [NSString stringWithFormat:@"%@\n<size=85%%>%@</size>", nativeText, self.preview] : nil;
-    if (hasPreview && [combined isEqual:text]) return;
+    NSString *preview = [[self.preview stringByReplacingOccurrencesOfString:@"<line-height=1.4em>" withString:@"<line-height=1.2em>"]
+        stringByReplacingOccurrencesOfString:@"<line-height=1.9em>" withString:@"<line-height=1.35em>"];
+    NSString *combined = resolved && preview.length && preview.length <= 8192 ?
+        [NSString stringWithFormat:@"%@\n<size=85%%>%@</size>", nativeText, preview] : nil;
+    if (hasPreview && [combined isEqual:self.composed]) return;
     [self clear];
-    if (!combined || !WriteText(label, combined)) return;
+    if (!combined || !WriteText(controller, combined)) return;
 
-    self.label = unity.gchandle_new(label, false);
+    self.controller = unity.gchandle_new(controller, false);
     self.original = nativeText;
-    self.rendered = combined;
-    Object *rect = Get(controller, "get_PositioningRectTransform") ?: Get(controller, "get_TooltipRectTransform");
-    if (rect) {
-        void *args[] = {rect};
-        Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "MarkLayoutForRebuild", 1), NULL, args, NULL);
-    }
+    self.composed = combined;
+    self.rendered = ManagedString(Get(label, "get_text")) ?: combined;
     [self record:@"append" query:query preview:self.preview];
 }
 @end
