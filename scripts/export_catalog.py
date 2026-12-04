@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import struct
+import subprocess
 import sys
 import warnings
 from collections import Counter, defaultdict
@@ -16,22 +17,9 @@ from PIL import Image, ImageDraw
 
 APP = "Payload/TheBazaar.app/"
 ADDRESSABLES = APP + "Data/Raw/aa/"
-TIERS = ("Bronze", "Silver", "Gold", "Diamond", "Legendary")
-HEROES = {"Hero8": "TheDragons"}
 HERO_SKINS = {
     "van": "Vanessa", "pyg": "Pygmalien", "doo": "Dooley", "mak": "Mak",
     "ste": "Stelle", "jul": "Jules", "kar": "Karnok", "dra": "TheDragons",
-}
-TIME = {"FreezeAmount", "HasteAmount", "SlowAmount", "ChargeAmount", "CooldownMax"}
-ACTION_ATTRIBUTES = {
-    "TActionPlayerDamage": "DamageAmount",
-    "TActionPlayerHeal": "HealAmount",
-    "TActionPlayerShieldApply": "ShieldApplyAmount",
-    "TActionPlayerPoisonApply": "PoisonApplyAmount",
-    "TActionPlayerBurnApply": "BurnApplyAmount",
-    "TActionPlayerRegenApply": "RegenApplyAmount",
-    "TActionPlayerTempoApply": "TempoApplyAmount",
-    **{f"TActionCard{name}": f"{name}Amount" for name in ("Freeze", "Charge", "Haste", "Slow")},
 }
 
 
@@ -40,172 +28,15 @@ def database(path, select):
         yield from conn.execute(select)
 
 
-def localized(text, translations):
-    text = text or {}
-    original = text.get("Text") or ""
-    return translations.get(text.get("Key")) or original
-
-
-def effect_texts(localization, translations):
-    return [localized(entry["Content"], translations) for entry in localization.get("Tooltips") or []]
-
-
-def mechanics(card, hidden):
-    names = set()
-
-    def inspect(effect, children):
-        kind = effect.get("$type")
-        if effect.get("AttributeType") == "Multicast" and kind in (
-            "TActionCardModifyAttribute", "TAuraActionCardModifyAttribute"
-        ):
-            names.add("Multicast")
-        if kind in (
-            "TActionCardDestroy", "TActionCardRepair", "TActionCardTransformDestroyed",
-            "TTriggerOnBeforeCardDestroyed", "TTriggerOnCardDestroyed", "TTriggerOnCardPerformedDestruction",
-        ):
-            names.add("Destroy")
-        for child in effect.get(children) or []:
-            inspect(child, children)
-
-    for tier in card["Tiers"].values():
-        attributes = tier.get("Attributes") or {}
-        if attributes.get("Multicast", 0) > 1:
-            names.add("Multicast")
-        if attributes.get("DestroyImmunity", 0) > 0:
-            names.add("Destroy")
-        if attributes.get("Lifesteal", 0) > 0 and card["Type"] == "Item":
-            hidden.add("Lifesteal")
-        for ids, section in (("AbilityIds", "Abilities"), ("AuraIds", "Auras")):
-            for effect_id in tier.get(ids) or []:
-                effect = (card.get(section) or {}).get(effect_id) or {}
-                inspect(effect.get("Action") or {}, "Actions")
-                inspect(effect.get("Trigger") or {}, "Triggers")
-    return sorted(names)
-
-
-def static_value(value, attributes):
-    if value.get("$type") == "TFixedValue":
-        return value.get("Value")
-    if (value.get("$type") not in ("TReferenceValueCardAttribute", "TReferenceValueCardAttributeUnscaled")
-            or (value.get("Target") or {}).get("$type") != "TTargetCardSelf"):
-        return None
-    number = attributes.get(value.get("AttributeType"))
-    if number is None:
-        return None
-    modifier = value.get("Modifier") or {}
-    if not modifier:
-        return number
-    scalar = static_value(modifier.get("Value") or {}, attributes)
-    mode = modifier.get("ModifyMode")
-    if scalar is None or mode not in ("Add", "Multiply"):
-        return None
-    result = number + scalar if mode == "Add" else number * scalar
-    return round(result) if value.get("ShouldRound") else result
-
-
-def resolve_values(text, attributes, card, enchantment):
-    def substitute(match):
-        section = {"ability": "Abilities", "aura": "Auras"}[match[1]]
-        effect_id, _, accessor = match[2].partition(".")
-        effect = (enchantment.get(section) or {}).get(effect_id) or (card.get(section) or {}).get(effect_id) or {}
-        action = effect.get("Action") or {}
-        value = action.get("Value") or action.get("ReferenceValue") or {}
-        attribute = ACTION_ATTRIBUTES.get(action.get("$type")) or action.get("AttributeType")
-        if accessor == "mod":
-            number = static_value((value.get("Modifier") or {}).get("Value") or {}, attributes)
-            attribute = None
-        elif accessor == "targets":
-            number = static_value(action.get("TargetCount") or {}, attributes)
-            if number is None and attribute and attribute.endswith("Amount"):
-                number = attributes.get(attribute.removesuffix("Amount") + "Targets")
-            attribute = None
-        elif accessor:
-            number = None
-        elif value:
-            number = static_value(value, attributes)
-        else:
-            number = attributes.get(attribute)
-        if number is None:
-            return "?"
-        return f"{number / 1000 if attribute in TIME else number:g}"
-
-    return re.sub(r"\{(ability|aura)\.([^}]+)\}", substitute, text)
-
-
-def preview(card, localization, translations, enchantment=None):
-    effects = effect_texts(localization, translations)
-    if not effects and not enchantment:
-        description = localized(localization.get("Description"), translations)
-        effects = [description] if description else []
-    attributes = {}
-    output = []
-    for tier in TIERS:
-        if tier not in card["Tiers"]:
-            continue
-        data = card["Tiers"][tier]
-        attributes.update(data.get("Attributes") or {})
-        values = attributes | ((enchantment or {}).get("Attributes") or {})
-        indices = data.get("TooltipIds")
-        if enchantment is not None or indices is None or not localization.get("Tooltips"):
-            indices = range(len(effects))
-        output.append({
-            "tier": tier, "cooldown": values.get("CooldownMax"), "ammo": values.get("AmmoMax"),
-            "effects": {str(i): resolve_values(effects[i], values, card, enchantment or {})
-                        for i in indices if 0 <= i < len(effects)},
-        })
-    return output
-
-
 def catalog_rows(cache):
     translations = dict(database(cache / "translations/zh-CN.bytes", "SELECT hash, text FROM translation"))
-    rows = []
-    identities = {}
-    for (raw,) in database(cache / "GameData.db", "SELECT Data FROM cards"):
-        card = json.loads(raw)
-        localization = card.get("Localization") or {}
-        title = localization.get("Title") or {}
-        name = localized(title, translations) or card.get("InternalName") or ""
-        if card.get("$type") not in ("TCardItem", "TCardSkill"):
-            if card.get("ArtKey") and name:
-                identities[card["Id"].lower()] = {"name": name, "artKey": card["ArtKey"]}
-            continue
-        if not card.get("Tiers"):
-            continue
-        description = localization.get("Description") or {}
-        hidden = set(card.get("HiddenTags") or [])
-        if card.get("Quests"):
-            hidden.add("Quest")
-        mechanics_names = mechanics(card, hidden)
-        enchantments = card.get("Enchantments") or {}
-        rows.append({
-            "id": card["Id"].lower(), "name": name, "english": title.get("Text") or "",
-            "internalName": card.get("InternalName") or "", "artKey": card.get("ArtKey") or "",
-            "type": card["Type"], "size": card["Size"], "tier": card["StartingTier"],
-            "heroes": [HEROES.get(hero, hero) for hero in card.get("Heroes") or []],
-            "tags": card.get("Tags") or [], "hidden": sorted(hidden), "mechanics": mechanics_names,
-            "never": card.get("SpawningEligibility") == "Never",
-            "description": localized(description, translations),
-            "badge": next((str(value) for key, value in
-                           (card["Tiers"].get(card["StartingTier"], {}).get("Attributes") or {}).items()
-                           if key == "DamageAmount" and value > 0), ""),
-            "searchDetails": [description.get("Text") or ""] + effect_texts(localization, translations)
-                             + effect_texts(localization, {}),
-            "preview": preview(card, localization, translations),
-            "enchantments": {
-                key: {
-                    "tags": enchantment.get("Tags") or [],
-                    "hidden": enchantment.get("HiddenTags") or [],
-                    "preview": preview(card, enchantment.get("Localization") or {}, translations, enchantment),
-                }
-                for key, enchantment in enchantments.items()
-            },
-        })
-    labels = {}
-    for tag in {tag for row in rows for tag in row["tags"] + row["hidden"]}:
-        value = translations.get(hashlib.md5(tag.encode()).hexdigest())
-        if value and "<" not in value:
-            labels[tag] = value
-    return rows, identities, labels
+    templates = [json.loads(raw) for (raw,) in database(cache / "GameData.db", "SELECT Data FROM cards")]
+    result = subprocess.run(
+        ["node", str(Path(__file__).with_name("project_catalog.mjs"))],
+        input=json.dumps({"templates": templates, "translations": translations}, ensure_ascii=False),
+        capture_output=True, encoding="utf-8", check=True,
+    )
+    return json.loads(result.stdout)
 
 
 def material_names(catalog):
@@ -357,7 +188,8 @@ def extract_art(ipa, rows, identities, output):
 def main(ipa, cache, output):
     warnings.filterwarnings("ignore", category=UnityPy.config.UnityVersionFallbackWarning)
     output.mkdir(parents=True, exist_ok=True)
-    rows, identities, labels = catalog_rows(cache)
+    projection = catalog_rows(cache)
+    rows, identities = projection["cards"], projection["identities"]
     target_catalog_hash, portraits = extract_art(ipa, rows, identities, output)
     counts = Counter((row["type"], "art" in row) for row in rows if not row["never"])
     print(f"Cache rows by type and art resolution: {dict(counts)}")
@@ -368,7 +200,8 @@ def main(ipa, cache, output):
 
     (output / "catalog.json").write_text(
         json.dumps({"cards": [row for row in rows if "art" in row], "identities": identities,
-                    "labels": labels, "catalogHash": target_catalog_hash,
+                    "labels": projection["labels"], "labelKeys": projection["labelKeys"],
+                    "catalogHash": target_catalog_hash,
                     "portraits": portraits,
                     "gameDataSha256": digest(cache / "GameData.db"),
                     "translationSha256": digest(cache / "translations/zh-CN.bytes"),

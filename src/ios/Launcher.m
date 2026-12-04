@@ -167,6 +167,10 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
         [self.loadingBack removeFromSuperview];
         self.loadingBack = nil;
         os_log_info(OS_LOG_DEFAULT, "BPP catalog shared Core active, build %{public}@", @BPP_BUILD_MARKER);
+    } else if ([payload[@"action"] isEqual:@"snapshot"]) {
+        id revision = payload[@"revision"];
+        if ([revision isKindOfClass:NSString.class] && [[NSUUID alloc] initWithUUIDString:revision])
+            os_log_info(OS_LOG_DEFAULT, "BPP catalog using game cache, revision %{public}@", revision);
     } else if ([payload[@"action"] isEqual:@"close"]) {
         id hero = payload[@"hero"];
         if ([hero isKindOfClass:NSString.class] && [hero length] > 0 && [hero length] < 32)

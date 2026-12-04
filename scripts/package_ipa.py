@@ -44,7 +44,7 @@ def platform_version(commands):
 
 def build_host(sdk, llvm, stage, version, marker):
     objects = []
-    for filename in ("Launcher.m", "CatalogServer.m"):
+    for filename in ("Launcher.m", "CatalogServer.m", "GameCatalog.m"):
         obj = stage / (filename + ".o")
         subprocess.run([
             str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{version[0]}",
@@ -59,7 +59,7 @@ def build_host(sdk, llvm, stage, version, marker):
         "-syslibroot", str(sdk), "-rpath", "@executable_path/Frameworks", "-headerpad", "0x4000",
         "-framework", "Foundation", "-framework", "UIKit", "-framework", "WebKit",
         "-framework", "QuartzCore", "-framework", "CoreGraphics",
-        "-lSystem", "-lobjc", "-adhoc_codesign", "-o", str(out), *objects,
+        "-lSystem", "-lobjc", "-lsqlite3", "-adhoc_codesign", "-o", str(out), *objects,
     ], check=True)
     binary = out.read_bytes()
     commands = load_commands(binary)
@@ -95,6 +95,7 @@ def package(args):
     manifest = {
         "build": marker, "game": "1.0.10 (13334)", "sourceRevision": source_revision,
         "coreRevision": inputs["coreRevision"], "catalogSha256": digest(catalog_path),
+        "catalogSource": "game-cache-with-bundled-fallback",
         "addressablesCatalog": catalog["catalogHash"], "cards": len(catalog["cards"]),
         "excludedWithoutArt": catalog["excludedWithoutArt"],
         "gameDataSha256": catalog["gameDataSha256"], "translationSha256": catalog["translationSha256"],

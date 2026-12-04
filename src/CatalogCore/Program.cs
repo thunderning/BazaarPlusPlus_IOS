@@ -36,6 +36,9 @@ public static partial class Program
     public static string Update(string action, string value) => Session.Update(action, value);
 
     [JSExport]
+    public static string Refresh(string json) => Session.Refresh(json);
+
+    [JSExport]
     public static string Detail(string cardId) => Session.Detail(Guid.Parse(cardId));
 
     [JSExport]
@@ -46,23 +49,19 @@ public static partial class Program
 
     private sealed class CatalogSession
     {
-        private readonly Dictionary<Guid, CardRow> rows;
-        private readonly IReadOnlyList<CollectionCardVm> cards;
+        private Dictionary<Guid, CardRow> rows = new();
+        private IReadOnlyList<CollectionCardVm> cards = [];
         private readonly Grid grid = new();
         private readonly Preference preference;
         private readonly CollectionViewState view;
-        private readonly Catalog catalog;
+        private Catalog catalog = new([], new());
 
         public CatalogSession(string json, string savedHero)
         {
-            catalog = JsonSerializer.Deserialize<Catalog>(json, Json)
-                ?? throw new JsonException("Missing catalog");
-            cards = catalog.Cards.Select(Project).OfType<CollectionCardVm>().ToArray();
-            rows = catalog.Cards.ToDictionary(row => row.Id);
-            var heroes = cards.SelectMany(card => card.Heroes).ToHashSet();
+            SetCards(json);
             preference = new Preference(savedHero);
-            view = new CollectionViewState(grid, new EmbeddedCollectionSourceCatalog(heroes.Contains),
-                new NoDayTier(), preference);
+            var sourceCatalog = new EmbeddedCollectionSourceCatalog(CollectionPanelHeroPreference.IsSupportedHero);
+            view = new CollectionViewState(grid, sourceCatalog, new NoDayTier(), preference);
         }
 
         public string Open()
@@ -70,6 +69,26 @@ public static partial class Program
             view.Open(CollectionOpenFacts.OutOfRun(cards, []));
             view.ToggleSearch();
             return Render(view.AcceptCatalog(cards));
+        }
+
+        public string Refresh(string json)
+        {
+            SetCards(json);
+            view.ResetCatalog();
+            return Render(view.AcceptCatalog(cards));
+        }
+
+        private void SetCards(string json)
+        {
+            var snapshot = JsonSerializer.Deserialize<Catalog>(json, Json)
+                ?? throw new JsonException("Missing catalog");
+            var projected = snapshot.Cards.Select(Project).OfType<CollectionCardVm>().ToArray();
+            if (projected.Length == 0)
+                throw new JsonException("Missing eligible cards");
+            var byId = snapshot.Cards.ToDictionary(row => row.Id);
+            catalog = snapshot;
+            cards = projected;
+            rows = byId;
         }
 
         public string Close()

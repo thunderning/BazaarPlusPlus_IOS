@@ -118,6 +118,7 @@ input::placeholder { color: #a59174; }
   scrollbar-width: thin;
 }
 #status { padding: 12px; color: #c6ae88; }
+#catalog-source { padding: 3px 10px 8px; color: #c6ae88; }
 #cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(75px, 10.4vw, 112px), 1fr)); gap: 12px 3px; }
 .card[data-span="Medium"] { grid-column: span 2; }
 .card[data-span="Large"] { grid-column: span 3; }

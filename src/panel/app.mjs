@@ -1,4 +1,5 @@
 import { dotnet } from "./_framework/dotnet.js";
+import { liveCatalog } from "./catalog-data.mjs";
 
 const $ = selector => document.querySelector(selector);
 const ui = {
@@ -6,7 +7,7 @@ const ui = {
   cards: $("#cards"), status: $("#status"), search: $("#search"), inspection: $("#inspection"),
   art: $(".inspection-art"), body: $(".detail-body"), items: $("#items"), skills: $("#skills"),
 };
-const labels = {
+const defaultLabels = {
   All: "全部英雄", Common: "通用", Vanessa: "瓦内莎", Pygmalien: "皮格马利恩", Dooley: "杜利",
   Mak: "麦克", Stelle: "斯黛尔", Jules: "朱尔斯", Karnok: "卡诺克", TheDragons: "双龙",
   Small: "小型", Medium: "中型", Large: "大型", Bronze: "青铜", Silver: "白银", Gold: "黄金",
@@ -14,12 +15,14 @@ const labels = {
   Golden: "黄金", Heavy: "沉重", Icy: "冰霜", Turbo: "加速", Shielded: "护盾", Restorative: "回复",
   Toxic: "剧毒", Fiery: "炽焰", Shiny: "闪亮", Deadly: "致命", Radiant: "辉耀", Obsidian: "黑曜",
 };
+let labels = defaultLabels;
 const heroGlyph = { All: "✥", Common: "✧", Vanessa: "⚓", Pygmalien: "◈", Dooley: "⚙", Mak: "✣",
   Stelle: "✦", Jules: "♨", Karnok: "◇", TheDragons: "♢" };
 const label = key => labels[key] ?? key;
 const storageKey = "bazaar.catalog.hero";
 const native = globalThis.webkit?.messageHandlers?.catalog;
 let core, data, rows, model, portraits, focusedCard, searchTimer, composing = false, more = false, selector = "";
+let seed, revision, refreshing = false;
 
 function element(tag, className = "", text = "") {
   const node = document.createElement(tag);
@@ -296,6 +299,67 @@ function reopen() {
   render();
 }
 
+function setCatalog(input, serialized) {
+  data = serialized;
+  labels = { ...defaultLabels, ...input.labels };
+  rows = new Map(input.cards.map(card => [card.id, card]));
+  portraits = input.portraits;
+}
+
+function sourceStatus(message) {
+  const status = $("#catalog-source");
+  status.textContent = message;
+  status.hidden = !message;
+}
+
+async function readGameCatalog() {
+  const headers = revision ? { "X-Catalog-Revision": revision } : {};
+  const response = await fetch("./current-catalog.json", { headers, cache: "no-store" });
+  if (response.status === 304) return { unchanged: true };
+  if (response.status === 404 && !native) return { preview: true };
+  if (!response.ok) throw new Error(`Game catalog unavailable (${response.status})`);
+  const version = response.headers.get("ETag")?.replace(/^"|"$/g, "");
+  if (!version) throw new Error("Missing game catalog revision");
+  return { version, snapshot: await response.json() };
+}
+
+async function refreshCatalog(initial = false) {
+  if (refreshing || (!initial && (ui.catalog.hidden || ui.inspection.open || composing))) return;
+  refreshing = true;
+  try {
+    const { snapshot, version, unchanged, preview } = await readGameCatalog();
+    if (unchanged) sourceStatus("");
+    if (preview || unchanged) return;
+    if (!initial && (ui.catalog.hidden || ui.inspection.open || composing)) return;
+    const input = liveCatalog(seed, snapshot);
+    const serialized = JSON.stringify(input);
+    if (!initial) {
+      if (searchTimer !== undefined) {
+        clearTimeout(searchTimer);
+        searchTimer = undefined;
+        core.Update("search", ui.search.value);
+      }
+      model = JSON.parse(core.Refresh(serialized));
+    }
+    setCatalog(input, serialized);
+    revision = version;
+    sourceStatus("");
+    if (!initial) {
+      const resultsScroll = ui.results.scrollTop;
+      const filtersScroll = ui.filters.scrollTop;
+      render();
+      ui.results.scrollTop = resultsScroll;
+      ui.filters.scrollTop = filtersScroll;
+    }
+    native?.postMessage({ action: "snapshot", revision });
+  } catch (error) {
+    sourceStatus(revision ? "游戏数据暂不可读，正在显示上次读到的图鉴。" : "等待游戏数据，正在显示包内图鉴。");
+    console.warn(error);
+  } finally {
+    refreshing = false;
+  }
+}
+
 function scheduleSearch() {
   clearTimeout(searchTimer);
   if (composing) return;
@@ -315,7 +379,12 @@ ui.search.addEventListener("compositionstart", () => {
 });
 ui.search.addEventListener("compositionend", () => { composing = false; scheduleSearch(); });
 $("#close").addEventListener("click", close);
-$("#open").addEventListener("click", () => { if (core) reopen(); });
+$("#open").addEventListener("click", () => {
+  if (core) {
+    reopen();
+    void refreshCatalog();
+  }
+});
 $("#back").addEventListener("click", () => ui.inspection.close());
 ui.inspection.addEventListener("click", event => {
   if (!event.target.closest(".description, .art")) ui.inspection.close();
@@ -328,16 +397,17 @@ document.addEventListener("keydown", event => {
 try {
   const [runtime, response] = await Promise.all([dotnet.create(), fetch("./catalog.json")]);
   if (!response.ok) throw new Error(`目录读取失败 (${response.status})`);
-  data = await response.text();
-  const input = JSON.parse(data);
-  Object.assign(labels, input.labels);
-  rows = new Map(input.cards.map(card => [card.id, card]));
-  portraits = input.portraits;
+  const bundled = await response.text();
+  seed = JSON.parse(bundled);
+  setCatalog(seed, bundled);
   runtime.setModuleImports("catalogUnicode", { normalizeNfkc: value => value.normalize("NFKC") });
   const exports = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
   await runtime.runMain(runtime.getConfig().mainAssemblyName, []);
   core = exports.BazaarCatalog.Program;
+  await refreshCatalog(true);
   reopen();
+  setInterval(() => { if (!document.hidden) void refreshCatalog(); }, 10000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshCatalog(); });
   native?.postMessage({ action: "ready" });
   console.info("BazaarPlusPlus shared Core catalog active", model.ids.length);
 } catch (error) {

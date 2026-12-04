@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const [url, executable, snapshots] = process.argv.slice(2);
-assert(url && executable && snapshots, "Usage: node scripts/smoke.mjs URL EDGE_EXE SNAPSHOTS_DIR");
+const [url, executable, snapshots, mode] = process.argv.slice(2);
+assert(url && executable && snapshots, "Usage: node scripts/smoke.mjs URL EDGE_EXE SNAPSHOTS_DIR [--live]");
 const profile = await mkdtemp(join(tmpdir(), "bpp-catalog-"));
 const browser = spawn(executable, ["--headless", "--disable-gpu", "--no-first-run",
   "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
@@ -148,12 +148,35 @@ try {
   assert.match(await text(".detail-body"), /3.*6.*9.*12%/);
   await capture("skill-detail.png");
   await click("#back");
+  let hotReload;
+  if (mode === "--live") {
+    assert.equal(await evaluate("document.querySelector('#catalog-source').hidden"), true);
+    await click("#items");
+    await search("Piranha");
+    await until(ids, values => values?.includes(piranha) && values.includes(chum), "cached game fixture");
+    const update = await fetch(new URL("./test/revise", url), { method: "POST" });
+    assert.equal(update.status, 204);
+    const newCard = "5ba93d88-4cd0-4d5b-9d89-7589604bec05";
+    const changed = await until(ids, values => values?.includes(newCard), "updated game fixture", 20000);
+    assert(changed.includes(piranha));
+    assert(!changed.includes(chum));
+    assert.equal(await evaluate("document.querySelector('#search').value"), "Piranha");
+    await click(`[data-card-id="${newCard}"]`);
+    assert.equal(await text("#card-name"), "新食人鱼");
+    assert.equal(await text(".inspection-art .missing"), "暂无卡图");
+    await click("#back");
+    await click(`[data-card-id="${piranha}"]`);
+    assert.match(await text(".detail-body"), /37伤害/);
+    await capture("refreshed-item.png");
+    await click("#back");
+    hotReload = { added: newCard, removed: chum, changed: piranha, damage: 37, preservedQuery: true };
+  }
   await click("#close");
   assert.equal(await evaluate("document.querySelector('#catalog').hidden"), true);
   await click("#open");
   assert.equal(await evaluate("document.querySelector('#catalog').hidden"), false);
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ initialItems: initial.length, itemMatches, skillMatches, errors }, null, 2));
+  console.log(JSON.stringify({ initialItems: initial.length, itemMatches, skillMatches, hotReload, errors }, null, 2));
 } finally {
   socket?.close();
   browser.kill();
