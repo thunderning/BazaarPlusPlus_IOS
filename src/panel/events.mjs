@@ -13,7 +13,7 @@ const facets = {
   Ammo: "弹药", Flying: "飞行", Multicast: "多重施放", Rage: "狂怒", Lifesteal: "吸血", Health: "生命值",
 };
 const percent = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
-let core, revision, sceneKey, selected = 0, loaded = false, refreshing;
+let core, revision, sceneKey, selected = 0, loaded = false, refreshing, usingPrevious = false;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -41,8 +41,10 @@ function rewardList(rewards) {
   for (const reward of rewards) {
     const row = element("li", "");
     if (reward.source) row.append(element("p", plain(reward.source)));
-    row.append(element("strong", reward.kind + (reward.quantity ? ` × ${reward.quantity}` : "")));
+    row.append(element("strong", reward.kind));
     if (reward.names.length) row.append(element("p", reward.names.map(plain).join("、")));
+    if (reward.offerCount > 1)
+      row.append(element("p", `生成 ${reward.offerCount} 个候选${reward.singlePick ? "，可选 1 个" : ""}`));
     if (reward.facets.length) row.append(element("p", reward.facets.map(value => {
       const key = value.replace(/^!/, "");
       return (value.startsWith("!") ? "排除" : "") + (facets[key] ?? key);
@@ -82,7 +84,8 @@ globalThis.renderEncounterScene = function renderScene() {
 
   let entries;
   try {
-    entries = JSON.parse(core.DescribeEncounters(JSON.stringify(scene)));
+    const confirmedScene = usingPrevious ? { ...scene, mode: null } : scene;
+    entries = JSON.parse(core.DescribeEncounters(JSON.stringify(confirmedScene)));
   } catch (error) {
     detail.append(notice("事件资料未确认"));
     console.error(error);
@@ -114,6 +117,7 @@ globalThis.renderEncounterScene = function renderScene() {
   else detail.append(notice("事件说明未确认"));
   if (entry.rewards.length) detail.append(rewardList(entry.rewards));
   for (const message of entry.warnings) detail.append(notice(message));
+  if (usingPrevious) detail.append(notice("游戏资料暂未更新，显示上次读取的说明"));
 };
 
 async function readGameData() {
@@ -124,15 +128,18 @@ async function readGameData() {
         cache: "no-store",
         headers: revision ? { "X-Encounter-Revision": revision } : {},
       });
-      if (response.status === 304) return;
+      if (response.status === 304) {
+        usingPrevious = false;
+        return;
+      }
       if (!response.ok) throw new Error(`GameData (${response.status})`);
       const json = await response.text();
       core.LoadEncounters(json);
       revision = response.headers.get("ETag")?.replaceAll('"', "");
       loaded = true;
+      usingPrevious = false;
     } catch (error) {
-      loaded = false;
-      revision = undefined;
+      usingPrevious = loaded;
       console.warn(error);
     }
   })();

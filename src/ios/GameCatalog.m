@@ -147,15 +147,15 @@ static NSData *ReadEncounters(NSString *directory, BOOL hasTranslations) {
         }
         [cards addObject:projected];
     }) || !cards.count) return nil;
-    if (!ReadRows(path, "SELECT Data FROM game_modes", ^(NSDictionary *mode) {
+    BOOL hasModes = ReadRows(path, "SELECT Data FROM game_modes", ^(NSDictionary *mode) {
         [modes addObject:@{@"Id": mode[@"Id"], @"ItemSkillSpawnTierPercantagesByDay":
             mode[@"ItemSkillSpawnTierPercantagesByDay"] ?: NSNull.null}];
-    })) return nil;
+    });
     NSDictionary *allTranslations = hasTranslations ? ReadTranslations(directory) : @{};
-    if (!allTranslations) return nil;
     NSMutableDictionary *translations = [NSMutableDictionary dictionary];
     for (NSString *key in textKeys) if (allTranslations[key]) translations[key] = allTranslations[key];
-    return [NSJSONSerialization dataWithJSONObject:@{@"cards": cards, @"modes": modes, @"translations": translations}
+    return [NSJSONSerialization dataWithJSONObject:@{@"cards": cards, @"modes": hasModes ? modes : @[],
+        @"translations": translations}
                                            options:0 error:nil];
 }
 

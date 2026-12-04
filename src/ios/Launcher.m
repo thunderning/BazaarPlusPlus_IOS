@@ -26,6 +26,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
 @property(nonatomic) NSNumber *documentMs;
 @property(nonatomic) NSUInteger openCount;
 @property(nonatomic) BOOL events;
+@property(nonatomic) BOOL eventOpening;
 @property(nonatomic) NSDictionary *eventScene;
 @property(nonatomic) NSMutableArray<NSDictionary *> *eventLog;
 @end
@@ -68,6 +69,12 @@ static const CGFloat CatalogShortcutArtwork = 32;
     return [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] ?: @"{}";
 }
 
+- (void)publishEventScene {
+    NSString *script = [NSString stringWithFormat:
+        @"globalThis.encounterScene = %@; globalThis.renderEncounterScene?.();", [self eventSceneLiteral]];
+    [self.web evaluateJavaScript:script completionHandler:nil];
+}
+
 - (void)updateEvents {
     if (!self.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     NSString *role = GameEncounterRole();
@@ -76,12 +83,14 @@ static const CGFloat CatalogShortcutArtwork = 32;
         self.eventScene = scene;
         [self logEvent:@"scene"];
         if (self.web && !self.web.hidden) {
-            NSString *script = [NSString stringWithFormat:
-                @"globalThis.encounterScene = %@; globalThis.renderEncounterScene?.();", [self eventSceneLiteral]];
-            [self.web evaluateJavaScript:script completionHandler:nil];
+            if (!role && self.loadingBack) [self close];
+            else {
+                [self publishEventScene];
+                if (!role) self.web.hidden = YES;
+            }
         }
     }
-    self.entry.hidden = !role || (self.web && !self.web.hidden);
+    self.entry.hidden = !role || self.eventOpening || (self.web && !self.web.hidden);
 }
 
 - (BOOL)isGameWindow:(UIWindow *)window {
@@ -164,7 +173,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
 }
 
 - (void)open {
-    if (!self.window || (self.web && !self.web.hidden)) return;
+    if (!self.window || self.eventOpening || (self.web && !self.web.hidden)) return;
     if (self.events) {
         [self updateEvents];
         if (self.entry.hidden) return;
@@ -176,22 +185,20 @@ static const CGFloat CatalogShortcutArtwork = 32;
     if (self.web) {
         WKWebView *web = self.web;
         self.entry.hidden = YES;
+        self.eventOpening = self.events;
         if (!self.events) web.hidden = NO;
         NSString *script = self.events ? [NSString stringWithFormat:@"globalThis.reopenEncounters(%@)", [self eventSceneLiteral]]
             : @"globalThis.reopenCatalog()";
         NSDictionary *scene = self.eventScene;
         [web evaluateJavaScript:script completionHandler:^(id value, NSError *error) {
             if (self.web != web) return;
+            self.eventOpening = NO;
             if (error) {
                 [self close];
                 [self open];
             } else if (self.events) {
                 if (![self.eventScene[@"role"] isEqual:@"none"]) {
-                    if (![self.eventScene isEqual:scene]) {
-                        [web evaluateJavaScript:[NSString stringWithFormat:
-                            @"globalThis.encounterScene = %@; globalThis.renderEncounterScene?.();", [self eventSceneLiteral]]
-                            completionHandler:nil];
-                    }
+                    if (![self.eventScene isEqual:scene]) [self publishEventScene];
                     web.hidden = NO;
                 }
                 [self updateEvents];
@@ -270,6 +277,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
 }
 
 - (void)close {
+    self.eventOpening = NO;
     [self.web.configuration.userContentController removeScriptMessageHandlerForName:@"catalog"];
     [self.web stopLoading];
     [self.web endEditing:YES];
@@ -291,13 +299,14 @@ static const CGFloat CatalogShortcutArtwork = 32;
 decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     BOOL local = [action.request.URL isEqual:self.pageURL] && action.targetFrame.isMainFrame;
     if (!local && webView == self.web && self.loadingStatus)
-        [self showLoadStatus:@"图鉴导航被取消"];
+        [self showLoadStatus:self.events ? @"事件详情导航被取消" : @"图鉴导航被取消"];
     decisionHandler(local ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (webView == self.web && error.code != NSURLErrorCancelled)
-        [self showLoadStatus:[NSString stringWithFormat:@"图鉴页面未能打开 (%@ %ld)", error.domain, (long)error.code]];
+        [self showLoadStatus:[NSString stringWithFormat:@"%@页面未能打开 (%@ %ld)",
+            self.events ? @"事件详情" : @"图鉴", error.domain, (long)error.code]];
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)navigation
@@ -305,7 +314,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     NSURLResponse *response = navigation.response;
     if (navigation.isForMainFrame && [response isKindOfClass:NSHTTPURLResponse.class] &&
         ((NSHTTPURLResponse *)response).statusCode != 200) {
-        if (webView == self.web) [self showLoadStatus:@"图鉴页面资源无法读取"];
+        if (webView == self.web) [self showLoadStatus:self.events ? @"事件详情页面资源无法读取" : @"图鉴页面资源无法读取"];
         decisionHandler(WKNavigationResponsePolicyCancel);
         return;
     }
@@ -316,11 +325,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     if (webView != self.web) return;
     [self.loadingStatus removeFromSuperview];
     self.loadingStatus = nil;
-    if (self.events) {
-        [webView evaluateJavaScript:[NSString stringWithFormat:
-            @"globalThis.encounterScene = %@; globalThis.renderEncounterScene?.();", [self eventSceneLiteral]]
-            completionHandler:nil];
-    }
+    if (self.events) [self publishEventScene];
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
