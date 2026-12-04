@@ -47,7 +47,8 @@ function rewardList(rewards) {
       row.append(element("p", `生成 ${reward.offerCount} 个候选${reward.singlePick ? "，可选 1 个" : ""}`));
     if (reward.facets.length) row.append(element("p", reward.facets.map(value => {
       const key = value.replace(/^!/, "");
-      return (value.startsWith("!") ? "排除" : "") + (facets[key] ?? key);
+      const mechanic = key.endsWith("Reference") ? facets[key.slice(0, -"Reference".length)] : undefined;
+      return (value.startsWith("!") ? "排除" : "") + (facets[key] ?? (mechanic ? `提及${mechanic}` : key));
     }).join(" · ")));
     if (reward.odds) {
       const chances = reward.odds.tiers.map(tier => `${tier.tier} ${percent.format(tier.percent)}%`).join(" · ");

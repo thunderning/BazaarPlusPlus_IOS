@@ -150,8 +150,10 @@ public static partial class Program
                                         (value["Types"] as JArray ?? []).Any(type => (string?)type == "Skill")) == true;
                                 var count = groups.Count == 1
                                     ? Choices.TryParseEventChoiceLimit(group) ?? offerCount : null;
+                                var behaviors = (context["Behaviors"] as JArray ?? [])
+                                    .Concat(group["Behaviors"] as JArray ?? []).OfType<JObject>().ToArray();
                                 rewards.Add(RandomReward(reward, source, template.Description.FallbackText, day, dayTiers,
-                                    count, singlePick, mixedTypes));
+                                    count, singlePick, mixedTypes, behaviors));
                             }
                             else if (constraints.DescendantsAndSelf().OfType<JObject>()
                                 .Any(value => (string?)value["$type"] == "ConstraintCardType" &&
@@ -210,22 +212,33 @@ public static partial class Program
         }
 
         private static EncounterReward RandomReward(EncounterRewardFilter filter, string? source, string? description,
-            int? day, GameDataDayTierTable? dayTiers, int? offerCount, bool singlePick, bool mixedTypes)
+            int? day, GameDataDayTierTable? dayTiers, int? offerCount, bool singlePick, bool mixedTypes,
+            IReadOnlyList<JObject> behaviors)
         {
+            // A positive singleton spawn tier narrows the pool even when its query allows other tiers.
+            var pins = behaviors.Where(behavior => (string?)behavior["$type"] == "TSpawnBehaviorTier" &&
+                    (bool?)behavior["IsNot"] != true && behavior["Tiers"] is JArray { Count: 1 })
+                .Select(behavior => (string?)behavior["Tiers"]![0]).Distinct().ToArray();
+            var fixedTier = pins is [string pin] && TryFacet(pin, out CardTier tier) && filter.Tiers.Contains(tier)
+                ? tier : (CardTier?)null;
+            var tiers = fixedTier is { } fixedValue ? new[] { fixedValue } : filter.Tiers;
+            var anyHero = behaviors.Any(behavior => (string?)behavior["$type"] == "TSpawnBehaviorIgnoreHero" &&
+                (bool?)behavior["IgnoreHero"] == true);
             var facets = filter.Sizes.Select(value => value.ToString())
                 .Concat(filter.Tags.Select(value => value.ToString()))
                 .Concat(filter.Keywords.Select(value => value.ToString()))
                 .Concat(filter.ExcludedTags.Select(value => "!" + value))
                 .Concat(filter.ExcludedKeywords.Select(value => "!" + value))
-                .Concat(filter.Tiers.Select(EncounterPreviewText.Tier)).ToArray();
+                .Concat(tiers.Select(EncounterPreviewText.Tier))
+                .Concat(anyHero ? ["来自任意英雄"] : Array.Empty<string>()).ToArray();
             // Ask Core whether these odds apply. It suppresses them for explicit tiers and fixed pools.
-            var quality = EncounterPreviewTextFormatter.BuildRewardQualityLine(filter, description, dayTiers);
+            var quality = fixedTier is null ? EncounterPreviewTextFormatter.BuildRewardQualityLine(filter, description, dayTiers) : "";
             var distribution = quality.Length == 0 ? [] : dayTiers!.Entries.Select(entry =>
                 new TierOdds(EncounterPreviewText.Tier(entry.Tier), entry.Percent)).ToArray();
             var kind = mixedTypes ? "随机物品或技能" : filter.CardType == CardType.Skill ? "随机技能" : "随机物品";
             return new(kind, source, [], offerCount,
                 singlePick, facets, distribution.Length > 0 ? new DayOdds(day!.Value, distribution) : null,
-                dayTiers is null && filter.UsesDayTierDistribution);
+                fixedTier is null && dayTiers is null && filter.UsesDayTierDistribution);
         }
 
         private GameDataDayTierTable? DayTiers(EncounterScene scene)
