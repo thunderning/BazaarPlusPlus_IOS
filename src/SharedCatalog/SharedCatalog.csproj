@@ -15,9 +15,10 @@
     <Compile Include="$(Core)/Cards/*.cs" />
     <Compile Include="$(Core)/Game/CollectionPanel/**/*.cs"
              Exclude="$(Core)/Game/CollectionPanel/Data/CollectionCatalogCache*.cs;$(Core)/Game/CollectionPanel/Data/CollectionCardSearch.cs" />
-    <Compile Include="$(Core)/GameState/EncounterIdsSnapshot.cs;$(Core)/GameState/TheDragonsHeroId.cs" />
+    <Compile Include="$(Core)/GameState/EncounterIdsSnapshot.cs;$(Core)/GameState/TheDragonsHeroId.cs;$(Core)/GameState/GameDataDayTierTable.cs" />
     <Compile Include="$(Core)/Game/Supporters/BPPSupporterSample.cs" />
-    <Compile Include="$(Core)/Game/EncounterPreview/EncounterPreviewText.cs" />
+    <Compile Include="$(Core)/Game/EncounterPreview/*.cs"
+             Exclude="$(Core)/Game/EncounterPreview/EncounterPreviewModule.cs;$(Core)/Game/EncounterPreview/IEncounterPreviewReads.cs;$(Core)/Game/EncounterPreview/EncounterPreviewCacheStore.cs;$(Core)/Game/EncounterPreview/EncounterPreviewCacheIdentity.cs;$(Core)/Game/EncounterPreview/EncounterPreviewIdentityResolver.cs;$(Core)/Game/EncounterPreview/EncounterPreviewPlanRegistry.cs" />
     <Compile Include="$(Core)/Game/ItemEnchantPreview/ItemEnchantPreviewText.cs" />
     <Compile Include="$(Core)/Localization/*.cs;$(Core)/Logging/*.cs;$(Core)/Ui/*.cs" />
     <EmbeddedResource Include="$(Core)/Data/CollectionSources/collection-sources.json" />

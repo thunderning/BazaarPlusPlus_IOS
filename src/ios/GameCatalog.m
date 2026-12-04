@@ -62,23 +62,40 @@ static NSString *ColumnText(sqlite3_stmt *statement, int index) {
                                           encoding:NSUTF8StringEncoding] : nil;
 }
 
+static NSDictionary *ReadTranslations(NSString *directory) {
+    NSMutableDictionary *translations = [NSMutableDictionary dictionary];
+    BOOL complete = Query([directory stringByAppendingPathComponent:@"translations/zh-CN.bytes"],
+                          "SELECT hash, text FROM translation", ^BOOL(sqlite3_stmt *statement) {
+        NSString *key = ColumnText(statement, 0);
+        NSString *text = ColumnText(statement, 1);
+        if (!key || !text) return NO;
+        translations[key] = text;
+        return YES;
+    });
+    return complete ? translations : nil;
+}
+
+static BOOL ReadRows(NSString *path, const char *sql, void (^consume)(NSDictionary *)) {
+    return Query(path, sql, ^BOOL(sqlite3_stmt *statement) {
+        const void *bytes = sqlite3_column_blob(statement, 0);
+        int length = sqlite3_column_bytes(statement, 0);
+        if (!bytes || length <= 0) return NO;
+        id row = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:(NSUInteger)length]
+                                                 options:0 error:nil];
+        if (![row isKindOfClass:NSDictionary.class] || ![row[@"Id"] isKindOfClass:NSString.class]) return NO;
+        consume(row);
+        return YES;
+    });
+}
+
 static NSData *ReadSnapshot(NSString *directory, BOOL hasTranslations, NSMutableDictionary *artKeys) {
     NSMutableArray *templates = [NSMutableArray array];
-    NSMutableDictionary<NSString *, NSString *> *translations = [NSMutableDictionary dictionary];
     NSString *dbPath = [directory stringByAppendingPathComponent:@"GameData.db"];
     NSArray *templateKeys = @[@"Id", @"$type", @"ArtKey", @"InternalName", @"Type", @"Size", @"StartingTier",
         @"SpawningEligibility", @"Heroes", @"Tags", @"HiddenTags", @"Quests", @"Localization", @"Tiers",
         @"Abilities", @"Auras", @"Enchantments"];
     __block NSUInteger count = 0;
-    if (!Query(dbPath, "SELECT Data FROM cards", ^BOOL(sqlite3_stmt *statement) {
-        const void *bytes = sqlite3_column_blob(statement, 0);
-        int length = sqlite3_column_bytes(statement, 0);
-        if (!bytes || length <= 0) return NO;
-        NSData *json = [NSData dataWithBytes:bytes length:(NSUInteger)length];
-        id decoded = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
-        if (![decoded isKindOfClass:NSDictionary.class]) return NO;
-        NSDictionary *card = decoded;
-        if (![card[@"Id"] isKindOfClass:NSString.class]) return NO;
+    if (!ReadRows(dbPath, "SELECT Data FROM cards", ^(NSDictionary *card) {
         id type = card[@"$type"];
         if ([type isEqual:@"TCardItem"] || [type isEqual:@"TCardSkill"]) {
             NSMutableDictionary *projection = [NSMutableDictionary dictionary];
@@ -99,21 +116,47 @@ static NSData *ReadSnapshot(NSString *directory, BOOL hasTranslations, NSMutable
                                    @"InternalName": card[@"InternalName"] ?: @"",
                                    @"Localization": @{@"Title": title ?: NSNull.null}}];
         }
-        return YES;
     }) || !count) return nil;
 
-    if (hasTranslations &&
-        !Query([directory stringByAppendingPathComponent:@"translations/zh-CN.bytes"],
-               "SELECT hash, text FROM translation", ^BOOL(sqlite3_stmt *statement) {
-        NSString *key = ColumnText(statement, 0);
-        NSString *text = ColumnText(statement, 1);
-        if (!key || !text) return NO;
-        translations[key] = text;
-        return YES;
-    })) return nil;
+    NSDictionary *translations = hasTranslations ? ReadTranslations(directory) : @{};
+    if (!translations) return nil;
 
     return [NSJSONSerialization dataWithJSONObject:@{@"templates": templates, @"translations": translations}
                                            options:NSJSONWritingSortedKeys error:nil];
+}
+
+static NSData *ReadEncounters(NSString *directory, BOOL hasTranslations) {
+    NSString *path = [directory stringByAppendingPathComponent:@"GameData.db"];
+    NSMutableArray *cards = [NSMutableArray array];
+    NSMutableArray *modes = [NSMutableArray array];
+    NSArray *sourceKeys = @[@"Id", @"Type", @"InternalName", @"Localization", @"Heroes"];
+    NSArray *eventKeys = [sourceKeys arrayByAddingObjectsFromArray:@[@"SelectionContext", @"Abilities", @"Auras", @"Attributes", @"Tags"]];
+    NSMutableSet *textKeys = [NSMutableSet set];
+    if (!ReadRows(path, "SELECT Data FROM cards", ^(NSDictionary *card) {
+        NSMutableDictionary *projected = [NSMutableDictionary dictionary];
+        NSString *type = card[@"Type"];
+        NSArray *keys = [type isEqual:@"EventEncounter"] || [type isEqual:@"EncounterStep"] ? eventKeys : sourceKeys;
+        for (NSString *key in keys) if (card[key]) projected[key] = card[key];
+        id localization = card[@"Localization"];
+        if ([localization isKindOfClass:NSDictionary.class]) {
+            for (NSString *field in @[@"Title", @"Description"]) {
+                id text = localization[field];
+                id key = [text isKindOfClass:NSDictionary.class] ? text[@"Key"] : nil;
+                if ([key isKindOfClass:NSString.class]) [textKeys addObject:key];
+            }
+        }
+        [cards addObject:projected];
+    }) || !cards.count) return nil;
+    if (!ReadRows(path, "SELECT Data FROM game_modes", ^(NSDictionary *mode) {
+        [modes addObject:@{@"Id": mode[@"Id"], @"ItemSkillSpawnTierPercantagesByDay":
+            mode[@"ItemSkillSpawnTierPercantagesByDay"] ?: NSNull.null}];
+    })) return nil;
+    NSDictionary *allTranslations = hasTranslations ? ReadTranslations(directory) : @{};
+    if (!allTranslations) return nil;
+    NSMutableDictionary *translations = [NSMutableDictionary dictionary];
+    for (NSString *key in textKeys) if (allTranslations[key]) translations[key] = allTranslations[key];
+    return [NSJSONSerialization dataWithJSONObject:@{@"cards": cards, @"modes": modes, @"translations": translations}
+                                           options:0 error:nil];
 }
 
 @implementation GameCatalog {
@@ -122,6 +165,29 @@ static NSData *ReadSnapshot(NSString *directory, BOOL hasTranslations, NSMutable
     NSData *_snapshot;
     NSDictionary<NSString *, NSArray *> *_artKeys;
     NSString *_revision;
+    NSArray<NSString *> *_encounterFiles;
+    NSData *_encounterSnapshot;
+    NSString *_encounterRevision;
+}
+
+- (NSData *)encountersAfterRevision:(NSString *)revision currentRevision:(NSString **)currentRevision {
+    @synchronized (self) {
+        NSString *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                                   inDomains:NSUserDomainMask].firstObject.path;
+        if (!documents) return nil;
+        NSString *directory = [documents stringByAppendingPathComponent:@"prod/cache"];
+        NSArray<NSString *> *before = CacheRevision(directory);
+        if ([before[0] isEqual:@"-"] || ![before[2] isEqual:@"-"] || ![before[6] isEqual:@"-"]) return nil;
+        if (![_encounterFiles isEqual:before]) {
+            NSData *snapshot = ReadEncounters(directory, ![before[4] isEqual:@"-"]);
+            if (!snapshot || ![before isEqual:CacheRevision(directory)]) return nil;
+            _encounterFiles = before;
+            _encounterSnapshot = snapshot;
+            _encounterRevision = NSUUID.UUID.UUIDString;
+        }
+        *currentRevision = _encounterRevision;
+        return [revision isEqual:_encounterRevision] ? nil : _encounterSnapshot;
+    }
 }
 
 - (NSData *)snapshotAfterRevision:(NSString *)revision currentRevision:(NSString **)currentRevision {

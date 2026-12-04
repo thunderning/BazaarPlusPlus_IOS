@@ -44,7 +44,7 @@ def platform_version(commands):
 
 def build_host(sdk, llvm, stage, version, marker):
     objects = []
-    for filename in ("Launcher.m", "CatalogServer.m", "GameCatalog.m", "CatalogArtwork.m"):
+    for filename in ("Launcher.m", "CatalogServer.m", "GameCatalog.m", "CatalogArtwork.m", "UnityRuntime.m", "GameEncounters.m"):
         obj = stage / (filename + ".o")
         subprocess.run([
             str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{version[0]}",
@@ -78,7 +78,7 @@ def package(args):
     panel = args.panel.resolve()
     framework = panel / "_framework"
     for required in (panel / "index.html", panel / "app.mjs", panel / "catalog.json", panel / "catalog-shortcut.png",
-                     framework / "dotnet.js"):
+                     panel / "events.html", panel / "events.mjs", panel / "events.css", framework / "dotnet.js"):
         if not required.is_file():
             raise FileNotFoundError(required)
     if not any(framework.glob("BazaarPlusPlus.Core*")) or not any(framework.glob("CatalogCore*")):
@@ -97,6 +97,7 @@ def package(args):
         "build": marker, "game": "1.0.10 (13334)", "sourceRevision": source_revision,
         "coreRevision": inputs["coreRevision"], "catalogSha256": digest(catalog_path),
         "catalogSource": "game-cache-with-bundled-fallback",
+        "encounterSource": "game-cache",
         "artworkSource": "unity-addressables-with-bundled-fallback",
         "addressablesCatalog": catalog["catalogHash"], "cards": len(catalog["cards"]),
         "excludedWithoutArt": catalog["excludedWithoutArt"],

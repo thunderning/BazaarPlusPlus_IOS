@@ -62,6 +62,14 @@ static NSString *const CatalogHost = @"panel";
 }
 
 - (void)serve:(id<WKURLSchemeTask>)task path:(NSString *)relative {
+    if ([relative isEqual:@"current-encounters.json"]) {
+        NSString *revision = nil;
+        NSData *body = [self.catalog encountersAfterRevision:[task.request valueForHTTPHeaderField:@"X-Encounter-Revision"]
+                                             currentRevision:&revision];
+        [self complete:task status:!revision ? 503 : body ? 200 : 304
+                   type:@"application/json" body:body revision:revision databaseTime:nil];
+        return;
+    }
     if ([relative isEqual:@"current-catalog.json"]) {
         NSString *revision = nil;
         NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;

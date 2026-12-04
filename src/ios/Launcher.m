@@ -1,4 +1,5 @@
 #import "CatalogServer.h"
+#import "GameEncounters.h"
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <mach-o/ldsyms.h>
@@ -24,6 +25,9 @@ static const CGFloat CatalogShortcutArtwork = 32;
 @property(nonatomic) NSTimeInterval openedAt;
 @property(nonatomic) NSNumber *documentMs;
 @property(nonatomic) NSUInteger openCount;
+@property(nonatomic) BOOL events;
+@property(nonatomic) NSDictionary *eventScene;
+@property(nonatomic) NSMutableArray<NSDictionary *> *eventLog;
 @end
 
 @implementation CatalogOverlay
@@ -37,6 +41,47 @@ static const CGFloat CatalogShortcutArtwork = 32;
     [center addObserver:self selector:@selector(keyWindowChanged:) name:UIWindowDidBecomeKeyNotification object:nil];
     [center addObserver:self selector:@selector(activated:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [center addObserver:self selector:@selector(memoryWarning:) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+    if (self.events) {
+        self.eventLog = [NSMutableArray array];
+        [NSTimer scheduledTimerWithTimeInterval:.45 target:self selector:@selector(updateEvents)
+                                      userInfo:nil repeats:YES];
+    }
+}
+
+- (NSURL *)pageURL {
+    return self.events ? [NSURL URLWithString:@"events.html" relativeToURL:self.server.pageURL].absoluteURL
+        : self.server.pageURL;
+}
+
+- (void)logEvent:(NSString *)action {
+    if (self.eventLog.count >= 100) [self.eventLog removeObjectAtIndex:0];
+    [self.eventLog addObject:@{@"action": action, @"scene": self.eventScene ?: @{},
+        @"unixTime": @(NSDate.date.timeIntervalSince1970)}];
+    NSDictionary *record = @{@"build": @BPP_BUILD_MARKER, @"samples": self.eventLog};
+    NSURL *cache = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:record options:NSJSONWritingPrettyPrinted error:nil];
+    [json writeToURL:[cache URLByAppendingPathComponent:@"BPPEncounterScenes.json"] atomically:YES];
+}
+
+- (NSString *)eventSceneLiteral {
+    NSData *json = [NSJSONSerialization dataWithJSONObject:self.eventScene ?: @{} options:0 error:nil];
+    return [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] ?: @"{}";
+}
+
+- (void)updateEvents {
+    if (!self.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    NSString *role = GameEncounterRole();
+    NSDictionary *scene = GameEncounterSnapshot(role);
+    if (![self.eventScene isEqual:scene]) {
+        self.eventScene = scene;
+        [self logEvent:@"scene"];
+        if (self.web && !self.web.hidden) {
+            NSString *script = [NSString stringWithFormat:
+                @"globalThis.encounterScene = %@; globalThis.renderEncounterScene?.();", [self eventSceneLiteral]];
+            [self.web evaluateJavaScript:script completionHandler:nil];
+        }
+    }
+    self.entry.hidden = !role || (self.web && !self.web.hidden);
 }
 
 - (BOOL)isGameWindow:(UIWindow *)window {
@@ -89,9 +134,11 @@ static const CGFloat CatalogShortcutArtwork = 32;
     [self.entry removeFromSuperview];
     self.window = window;
     NSString *artPath = [NSBundle.mainBundle pathForResource:@"catalog-shortcut" ofType:@"png" inDirectory:@"BPPCatalog"];
-    UIImage *art = artPath ? [UIImage imageWithContentsOfFile:artPath] : nil;
-    self.entry = [self button:art ? @"" : @"图鉴" action:@selector(open)];
-    self.entry.accessibilityLabel = @"图鉴";
+    UIImage *art = artPath && !self.events ? [UIImage imageWithContentsOfFile:artPath] : nil;
+    NSString *title = self.events ? @"事件" : @"图鉴";
+    self.entry = [self button:art ? @"" : title action:@selector(open)];
+    self.entry.accessibilityLabel = self.events ? @"事件详情" : title;
+    self.entry.hidden = self.events;
     self.entry.layer.cornerRadius = 22;
     if (art) {
         self.entry.backgroundColor = UIColor.clearColor;
@@ -110,7 +157,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     UILayoutGuide *safe = window.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [self.entry.centerXAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-38],
-        [self.entry.topAnchor constraintEqualToAnchor:safe.topAnchor constant:48],
+        [self.entry.topAnchor constraintEqualToAnchor:safe.topAnchor constant:self.events ? 94 : 48],
         [self.entry.widthAnchor constraintEqualToConstant:CatalogShortcutTarget],
         [self.entry.heightAnchor constraintEqualToAnchor:self.entry.widthAnchor],
     ]];
@@ -118,17 +165,36 @@ static const CGFloat CatalogShortcutArtwork = 32;
 
 - (void)open {
     if (!self.window || (self.web && !self.web.hidden)) return;
+    if (self.events) {
+        [self updateEvents];
+        if (self.entry.hidden) return;
+        [self logEvent:@"open"];
+    }
     self.openedAt = NSProcessInfo.processInfo.systemUptime;
     self.documentMs = nil;
     self.openCount++;
     if (self.web) {
         WKWebView *web = self.web;
         self.entry.hidden = YES;
-        web.hidden = NO;
-        [web evaluateJavaScript:@"globalThis.reopenCatalog()" completionHandler:^(id value, NSError *error) {
-            if (error && self.web == web && !web.hidden) {
+        if (!self.events) web.hidden = NO;
+        NSString *script = self.events ? [NSString stringWithFormat:@"globalThis.reopenEncounters(%@)", [self eventSceneLiteral]]
+            : @"globalThis.reopenCatalog()";
+        NSDictionary *scene = self.eventScene;
+        [web evaluateJavaScript:script completionHandler:^(id value, NSError *error) {
+            if (self.web != web) return;
+            if (error) {
                 [self close];
                 [self open];
+            } else if (self.events) {
+                if (![self.eventScene[@"role"] isEqual:@"none"]) {
+                    if (![self.eventScene isEqual:scene]) {
+                        [web evaluateJavaScript:[NSString stringWithFormat:
+                            @"globalThis.encounterScene = %@; globalThis.renderEncounterScene?.();", [self eventSceneLiteral]]
+                            completionHandler:nil];
+                    }
+                    web.hidden = NO;
+                }
+                [self updateEvents];
             }
         }];
         return;
@@ -142,8 +208,10 @@ static const CGFloat CatalogShortcutArtwork = 32;
     NSString *hero = [NSUserDefaults.standardUserDefaults stringForKey:HeroPreference] ?: @"";
     NSData *json = [NSJSONSerialization dataWithJSONObject:hero options:NSJSONWritingFragmentsAllowed error:nil];
     NSString *literal = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-    NSString *script = [NSString stringWithFormat:@"globalThis.catalogHero = %@; "
-        "webkit.messageHandlers.catalog.postMessage({ action: 'document' });", literal ?: @"\"\""];
+    NSString *script = self.events
+        ? [NSString stringWithFormat:@"globalThis.encounterScene = %@;", [self eventSceneLiteral]]
+        : [NSString stringWithFormat:@"globalThis.catalogHero = %@; "
+            "webkit.messageHandlers.catalog.postMessage({ action: 'document' });", literal ?: @"\"\""];
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:script
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     self.web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
@@ -162,7 +230,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.loadingStatus.backgroundColor = self.web.backgroundColor;
     self.loadingStatus.numberOfLines = 0;
     self.loadingStatus.translatesAutoresizingMaskIntoConstraints = NO;
-    self.loadingStatus.text = @"正在打开图鉴页面…";
+    self.loadingStatus.text = self.events ? @"正在打开事件详情…" : @"正在打开图鉴页面…";
     [self.window addSubview:self.loadingStatus];
     UILayoutGuide *safe = self.window.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -178,7 +246,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
         [self.loadingStatus.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
         [self.loadingStatus.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:.8],
     ]];
-    [self.web loadRequest:[NSURLRequest requestWithURL:self.server.pageURL]];
+    [self.web loadRequest:[NSURLRequest requestWithURL:self.pageURL]];
 }
 
 - (void)saveTiming:(NSDictionary *)timing {
@@ -212,7 +280,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.loadingBack = nil;
     [self.loadingStatus removeFromSuperview];
     self.loadingStatus = nil;
-    self.entry.hidden = NO;
+    self.entry.hidden = self.events && [self.eventScene[@"role"] isEqual:@"none"];
 }
 
 - (void)memoryWarning:(NSNotification *)notification {
@@ -221,7 +289,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
 decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
-    BOOL local = [action.request.URL isEqual:self.server.pageURL] && action.targetFrame.isMainFrame;
+    BOOL local = [action.request.URL isEqual:self.pageURL] && action.targetFrame.isMainFrame;
     if (!local && webView == self.web && self.loadingStatus)
         [self showLoadStatus:@"图鉴导航被取消"];
     decisionHandler(local ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
@@ -248,6 +316,11 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     if (webView != self.web) return;
     [self.loadingStatus removeFromSuperview];
     self.loadingStatus = nil;
+    if (self.events) {
+        [webView evaluateJavaScript:[NSString stringWithFormat:
+            @"globalThis.encounterScene = %@; globalThis.renderEncounterScene?.();", [self eventSceneLiteral]]
+            completionHandler:nil];
+    }
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
@@ -258,6 +331,17 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     if (!message.frameInfo.isMainFrame || message.webView != self.web ||
         ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *payload = message.body;
+    if (self.events) {
+        if ([payload[@"action"] isEqual:@"ready"]) {
+            [self.loadingBack removeFromSuperview];
+            self.loadingBack = nil;
+        } else if ([payload[@"action"] isEqual:@"close"]) {
+            [self logEvent:@"close"];
+            self.web.hidden = YES;
+            [self updateEvents];
+        }
+        return;
+    }
     if ([payload[@"action"] isEqual:@"document"]) {
         self.documentMs = @((NSProcessInfo.processInfo.systemUptime - self.openedAt) * 1000);
     } else if ([payload[@"action"] isEqual:@"timing"] && [payload[@"timing"] isKindOfClass:NSDictionary.class]) {
@@ -300,6 +384,10 @@ int main(int argc, char **argv) {
         static CatalogOverlay *overlay;
         overlay = [CatalogOverlay new];
         [overlay install];
+        static CatalogOverlay *eventOverlay;
+        eventOverlay = [CatalogOverlay new];
+        eventOverlay.events = YES;
+        [eventOverlay install];
         [unity setExecuteHeader:&_mh_execute_header];
         [unity runUIApplicationMainWithArgc:argc argv:argv];
     }
