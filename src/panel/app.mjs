@@ -21,9 +21,9 @@ const heroGlyph = { All: "✥", Common: "✧", Vanessa: "⚓", Pygmalien: "◈",
 const label = key => labels[key] ?? key;
 const storageKey = "bazaar.catalog.hero";
 const native = globalThis.webkit?.messageHandlers?.catalog;
-let core, data, rows, model, portraits, focusedCard, searchTimer, composing = false, more = false, selector = "";
+let core, rows, model, portraits, focusedCard, searchTimer, composing = false, more = false, selector = "";
 let seed, revision, refreshing = false;
-const startupTiming = {};
+let startupTiming = {};
 const missingLiveArt = new Set();
 const gridSize = new ResizeObserver(([entry]) => {
   const gap = parseFloat(getComputedStyle(ui.cards).columnGap);
@@ -257,7 +257,8 @@ function effectLine(text, className = "effect") {
 }
 
 function inspect(row, cell) {
-  const detail = JSON.parse(core.Detail(row.id));
+  const enchantments = Object.fromEntries(Object.entries(row.enchantments).map(([name, value]) => [name, value.preview]));
+  const detail = JSON.parse(core.Detail(JSON.stringify({ preview: row.preview, enchantments })));
   focusedCard = cell;
   $("#card-name").textContent = row.name;
   const artNode = art(row, false);
@@ -305,30 +306,53 @@ function close() {
   clearTimeout(searchTimer);
   searchTimer = undefined;
   ui.search.blur();
+  composing = false;
+  ui.catalog.hidden = true;
   const hero = core && model ? core.Close() : "";
   if (native) native.postMessage({ action: "close", hero });
   else {
     if (hero) localStorage.setItem(storageKey, hero);
-    ui.catalog.hidden = true;
     ui.closed.hidden = false;
   }
 }
 
-function reopen() {
+function reopen(initialData) {
   ui.catalog.hidden = false;
   ui.closed.hidden = true;
   selector = "";
   more = false;
   const start = performance.now();
-  model = JSON.parse(core.Open(data, globalThis.catalogHero ?? localStorage.getItem(storageKey) ?? ""));
+  model = JSON.parse(initialData
+    ? core.Open(initialData, globalThis.catalogHero ?? localStorage.getItem(storageKey) ?? "")
+    : core.Reopen());
   startupTiming.coreOpenMs = performance.now() - start;
   const renderStart = performance.now();
   render();
   startupTiming.renderMs = performance.now() - renderStart;
 }
 
-function setCatalog(input, serialized) {
-  data = serialized;
+function reportReady() {
+  native?.postMessage({ action: "ready" });
+  if (!native) return;
+  const timing = startupTiming;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    native.postMessage({ action: "timing", timing });
+  }));
+}
+
+function coreInput(input) {
+  return JSON.stringify({
+    cards: input.cards.map(({ id, name, english, internalName, artKey, type, size, tier, heroes,
+      tags, hidden, mechanics, never, description, searchDetails, enchantments }) => ({
+      id, name, english, internalName, artKey, type, size, tier, heroes, tags, hidden, mechanics,
+      never, description, searchDetails,
+      enchantments: Object.fromEntries(Object.entries(enchantments).map(([key, { tags, hidden }]) => [key, { tags, hidden }])),
+    })),
+    identities: input.identities,
+  });
+}
+
+function setCatalog(input) {
   labels = { ...defaultLabels, ...input.labels };
   rows = new Map(input.cards.map(card => [card.id, card]));
   portraits = input.portraits;
@@ -356,17 +380,18 @@ async function readGameCatalog(initial) {
   return { version, snapshot };
 }
 
-async function refreshCatalog(initial = false) {
+async function refreshCatalog(initial = false, initialRead) {
   if (refreshing || (!initial && (ui.catalog.hidden || ui.inspection.open || composing))) return;
   refreshing = true;
   try {
-    const { snapshot, version, unchanged, preview } = await readGameCatalog(initial);
+    const { snapshot, version, unchanged, preview, error } = await (initialRead ?? readGameCatalog(initial));
+    if (error) throw error;
     if (unchanged) sourceStatus("");
     if (preview || unchanged) return;
     if (!initial && (ui.catalog.hidden || ui.inspection.open || composing)) return;
     const projectStart = performance.now();
     const input = liveCatalog(seed, snapshot, version);
-    const serialized = JSON.stringify(input);
+    const serialized = coreInput(input);
     if (!initial) {
       if (searchTimer !== undefined) {
         clearTimeout(searchTimer);
@@ -375,7 +400,7 @@ async function refreshCatalog(initial = false) {
       }
       model = JSON.parse(core.Refresh(serialized));
     }
-    setCatalog(input, serialized);
+    setCatalog(input);
     if (initial) startupTiming.gameProjectionMs = performance.now() - projectStart;
     missingLiveArt.clear();
     revision = version;
@@ -388,6 +413,7 @@ async function refreshCatalog(initial = false) {
       ui.filters.scrollTop = filtersScroll;
     }
     native?.postMessage({ action: "snapshot", revision });
+    return serialized;
   } catch (error) {
     sourceStatus(revision ? "游戏数据暂不可读，正在显示上次读到的图鉴。" : "等待游戏数据，正在显示包内图鉴。");
     console.warn(error);
@@ -415,12 +441,13 @@ ui.search.addEventListener("compositionstart", () => {
 });
 ui.search.addEventListener("compositionend", () => { composing = false; scheduleSearch(); });
 $("#close").addEventListener("click", close);
-$("#open").addEventListener("click", () => {
-  if (core) {
-    reopen();
-    void refreshCatalog();
-  }
-});
+globalThis.reopenCatalog = () => {
+  startupTiming = {};
+  reopen();
+  reportReady();
+  void refreshCatalog();
+};
+$("#open").addEventListener("click", () => { if (core) globalThis.reopenCatalog(); });
 $("#back").addEventListener("click", () => ui.inspection.close());
 ui.inspection.addEventListener("click", event => {
   if (!event.target.closest(".description, .art")) ui.inspection.close();
@@ -432,6 +459,7 @@ document.addEventListener("keydown", event => {
 
 try {
   const start = performance.now();
+  const gameRead = readGameCatalog(true).catch(error => ({ error }));
   let runtimeReady, bundledHeaders;
   const [runtime, response] = await Promise.all([
     dotnet.create().then(runtime => { runtimeReady = performance.now(); return runtime; }),
@@ -442,21 +470,18 @@ try {
   const bundled = await response.text();
   startupTiming.bundledCatalogMs = bundledHeaders - start + performance.now() - bodyStart;
   seed = JSON.parse(bundled);
-  setCatalog(seed, bundled);
   runtime.setModuleImports("catalogUnicode", { normalizeNfkc: value => value.normalize("NFKC") });
   const coreStart = performance.now();
   const exports = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
   await runtime.runMain(runtime.getConfig().mainAssemblyName, []);
   core = exports.BazaarCatalog.Program;
   startupTiming.coreInitMs = runtimeReady - start + performance.now() - coreStart;
-  await refreshCatalog(true);
-  reopen();
+  const liveData = await refreshCatalog(true, gameRead);
+  if (!liveData) setCatalog(seed);
+  reopen(liveData ?? coreInput(seed));
   setInterval(() => { if (!document.hidden) void refreshCatalog(); }, 10000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshCatalog(); });
-  native?.postMessage({ action: "ready" });
-  if (native) requestAnimationFrame(() => requestAnimationFrame(() => {
-    native.postMessage({ action: "timing", timing: startupTiming });
-  }));
+  reportReady();
   console.info("BazaarPlusPlus shared Core catalog active", model.ids.length);
 } catch (error) {
   core = undefined;

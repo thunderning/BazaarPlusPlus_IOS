@@ -39,7 +39,25 @@ public static partial class Program
     public static string Refresh(string json) => Session.Refresh(json);
 
     [JSExport]
-    public static string Detail(string cardId) => Session.Detail(Guid.Parse(cardId));
+    public static string Reopen() => Session.Reopen();
+
+    [JSExport]
+    public static string Detail(string json)
+    {
+        var card = JsonSerializer.Deserialize<DetailInput>(json, Json) ?? throw new JsonException("Missing card details");
+        var details = new
+        {
+            effects = MergeEffects(card.Preview),
+            cooldown = MergeStat(card.Preview, tier => tier.Cooldown is > 0 ? tier.Cooldown / 1000 : null),
+            ammo = MergeStat(card.Preview, tier => tier.Ammo is > 0 ? tier.Ammo : null),
+            enchantments = card.Enchantments.Select(entry => new
+            {
+                name = entry.Key,
+                effects = MergeEffects(entry.Value),
+            }).Where(entry => entry.effects.Length > 0),
+        };
+        return JsonSerializer.Serialize(details, Json);
+    }
 
     [JSExport]
     public static string Close() => Session.Close();
@@ -49,19 +67,26 @@ public static partial class Program
 
     private sealed class CatalogSession
     {
-        private Dictionary<Guid, CardRow> rows = new();
         private IReadOnlyList<CollectionCardVm> cards = [];
         private readonly Grid grid = new();
         private readonly Preference preference;
-        private readonly CollectionViewState view;
-        private Catalog catalog = new([], new());
+        private CollectionViewState view;
+        private Dictionary<Guid, Identity> identities = new();
 
         public CatalogSession(string json, string savedHero)
         {
             SetCards(json);
             preference = new Preference(savedHero);
-            var sourceCatalog = new EmbeddedCollectionSourceCatalog(CollectionPanelHeroPreference.IsSupportedHero);
-            view = new CollectionViewState(grid, sourceCatalog, new NoDayTier(), preference);
+            view = CreateView();
+        }
+
+        private CollectionViewState CreateView() => new(grid,
+            new EmbeddedCollectionSourceCatalog(CollectionPanelHeroPreference.IsSupportedHero), new NoDayTier(), preference);
+
+        public string Reopen()
+        {
+            view = CreateView();
+            return Open();
         }
 
         public string Open()
@@ -85,10 +110,8 @@ public static partial class Program
             var projected = snapshot.Cards.Select(Project).OfType<CollectionCardVm>().ToArray();
             if (projected.Length == 0)
                 throw new JsonException("Missing eligible cards");
-            var byId = snapshot.Cards.ToDictionary(row => row.Id);
-            catalog = snapshot;
             cards = projected;
-            rows = byId;
+            identities = snapshot.Identities;
         }
 
         public string Close()
@@ -144,7 +167,7 @@ public static partial class Program
                 sources = model.AvailableSources.Select(source => new
                 {
                     key = source.SourceKey,
-                    name = catalog.Identities.GetValueOrDefault(source.RepresentativeTemplateId)?.Name ?? source.DisplayName,
+                    name = identities.GetValueOrDefault(source.RepresentativeTemplateId)?.Name ?? source.DisplayName,
                 }),
                 query = model.SearchQuery,
                 sizes = Names(model.AvailableSizes),
@@ -164,22 +187,6 @@ public static partial class Program
             }, Json);
         }
 
-        public string Detail(Guid id)
-        {
-            var row = rows[id];
-            var details = new
-            {
-                effects = MergeEffects(row.Preview),
-                cooldown = MergeStat(row.Preview, tier => tier.Cooldown is > 0 ? tier.Cooldown / 1000 : null),
-                ammo = MergeStat(row.Preview, tier => tier.Ammo is > 0 ? tier.Ammo : null),
-                enchantments = row.Enchantments.Select(entry => new
-                {
-                    name = entry.Key,
-                    effects = MergeEffects(entry.Value.Preview),
-                }).Where(entry => entry.effects.Length > 0),
-            };
-            return JsonSerializer.Serialize(details, Json);
-        }
     }
 
     private static string[] MergeEffects(PreviewTier[] tiers) =>
@@ -222,7 +229,7 @@ public static partial class Program
         var corpus = CollectionCardSearch.BuildCorpus(new CollectionCardVm
         {
             DisplayName = string.Join(" ", new[] { row.Name, row.English }.Distinct()),
-            Description = string.Join(" ", row.SearchDetails.Prepend(row.Description)
+            Description = string.Join(" ", row.SearchDetails.Prepend(row.Description).Distinct()
                 .Select(text => CollectionAbilityPlaceholders.DropAuraPlaceholders(
                     CollectionAbilityPlaceholders.Format(text, NoValue) ?? "")).Distinct()),
             InternalName = row.InternalName,
@@ -290,7 +297,8 @@ public static partial class Program
     private sealed record CardRow(Guid Id, string Name, string English, string InternalName, string ArtKey,
         string Type, string Size, string Tier, string[] Heroes, string[] Tags, string[] Hidden,
         string[] Mechanics, bool Never, string Description, string[] SearchDetails,
-        PreviewTier[] Preview, Dictionary<string, Enchantment> Enchantments);
+        Dictionary<string, Enchantment> Enchantments);
     private sealed record PreviewTier(string Tier, double? Cooldown, double? Ammo, Dictionary<string, string> Effects);
-    private sealed record Enchantment(string[] Tags, string[] Hidden, PreviewTier[] Preview);
+    private sealed record Enchantment(string[] Tags, string[] Hidden);
+    private sealed record DetailInput(PreviewTier[] Preview, Dictionary<string, PreviewTier[]> Enchantments);
 }

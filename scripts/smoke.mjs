@@ -219,6 +219,8 @@ try {
   assert.equal(await evaluate("document.querySelector('#catalog').hidden"), true);
   await click("#open");
   assert.equal(await evaluate("document.querySelector('#catalog').hidden"), false);
+  assert.equal(await evaluate("document.querySelector('#search').value"), "");
+  assert((await ids()).length > 30, "Reopening should restore the saved hero's catalog");
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ initialItems: initial.length, itemMatches, skillMatches, hotReload, errors }, null, 2));
 } finally {

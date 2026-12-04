@@ -34,6 +34,7 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(keyWindowChanged:) name:UIWindowDidBecomeKeyNotification object:nil];
     [center addObserver:self selector:@selector(activated:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [center addObserver:self selector:@selector(memoryWarning:) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
 }
 
 - (BOOL)isGameWindow:(UIWindow *)window {
@@ -79,7 +80,7 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
 
 - (void)attach:(UIWindow *)window {
     if (self.window == window && self.entry.superview == window) {
-        if (!self.web) [window bringSubviewToFront:self.entry];
+        if (!self.entry.hidden) [window bringSubviewToFront:self.entry];
         return;
     }
     [self close];
@@ -105,10 +106,22 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
 }
 
 - (void)open {
-    if (self.web || !self.window) return;
+    if (!self.window || (self.web && !self.web.hidden)) return;
     self.openedAt = NSProcessInfo.processInfo.systemUptime;
     self.documentMs = nil;
     self.openCount++;
+    if (self.web) {
+        WKWebView *web = self.web;
+        self.entry.hidden = YES;
+        web.hidden = NO;
+        [web evaluateJavaScript:@"globalThis.reopenCatalog()" completionHandler:^(id value, NSError *error) {
+            if (error && self.web == web && !web.hidden) {
+                [self close];
+                [self open];
+            }
+        }];
+        return;
+    }
     NSString *directory = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"BPPCatalog"];
     if (!self.server) self.server = [[CatalogServer alloc] initWithDirectory:directory];
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
@@ -191,6 +204,10 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
     self.entry.hidden = NO;
 }
 
+- (void)memoryWarning:(NSNotification *)notification {
+    if (self.web.hidden) [self close];
+}
+
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
 decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     BOOL local = [action.request.URL isEqual:self.server.pageURL] && action.targetFrame.isMainFrame;
@@ -246,7 +263,13 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         id hero = payload[@"hero"];
         if ([hero isKindOfClass:NSString.class] && [hero length] > 0 && [hero length] < 32)
             [NSUserDefaults.standardUserDefaults setObject:hero forKey:HeroPreference];
-        [self close];
+        if (self.loadingBack) {
+            [self close];
+        } else {
+            [self.web endEditing:YES];
+            self.web.hidden = YES;
+            self.entry.hidden = NO;
+        }
     }
 }
 @end
