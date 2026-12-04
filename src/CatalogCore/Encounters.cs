@@ -16,14 +16,14 @@ public static partial class Program
     public static void LoadEncounters(string json) => encounters = new EncounterCatalog(JObject.Parse(json));
 
     [JSExport]
-    public static string DescribeEncounters(string json)
+    public static string DescribeEncounterTooltip(string json)
     {
-        var scene = JsonSerializer.Deserialize<EncounterScene>(json, Json)
-            ?? throw new JsonException("Missing encounter scene");
-        return JsonSerializer.Serialize(scene.Entries.Select(id => encounters?.Describe(id, scene)), Json);
+        var query = JsonSerializer.Deserialize<EncounterQuery>(json, Json)
+            ?? throw new JsonException("Missing encounter tooltip query");
+        return encounters?.DescribeTooltip(query) ?? string.Empty;
     }
 
-    private sealed record EncounterScene(Guid?[] Entries, int? Day, string? Hero, Guid? Mode);
+    private sealed record EncounterQuery(Guid Id, string NativeText, int? Day, string? Hero, Guid? Mode);
 
     private sealed class EncounterCatalog
     {
@@ -46,64 +46,53 @@ public static partial class Program
                 ? translations[key]?.Value<string>() : null;
         }
 
-        public object? Describe(Guid? id, EncounterScene scene)
+        public string? DescribeTooltip(EncounterQuery query)
         {
-            if (id is not { } templateId || !cards.TryGetValue(templateId, out var raw))
+            if (string.IsNullOrWhiteSpace(query.NativeText) || !cards.TryGetValue(query.Id, out var raw))
                 return null;
 
             var template = Reader.ReadTemplate(raw)!;
-            var warnings = new HashSet<string>();
-            var description = Description(raw, template, warnings);
-            var dayTiers = DayTiers(scene);
-            var rewards = new List<EncounterReward>();
-            if (template.Kind is EncounterPreviewTemplateKind.Event or EncounterPreviewTemplateKind.EncounterStep)
-            {
-                CollectRewards(raw, template, scene.Day, dayTiers, null, warnings, rewards);
-                if (Reader.ReadEvent(raw) is { } plan)
-                {
-                    var hero = scene.Hero is { } heroName && TryFacet(heroName, out CardHero facet) ? facet : (CardHero?)null;
-                    var groups = plan.ChoiceGroups.Select(group => (
-                        group.DayCondition, group.IsRandomPool, group.Members))
-                        .Concat(plan.OutcomeGroups.Select(group => (
-                            group.DayCondition, true, (IReadOnlyList<EncounterStepReference>)group.Ids
-                                .Select(id => new EncounterStepReference(id, group.Requirements)).ToArray())));
-                    foreach (var (condition, random, members) in groups)
-                    {
-                        if (condition is { } day && scene.Day is { } currentDay && !day.Matches(currentDay))
-                            continue;
+            if (template.Kind is not (EncounterPreviewTemplateKind.Event or EncounterPreviewTemplateKind.EncounterStep))
+                return null;
 
-                        foreach (var member in members)
-                        {
-                            if (!cards.TryGetValue(member.TemplateId, out var step) ||
-                                Reader.Classify(step["Type"]?.Value<string>()) != EncounterPreviewTemplateKind.EncounterStep)
-                                continue;
-                            var stepTemplate = Reader.ReadTemplate(step)!;
-                            if (!EncounterHeroEligibility.Matches(stepTemplate.Heroes, hero))
-                                continue;
-                            var count = rewards.Count;
-                            var stepTitle = EncounterPreviewLocalization.ResolveTitle(stepTemplate) ?? stepTemplate.InternalName;
-                            CollectRewards(step, stepTemplate, scene.Day, dayTiers,
-                                random ? $"可能结果 · {stepTitle}" : stepTitle, warnings, rewards);
-                            if (rewards.Count > count && (member.Requirements.Count > 0 ||
-                                condition is not null && scene.Day is null ||
-                                hero is null && stepTemplate.Heroes.Any(value => value != CardHero.Common)))
-                                warnings.Add("部分奖励的对局条件未确认");
-                        }
-                    }
+            var dayTiers = DayTiers(query);
+            if (template.Kind == EncounterPreviewTemplateKind.EncounterStep && template.RewardFilter is { } filter)
+                return EncounterPreviewTextFormatter.BuildRewardQualityLine(filter, query.NativeText, dayTiers);
+
+            if (Reader.ReadEvent(raw) is { } plan && template.Kind == EncounterPreviewTemplateKind.Event)
+            {
+                if (plan.Merchant is not null)
+                    return null;
+
+                var related = plan.ChoiceGroups.SelectMany(group => group.Members.Select(member => member.TemplateId))
+                    .Concat(plan.OutcomeGroups.SelectMany(group => group.Ids)).Append(query.Id).Distinct();
+                var templates = related.Where(cards.ContainsKey).Select(id => Reader.ReadTemplate(cards[id])!).ToArray();
+                var hero = query.Hero is { } name && TryFacet(name, out CardHero facet) ? facet : (CardHero?)null;
+                var option = EncounterEventDetailResolver.TryResolve(plan,
+                    new EncounterPreviewSnapshot([plan], templates), hero, null, query.Day, LiveValue);
+                if (option is not null)
+                {
+                    var preview = EncounterPreviewTextFormatter.Build(option, dayTiers: dayTiers);
+                    if (!string.IsNullOrWhiteSpace(preview))
+                        return preview;
                 }
             }
 
-            return new
+            var warnings = new HashSet<string>();
+            var rewards = new List<EncounterReward>();
+            CollectRewards(raw, template, dayTiers, warnings, rewards);
+            return string.Join("\n", rewards.Select(reward =>
             {
-                title = EncounterPreviewLocalization.ResolveTitle(template) ?? template.InternalName,
-                description,
-                rewards,
-                warnings,
-            };
+                var detail = reward.Names.Length > 0 ? string.Join("、", reward.Names) : string.Join("、", reward.Facets);
+                var odds = reward.Odds.Length > 0
+                    ? "（" + string.Join("、", reward.Odds.Select(tier => FormattableString.Invariant($"{tier.Tier} {tier.Percent:0.##}%"))) + "）"
+                    : reward.UnconfirmedOdds ? "（品阶概率未确认）" : "";
+                return reward.Kind + (detail.Length > 0 ? "：" + detail : "") + odds;
+            }).Concat(warnings).Distinct());
         }
 
-        private void CollectRewards(JObject raw, EncounterPreviewTemplatePlan template, int? day,
-            GameDataDayTierTable? dayTiers, string? source, HashSet<string> warnings, List<EncounterReward> rewards)
+        private void CollectRewards(JObject raw, EncounterPreviewTemplatePlan template,
+            GameDataDayTierTable? dayTiers, HashSet<string> warnings, List<EncounterReward> rewards)
         {
             var contexts = raw.Descendants().OfType<JObject>()
                 .Where(token => (string?)token["$type"] == "TActionGameDealCards")
@@ -148,14 +137,12 @@ public static partial class Program
                                     .OfType<JObject>().Any(value => (string?)value["$type"] == "ConstraintCardType" &&
                                         (value["Types"] as JArray ?? []).Any(type => (string?)type == "Item") &&
                                         (value["Types"] as JArray ?? []).Any(type => (string?)type == "Skill")) == true;
-                                var count = groups.Count == 1
-                                    ? Choices.TryParseEventChoiceLimit(group) ?? offerCount : null;
                                 var behaviors = (context["Behaviors"] as JArray ?? [])
                                     .Concat(group["Behaviors"] as JArray ?? []).OfType<JObject>().ToArray();
                                 var hasHeroConstraint = constraints.DescendantsAndSelf().OfType<JObject>()
                                     .Any(value => (string?)value["$type"] == "ConstraintHero");
-                                rewards.Add(RandomReward(reward, source, template.Description.FallbackText, day, dayTiers,
-                                    count, singlePick, mixedTypes, behaviors, hasHeroConstraint));
+                                rewards.Add(RandomReward(reward, template.Description.FallbackText, dayTiers,
+                                    mixedTypes, behaviors, hasHeroConstraint));
                             }
                             else if (constraints.DescendantsAndSelf().OfType<JObject>()
                                 .Any(value => (string?)value["$type"] == "ConstraintCardType" &&
@@ -190,8 +177,7 @@ public static partial class Program
                         (string?)context["SelectionMethod"] == "Sequential" &&
                         groups.OfType<JObject>().All(group => (string?)group["SelectionMethod"] == "Sequential" &&
                             Choices.TryParseEventChoiceLimit(group) is null));
-                    rewards.Add(new(fixedReward ? "指定奖励" : "指定候选", source, fixedCards.ToArray(),
-                        null, false, [], null, false));
+                    rewards.Add(new(fixedReward ? "指定奖励" : "指定候选", fixedCards.ToArray(), [], [], false));
                 }
                 if (hasUnknownConditions && (fixedCards.Count > 0 || hasPool))
                     warnings.Add("部分奖励的对局条件未确认");
@@ -213,8 +199,8 @@ public static partial class Program
             return alternatives.Length > 0;
         }
 
-        private static EncounterReward RandomReward(EncounterRewardFilter filter, string? source, string? description,
-            int? day, GameDataDayTierTable? dayTiers, int? offerCount, bool singlePick, bool mixedTypes,
+        private static EncounterReward RandomReward(EncounterRewardFilter filter, string? description,
+            GameDataDayTierTable? dayTiers, bool mixedTypes,
             IReadOnlyList<JObject> behaviors, bool hasHeroConstraint)
         {
             // A positive singleton spawn tier narrows the pool even when its query allows other tiers.
@@ -238,12 +224,11 @@ public static partial class Program
             var distribution = quality.Length == 0 ? [] : dayTiers!.Entries.Select(entry =>
                 new TierOdds(EncounterPreviewText.Tier(entry.Tier), entry.Percent)).ToArray();
             var kind = mixedTypes ? "随机物品或技能" : filter.CardType == CardType.Skill ? "随机技能" : "随机物品";
-            return new(kind, source, [], offerCount,
-                singlePick, facets, distribution.Length > 0 ? new DayOdds(day!.Value, distribution) : null,
+            return new(kind, [], facets, distribution,
                 fixedTier is null && dayTiers is null && filter.UsesDayTierDistribution);
         }
 
-        private GameDataDayTierTable? DayTiers(EncounterScene scene)
+        private GameDataDayTierTable? DayTiers(EncounterQuery scene)
         {
             if (scene.Day is not { } day || scene.Mode is not { } mode || !modes.TryGetValue(mode, out var tiers) ||
                 tiers is not JObject byDay || byDay[day.ToString(CultureInfo.InvariantCulture)] is not JObject weights)
@@ -253,26 +238,24 @@ public static partial class Program
             float Weight(string name) => weights[name]?.Value<float>() ?? 0;
         }
 
-        private static string? Description(JObject raw, EncounterPreviewTemplatePlan template, HashSet<string> warnings) =>
-            EncounterPreviewLocalization.ResolveDescription(template,
-                (Guid id, string effect, bool aura, out string value, out string? unit) =>
-                {
-                    unit = null;
-                    var action = (raw[aura ? "Auras" : "Abilities"] as JObject)?[effect]?["Action"] as JObject;
-                    var fixedValue = (action?["Value"] ?? action?["ReferenceValue"]) as JObject;
-                    if ((string?)fixedValue?["$type"] == "TFixedValue" && fixedValue?["Value"] is JValue number &&
-                        number.Type is JTokenType.Float or JTokenType.Integer)
-                    {
-                        var amount = number.Value<double>();
-                        if ((string?)action?["AttributeType"] is "CooldownMax" or "FreezeAmount" or "HasteAmount" or "SlowAmount" or "ChargeAmount")
-                            amount /= 1000;
-                        value = amount.ToString("0.##", CultureInfo.InvariantCulture);
-                        return true;
-                    }
-                    warnings.Add("部分说明数值未确认");
-                    value = "〔未确认〕";
-                    return true;
-                });
+        private bool LiveValue(Guid id, string effect, bool aura, out string value, out string? unit)
+        {
+            unit = null;
+            cards.TryGetValue(id, out var raw);
+            var action = (raw?[aura ? "Auras" : "Abilities"] as JObject)?[effect]?["Action"] as JObject;
+            var fixedValue = (action?["Value"] ?? action?["ReferenceValue"]) as JObject;
+            if ((string?)fixedValue?["$type"] == "TFixedValue" && fixedValue?["Value"] is JValue number &&
+                number.Type is JTokenType.Float or JTokenType.Integer)
+            {
+                var amount = number.Value<double>();
+                if ((string?)action?["AttributeType"] is "CooldownMax" or "FreezeAmount" or "HasteAmount" or "SlowAmount" or "ChargeAmount")
+                    amount /= 1000;
+                value = amount.ToString("0.##", CultureInfo.InvariantCulture);
+                return true;
+            }
+            value = "〔未确认〕";
+            return true;
+        }
 
         private static Dictionary<Guid, JObject> Index(JToken? rows)
         {
@@ -288,8 +271,6 @@ public static partial class Program
     }
 
     private sealed record RewardContext(JObject Context, bool SinglePick, bool GatedAction);
-    private sealed record EncounterReward(string Kind, string? Source, string[] Names, int? OfferCount,
-        bool SinglePick, string[] Facets, DayOdds? Odds, bool UnconfirmedOdds);
-    private sealed record DayOdds(int Day, TierOdds[] Tiers);
+    private sealed record EncounterReward(string Kind, string[] Names, string[] Facets, TierOdds[] Odds, bool UnconfirmedOdds);
     private sealed record TierOdds(string Tier, double Percent);
 }

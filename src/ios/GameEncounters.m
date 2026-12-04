@@ -1,4 +1,6 @@
 #import "GameEncounters.h"
+#import "CatalogServer.h"
+#import <UIKit/UIKit.h>
 #import "UnityRuntime.h"
 #include <dlfcn.h>
 
@@ -7,8 +9,6 @@
     X(class_get_name, const char *, (ClassInfo *)) \
     X(class_get_parent, ClassInfo *, (ClassInfo *)) \
     X(class_is_valuetype, bool, (ClassInfo *)) \
-    X(class_get_rank, uint32_t, (ClassInfo *)) \
-    X(class_get_element_class, ClassInfo *, (ClassInfo *)) \
     X(field_get_flags, int, (FieldInfo *)) \
     X(field_get_type, const Type *, (FieldInfo *)) \
     X(field_static_get_value, void, (FieldInfo *, void *)) \
@@ -55,7 +55,7 @@ static NSString *ManagedString(Object *object) {
     if (!IsClass(object, "String")) return nil;
     int32_t length = game.string_length(object);
     const uint16_t *characters = game.string_chars(object);
-    return characters && length >= 0 && length <= 128
+    return characters && length >= 0 && length <= 16384
         ? [[NSString alloc] initWithCharacters:characters length:(NSUInteger)length] : nil;
 }
 
@@ -80,15 +80,14 @@ static NSNumber *BoxedInteger(Object *object) {
     return @(*(const uint32_t *)unity.object_unbox(object));
 }
 
-static NSString *HeroName(Object *player) {
-    Object *value = Get(player, "get_Hero");
+static NSString *EnumName(Object *value) {
     if (!value || game.class_get_parent(unity.object_get_class(value)) != FindClass("System", "Enum"))
         return nil;
     const MethodInfo *toString = Method(FindClass("System", "Object"), "ToString", 0);
     return toString ? ManagedString(Call(game.object_get_virtual_method(value, toString), value, NULL, NULL)) : nil;
 }
 
-NSString *GameEncounterRole(void) {
+static NSString *EncounterRole(void) {
     if (!BindEncounterAPI()) return nil;
     ClassInfo *app = FindClass("TheBazaar", "AppState") ?: FindClass("", "AppState");
     Object *current = StaticProperty(app, "CurrentState");
@@ -104,78 +103,179 @@ NSString *GameEncounterRole(void) {
     return nil;
 }
 
-static NSString *CandidateID(Object *entry, ClassInfo *data) {
-    if (!entry) return nil;
-    Object *template = Get(entry, "get_TemplateId");
-    if (template) return TemplateID(template);
-    Object *identifier = entry;
-    ClassInfo *entryType = unity.object_get_class(entry);
-    if (entryType == FindClass("BazaarGameShared.Domain.Core", "InstanceId")) {
-        FieldInfo *field = unity.class_get_field_from_name(entryType, "<Value>k__BackingField");
-        identifier = field ? unity.field_get_value_object(field, entry) : NULL;
-    }
-    // UUID-shaped selection entries can be instance IDs too. Resolve the instance first.
-    if (IsClass(identifier, "String")) {
-        void *args[] = {identifier};
-        ClassInfo *stringClass = FindClass("System", "String");
-        const MethodInfo *lookup = Overload(data, "GetCard", 1, 0, stringClass);
-        Object *card = lookup && (game.method_get_flags(lookup, NULL) & 0x10)
-            ? Call(lookup, NULL, args, NULL) : NULL;
-        if (!card) {
-            Object *entities = StaticProperty(data, "Entities");
-            if (entities)
-                card = Call(Overload(unity.object_get_class(entities), "get_Item", 1, 0, stringClass),
-                    entities, args, NULL);
-        }
-        NSString *resolved = TemplateID(Get(card, "get_TemplateId"));
-        if (resolved) return resolved;
-    }
-    return TemplateID(identifier);
+static Object *PassiveText(Object *controller) {
+    ClassInfo *type = FindClass("TheBazaar.UI.Tooltips", "CardTooltipController");
+    FieldInfo *field = type ? unity.class_get_field_from_name(type, "passiveEffectText") : NULL;
+    return field ? unity.field_get_value_object(field, controller) : NULL;
 }
 
-static NSArray *CandidateIDs(Object *selection, ClassInfo *data) {
-    if (!selection) return @[];
-    ClassInfo *type = unity.object_get_class(selection);
-    BOOL array = game.class_get_rank(type) == 1;
-    ClassInfo *element = array ? game.class_get_element_class(type) : NULL;
-    if (array && (!element || game.class_is_valuetype(element))) return @[];
-    NSNumber *count = array ? @(unity.array_length(selection)) : BoxedInteger(Get(selection, "get_Count"));
-    if (!array && !count && !strcmp(game.class_get_name(type) ?: "", "List`1")) {
-        FieldInfo *size = unity.class_get_field_from_name(type, "_size");
-        FieldInfo *items = unity.class_get_field_from_name(type, "_items");
-        Object *storage = items ? unity.field_get_value_object(items, selection) : NULL;
-        count = size ? BoxedInteger(unity.field_get_value_object(size, selection)) : nil;
-        ClassInfo *storageType = storage ? unity.object_get_class(storage) : NULL;
-        element = storageType && game.class_get_rank(storageType) == 1 ? game.class_get_element_class(storageType) : NULL;
-        if (!count || !element || game.class_is_valuetype(element) ||
-            count.unsignedIntValue > unity.array_length(storage)) return @[];
-        selection = storage;
-        array = YES;
-    }
-    if (!count || count.unsignedIntValue > 64) return @[];
-    const MethodInfo *item = array ? NULL : Overload(type, "get_Item", 1, 0, FindClass("System", "Int32"));
-    if (!array && !item) return @[];
-    NSMutableArray *result = [NSMutableArray arrayWithCapacity:count.unsignedIntValue];
-    Object *const *items = array ? (void *)((uint8_t *)selection + unity.array_object_header_size()) : NULL;
-    for (int32_t index = 0; index < count.intValue; index++) {
-        void *args[] = {&index};
-        Object *entry = array ? items[index] : Call(item, selection, args, NULL);
-        [result addObject:CandidateID(entry, data) ?: NSNull.null];
-    }
-    return result;
+static BOOL WriteText(Object *label, NSString *text) {
+    ClassInfo *type = FindClass("TMPro", "TMP_Text");
+    if (!label || !type || !unity.class_is_assignable_from(type, unity.object_get_class(label))) return NO;
+    void *args[] = {unity.string_new(text.UTF8String)};
+    BOOL success = NO;
+    if (args[0]) Call(Method(type, "set_text", 1), label, args, &success);
+    return success;
 }
 
-NSDictionary *GameEncounterSnapshot(NSString *role) {
-    if (!role) return @{@"role": @"none", @"entries": @[]};
+@interface EncounterTooltip : NSObject <WKNavigationDelegate>
+@property(nonatomic) CatalogServer *server;
+@property(nonatomic) WKWebView *worker;
+@property(nonatomic) BOOL loaded;
+@property(nonatomic) BOOL pending;
+@property(nonatomic) NSTimeInterval retryAt;
+@property(nonatomic) NSTimeInterval resolvedAt;
+@property(nonatomic) NSDictionary *query;
+@property(nonatomic) NSString *preview;
+@property(nonatomic) GCHandle label;
+@property(nonatomic) NSString *original;
+@property(nonatomic) NSString *rendered;
+@property(nonatomic) NSMutableArray<NSDictionary *> *samples;
+@end
+
+@implementation EncounterTooltip
+
+- (void)record:(NSString *)action query:(NSDictionary *)query preview:(NSString *)preview {
+    if (!self.samples) self.samples = [NSMutableArray array];
+    if (self.samples.count >= 32) [self.samples removeObjectAtIndex:0];
+    [self.samples addObject:@{@"action": action, @"query": query ?: @{}, @"preview": preview ?: @"",
+        @"unixTime": @(NSDate.date.timeIntervalSince1970)}];
+    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSData *record = [NSJSONSerialization dataWithJSONObject:@{@"build": @BPP_BUILD_MARKER, @"samples": self.samples}
+        options:NSJSONWritingPrettyPrinted error:nil];
+    [record writeToURL:[caches URLByAppendingPathComponent:@"BPPEncounterTooltips.json"] atomically:YES];
+}
+
+- (void)startWorker {
+    NSString *directory = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"BPPCatalog"];
+    self.server = [[CatalogServer alloc] initWithDirectory:directory];
+    WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    [config setURLSchemeHandler:self.server forURLScheme:self.server.pageURL.scheme];
+    self.worker = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
+    self.worker.navigationDelegate = self;
+    NSURL *url = [NSURL URLWithString:@"encounter-core.html" relativeToURL:self.server.pageURL].absoluteURL;
+    [self.worker loadRequest:[NSURLRequest requestWithURL:url]];
+}
+
+- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
+    if (view == self.worker) self.loaded = YES;
+}
+
+- (void)resetWorker:(WKWebView *)view {
+    if (view != self.worker) return;
+    self.worker = nil;
+    self.server = nil;
+    self.loaded = NO;
+    self.pending = NO;
+    self.retryAt = NSProcessInfo.processInfo.systemUptime + 2;
+}
+
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self resetWorker:view];
+}
+
+- (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self resetWorker:view];
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
+    [self resetWorker:view];
+}
+
+- (void)request:(NSDictionary *)query at:(NSTimeInterval)now {
+    if (self.pending || now < self.retryAt) return;
+    if (!self.worker) [self startWorker];
+    if (!self.loaded) return;
+    self.pending = YES;
+    WKWebView *worker = self.worker;
+    [worker callAsyncJavaScript:@"return await globalThis.describeEncounterTooltip(query);"
+        arguments:@{@"query": query} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+        completionHandler:^(id result, NSError *error) {
+            if (worker != self.worker) return;
+            self.pending = NO;
+            NSTimeInterval finished = NSProcessInfo.processInfo.systemUptime;
+            if (error || ![result isKindOfClass:NSString.class]) {
+                self.retryAt = finished + 2;
+                [self record:@"core-error" query:query preview:error.localizedDescription];
+                return;
+            }
+            self.query = query;
+            self.preview = result;
+            self.resolvedAt = finished;
+        }];
+}
+
+- (void)clear {
+    if (!self.label) return;
+    Object *label = unity.gchandle_get_target(self.label);
+    if ([ManagedString(Get(label, "get_text")) isEqual:self.rendered]) WriteText(label, self.original);
+    unity.gchandle_free(self.label);
+    self.label = 0;
+    self.original = nil;
+    self.rendered = nil;
+    [self record:@"clear" query:nil preview:nil];
+}
+
+- (void)update {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || !BindEncounterAPI()) return;
+    NSString *role = EncounterRole();
+    if (!role) {
+        [self clear];
+        return;
+    }
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!self.worker && now >= self.retryAt) [self startWorker];
+
     ClassInfo *data = FindClass("TheBazaar", "Data");
-    Object *state = StaticProperty(data, "CurrentState");
+    Object *parent = StaticProperty(data, "TooltipParentComponent");
+    Object *controller = Get(parent, "get_CardTooltipController");
+    Object *card = Get(controller, "get_CurrentCard");
+    NSString *type = EnumName(Get(card, "get_Type"));
+    if (![type isEqual:@"EventEncounter"] && ![type isEqual:@"EncounterStep"]) {
+        [self clear];
+        return;
+    }
+
+    Object *label = PassiveText(controller);
+    Object *active = Get(label, "get_isActiveAndEnabled");
+    NSString *text = active && *(const bool *)unity.object_unbox(active) ? ManagedString(Get(label, "get_text")) : nil;
+    NSString *idString = TemplateID(Get(card, "get_TemplateId"));
+    if (!text.length || !idString) {
+        [self clear];
+        return;
+    }
+    BOOL hasPreview = self.label && unity.gchandle_get_target(self.label) == label && [text isEqual:self.rendered];
+    NSString *nativeText = hasPreview ? self.original : text;
+
     Object *run = StaticProperty(data, "Run");
-    NSArray *entries = [role isEqual:@"choice"]
-        ? CandidateIDs(Get(state, "get_SelectionSet"), data)
-        : @[TemplateID(Get(state, "get_CurrentEncounterId")) ?: NSNull.null];
     NSNumber *day = BoxedInteger(Get(run, "get_Day"));
-    return @{@"role": role, @"entries": entries,
+    NSDictionary *query = @{@"id": idString, @"nativeText": nativeText,
         @"day": day.intValue > 0 ? day : NSNull.null,
-        @"hero": HeroName(Get(run, "get_Player")) ?: NSNull.null,
+        @"hero": EnumName(Get(Get(run, "get_Player"), "get_Hero")) ?: NSNull.null,
         @"mode": TemplateID(Get(run, "get_GameModeId")) ?: NSNull.null};
+
+    BOOL resolved = [self.query isEqual:query];
+    if (!resolved || now - self.resolvedAt >= 5) [self request:query at:now];
+    NSString *combined = resolved && self.preview.length && self.preview.length <= 8192 ?
+        [NSString stringWithFormat:@"%@\n<size=85%%>%@</size>", nativeText, self.preview] : nil;
+    if (hasPreview && [combined isEqual:text]) return;
+    [self clear];
+    if (!combined || !WriteText(label, combined)) return;
+
+    self.label = unity.gchandle_new(label, false);
+    self.original = nativeText;
+    self.rendered = combined;
+    Object *rect = Get(controller, "get_PositioningRectTransform");
+    if (rect) {
+        void *args[] = {rect};
+        Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "MarkLayoutForRebuild", 1), NULL, args, NULL);
+    }
+    [self record:@"append" query:query preview:self.preview];
+}
+@end
+
+void InstallEncounterTooltips(void) {
+    EncounterTooltip *tooltip = [EncounterTooltip new];
+    [NSTimer scheduledTimerWithTimeInterval:.18 repeats:YES block:^(NSTimer *timer) { [tooltip update]; }];
 }
