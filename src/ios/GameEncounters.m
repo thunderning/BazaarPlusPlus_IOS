@@ -197,7 +197,9 @@ static BOOL WriteText(Object *label, NSString *text) {
             NSTimeInterval finished = NSProcessInfo.processInfo.systemUptime;
             if (error || ![result isKindOfClass:NSString.class]) {
                 self.retryAt = finished + 2;
-                [self record:@"core-error" query:query preview:error.localizedDescription];
+                if ([self.query isEqual:query]) self.query = nil;
+                if (error) [self resetWorker:worker];
+                [self record:error ? @"core-error" : @"data-unavailable" query:query preview:error.localizedDescription];
                 return;
             }
             self.query = query;

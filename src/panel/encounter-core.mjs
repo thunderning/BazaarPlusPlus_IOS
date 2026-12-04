@@ -23,7 +23,7 @@ globalThis.describeEncounterTooltip = async query => {
       core.LoadEncounters(await response.text());
       revision = response.headers.get("ETag")?.replaceAll('"', "");
     } else if (response.status !== 304) {
-      throw new Error(`GameData (${response.status})`);
+      return null;
     }
     refreshedAt = performance.now();
   }
