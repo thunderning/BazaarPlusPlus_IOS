@@ -16,11 +16,17 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
 @property(nonatomic, weak) UIWindow *window;
 @property(nonatomic) UIButton *entry;
 @property(nonatomic) UIButton *loadingBack;
+@property(nonatomic) UILabel *loadingStatus;
 @property(nonatomic) WKWebView *web;
 @property(nonatomic) CatalogServer *server;
 @end
 
 @implementation CatalogOverlay
+- (void)showLoadStatus:(NSString *)message {
+    self.loadingStatus.text = message;
+    os_log_error(OS_LOG_DEFAULT, "BPP catalog load: %{public}@", message);
+}
+
 - (void)install {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(keyWindowChanged:) name:UIWindowDidBecomeKeyNotification object:nil];
@@ -123,6 +129,13 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
     [self.window addSubview:self.web];
     self.loadingBack = [self button:@"返回" action:@selector(close)];
     [self.window addSubview:self.loadingBack];
+    self.loadingStatus = [UILabel new];
+    self.loadingStatus.textColor = UIColor.whiteColor;
+    self.loadingStatus.backgroundColor = self.web.backgroundColor;
+    self.loadingStatus.numberOfLines = 0;
+    self.loadingStatus.translatesAutoresizingMaskIntoConstraints = NO;
+    self.loadingStatus.text = @"正在打开图鉴页面…";
+    [self.window addSubview:self.loadingStatus];
     UILayoutGuide *safe = self.window.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [self.web.topAnchor constraintEqualToAnchor:self.window.topAnchor],
@@ -133,6 +146,9 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
         [self.loadingBack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
         [self.loadingBack.widthAnchor constraintEqualToConstant:62],
         [self.loadingBack.heightAnchor constraintEqualToConstant:44],
+        [self.loadingStatus.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [self.loadingStatus.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        [self.loadingStatus.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:.8],
     ]];
     [self.web loadRequest:[NSURLRequest requestWithURL:self.server.pageURL]];
 }
@@ -146,13 +162,28 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
     self.web = nil;
     [self.loadingBack removeFromSuperview];
     self.loadingBack = nil;
+    [self.loadingStatus removeFromSuperview];
+    self.loadingStatus = nil;
     self.entry.hidden = NO;
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
 decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     BOOL local = [action.request.URL isEqual:self.server.pageURL] && action.targetFrame.isMainFrame;
+    if (!local && webView == self.web && self.loadingStatus)
+        [self showLoadStatus:@"图鉴导航被取消"];
     decisionHandler(local ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (webView == self.web && error.code != NSURLErrorCancelled)
+        [self showLoadStatus:[NSString stringWithFormat:@"图鉴页面未能打开 (%@ %ld)", error.domain, (long)error.code]];
+}
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    if (webView != self.web) return;
+    [self.loadingStatus removeFromSuperview];
+    self.loadingStatus = nil;
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
