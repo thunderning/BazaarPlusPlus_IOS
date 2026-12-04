@@ -113,6 +113,29 @@ try {
   assert.equal(await evaluate("document.querySelector('#results').scrollTop"), oldScroll);
   await click(".identity");
   await evaluate("[...document.querySelectorAll('.option')].find(button => button.textContent.includes('全部英雄')).click()");
+  for (const [query, id, span, ratio, frame] of [
+    ["Cutlass", "1b955b8d-0ea6-4437-935c-d588be5898c1", 2, .962, "Bronze-Medium"],
+    ["Trebuchet", "73ca1d2f-f4d3-42c4-8980-0255f5ecd472", 3, 1.444, "Silver-Large"],
+  ]) {
+    await search(query);
+    await until(ids, values => values?.includes(id), query);
+    const card = `[data-card-id="${id}"]`;
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('${card}')).gridColumnStart`), `span ${span}`);
+    await click(card);
+    const geometry = await evaluate(`(() => {
+      const art = document.querySelector('.inspection-art .art');
+      const { width, height } = art.getBoundingClientRect();
+      return { ratio: width / height, fit: getComputedStyle(art.querySelector('.image')).objectFit,
+        frame: art.querySelector('.frame').getAttribute('src') };
+    })()`);
+    assert(Math.abs(geometry.ratio - ratio) < .02, `${query} art ratio was ${geometry.ratio}`);
+    assert.equal(geometry.fit, "cover");
+    assert.equal(geometry.frame, `art/frame-${frame}.webp`);
+    await until(() => evaluate("document.querySelector('.inspection-art .frame')?.naturalWidth"),
+      width => width > 0, `${query} native frame`);
+    await capture(`${query.toLowerCase()}-detail.png`);
+    await click("#back");
+  }
   await search("Piranha");
   const piranha = "840b6bc5-4786-40bc-b864-cc5c2b78641a";
   const chum = "c7435ab5-dd8b-4c78-a5a4-6b2795dacaf3";

@@ -25,6 +25,13 @@ let core, data, rows, model, portraits, focusedCard, searchTimer, composing = fa
 let seed, revision, refreshing = false;
 const startupTiming = {};
 const missingLiveArt = new Set();
+const gridSize = new ResizeObserver(([entry]) => {
+  const gap = parseFloat(getComputedStyle(ui.cards).columnGap);
+  const columns = Math.floor((entry.contentRect.width + gap) / (88 + gap));
+  ui.cards.style.setProperty("--item-columns", Math.min(10, Math.max(3, columns)));
+  ui.cards.style.setProperty("--skill-columns", Math.min(7, Math.max(1, columns)));
+});
+gridSize.observe(ui.cards);
 
 function element(tag, className = "", text = "") {
   const node = document.createElement(tag);
@@ -80,6 +87,7 @@ function render(redrawFilters = true) {
   if (model.resetControlsScroll) ui.filters.scrollTop = 0;
   ui.status.hidden = model.ids.length > 0;
   ui.status.textContent = "没有符合条件的卡牌";
+  ui.cards.dataset.tab = model.tab;
   ui.cards.replaceChildren(...model.ids.map(id => gridCard(rows.get(id))));
 }
 
@@ -201,7 +209,7 @@ function art(row, lazy) {
   }
   if (row.type === "Item") {
     const frame = element("img", "frame");
-    frame.src = `art/frame-${row.tier}.webp`;
+    frame.src = `art/frame-${row.tier}-${row.size ?? "Small"}.webp`;
     frame.alt = "";
     frame.loading = lazy ? "lazy" : "eager";
     frame.addEventListener("error", () => frame.remove(), { once: true });

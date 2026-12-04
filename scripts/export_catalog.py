@@ -13,7 +13,6 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 import UnityPy
-from PIL import Image, ImageDraw
 
 APP = "Payload/TheBazaar.app/"
 ADDRESSABLES = APP + "Data/Raw/aa/"
@@ -74,6 +73,28 @@ def card_asset_names(catalog):
     return {guid: next(iter(names)) for guid, names in by_guid.items() if len(names) == 1}
 
 
+def extract_frames(container, save):
+    sizes = {"S": "Small", "M": "Medium", "L": "Large"}
+    extracted = set()
+    for key, pointer in container:
+        frame = re.fullmatch(r"CardFrame2D_(Bronze|Silver|Gold|Diamond|Legendary)_([SML])_PV?\.prefab",
+                             PurePosixPath(key).name)
+        if not frame or pointer.type.name != "GameObject":
+            continue
+        for entry in pointer.read().m_Component:
+            component = entry.component
+            if component.type.name != "MonoBehaviour":
+                continue
+            sprite = component.read_typetree().get("m_Sprite")
+            if sprite and sprite["m_FileID"] == 0:
+                image = component.assetsfile.objects[sprite["m_PathID"]].read().image
+                save(image, f"frame-{frame[1]}-{sizes[frame[2]]}")
+                extracted.add(frame.groups())
+                break
+    if len(extracted) != 15:
+        raise ValueError(f"Expected 15 native item frames, found {len(extracted)}")
+
+
 def extract_art(ipa, rows, identities, output):
     art = output / "art"
     art.mkdir(exist_ok=True)
@@ -87,22 +108,6 @@ def extract_art(ipa, rows, identities, output):
         image.thumbnail((side, side))
         image.save(art / (name + ".webp"), "WEBP", quality=88, method=2)
         return f"art/{name}.webp"
-
-    def frame_art(image):
-        # The first UV island in the small-card atlas is the front-facing 2D frame.
-        image = image.crop((0, 0, image.width // 2, image.height)).convert("RGBA")
-        alpha = Image.new("L", image.size)
-        draw = ImageDraw.Draw(alpha)
-
-        def points(vertices):
-            return [(round(x * image.width), round(y * image.height)) for x, y in vertices]
-
-        draw.polygon(points(((0.02, .043), (.09, .006), (.89, .006), (.98, .042),
-                             (.98, .948), (.9, .99), (.09, .99), (.02, .948))), fill=255)
-        draw.polygon(points(((.058, .086), (.12, .056), (.86, .056), (.935, .086),
-                             (.935, .893), (.87, .921), (.12, .921), (.058, .893))), fill=0)
-        image.putalpha(alpha)
-        return image
 
     matched = set()
     with ZipFile(ipa) as source:
@@ -135,11 +140,7 @@ def extract_art(ipa, rows, identities, output):
         for base, bundle in bundles.items():
             container = list(bundle.container.items())
             if base.startswith("cardframes_"):
-                for key, pointer in container:
-                    frame = re.fullmatch(r"Card_Frame_(Bronze|Silver|Gold|Diamond|Legendary)_S\.png",
-                                         PurePosixPath(key).name)
-                    if frame and pointer.type.name in ("Texture2D", "Sprite"):
-                        save(frame_art(pointer.read().image), "frame-" + frame[1])
+                extract_frames(container, save)
             elif base.startswith("card_"):
                 local_materials = {PurePosixPath(key).name.casefold(): pointer
                                    for key, pointer in container if pointer.type.name == "Material"}

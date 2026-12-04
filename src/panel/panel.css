@@ -111,6 +111,7 @@ input::placeholder { color: #a59174; }
 .facet-chips .plate { min-height: 36px; }
 .more { display: grid; gap: 6px; }
 #results {
+  container-type: inline-size;
   font-size: 13px;
   overflow: auto;
   overscroll-behavior: contain;
@@ -119,27 +120,44 @@ input::placeholder { color: #a59174; }
 }
 #status { padding: 12px; color: #c6ae88; }
 #catalog-source { padding: 3px 10px 8px; color: #c6ae88; }
-#cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(75px, 10.4vw, 112px), 1fr)); gap: 12px 3px; }
+#cards {
+  --columns: var(--item-columns, 3);
+  --cell-gap: clamp(4px, .7vw, 10px);
+  --unit: calc((100cqw - (var(--columns) - 1) * var(--cell-gap)) / var(--columns));
+  --row-height: calc(2 * var(--unit) + var(--cell-gap));
+  display: grid;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  grid-auto-rows: var(--row-height);
+  gap: var(--cell-gap);
+}
+#cards[data-tab="Skills"] { --columns: var(--skill-columns, 3); --row-height: var(--unit); }
 .card[data-span="Medium"] { grid-column: span 2; }
 .card[data-span="Large"] { grid-column: span 3; }
 .card {
+  --caption: 21px;
+  --art-height: max(24px, calc(var(--row-height) - var(--caption) - 11px));
   display: grid;
+  grid-template: minmax(0, 1fr) var(--caption) / minmax(0, 1fr);
   place-items: center;
-  gap: 5px;
+  gap: 3px;
   min-width: 0;
   border: 0;
   background: none;
-  padding: 3px;
+  padding: 4px;
   content-visibility: auto;
-  contain-intrinsic-size: auto 150px;
 }
-.card span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .art {
+  /* The Android card body widths are 252, 503 and 755 at native frame height 502, with .96 width scale. */
+  --ratio: .482;
   position: relative;
   display: block;
-  width: 100%;
-  height: clamp(85px, 23vw, 143px);
+  width: min(100%, calc(var(--art-height) * var(--ratio)));
+  aspect-ratio: var(--ratio);
 }
+.art.Medium { --ratio: .962; }
+.art.Large { --ratio: 1.444; }
+.art.Skill { --ratio: 1; }
 .art img, .art .missing {
   position: absolute;
   top: 50%;
@@ -147,37 +165,26 @@ input::placeholder { color: #a59174; }
   transform: translate(-50%, -50%);
 }
 .art .image, .art .missing {
-  height: 95%;
-  width: auto;
-  max-width: 92%;
-  aspect-ratio: 1 / 2;
-  object-fit: fill;
-  border: 2px solid #9b693d;
-  border-radius: 8%;
+  height: 97%;
+  width: 96%;
+  object-fit: cover;
+  border-radius: 5% / 3%;
   background: #39251a;
-  box-shadow: 0 0 0 2px #201710, inset 0 0 8px #100a03;
 }
 .art .live-image:not(.loaded) { opacity: 0; }
-.art.Medium .image, .art.Medium .missing { aspect-ratio: 3 / 4; }
-.art.Large .image, .art.Large .missing { aspect-ratio: 1; }
+.art.Item.Small .image { object-fit: fill; }
 .art.Skill .image, .art.Skill .missing {
-  height: auto;
-  width: 84%;
-  max-height: 90%;
-  aspect-ratio: 1;
+  height: 100%;
+  width: 100%;
   border-radius: 50%;
   border: 3px ridge #bb9465;
 }
 .art .frame {
   height: 100%;
-  width: auto;
-  max-width: 96%;
-  aspect-ratio: 1 / 2;
+  width: 100%;
   object-fit: fill;
   pointer-events: none;
 }
-.art.Medium .frame { aspect-ratio: 3 / 4; }
-.art.Large .frame { aspect-ratio: 1; }
 .art .missing { display: grid; place-items: center; font-size: 11px; color: #c4a47e; }
 .art .badge {
   position: absolute;
@@ -206,9 +213,9 @@ input::placeholder { color: #a59174; }
 }
 #inspection[open] { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: var(--gap); }
 #inspection::backdrop { background: #050301cf; }
-.inspection-art { display: grid; place-items: center; min-width: 0; }
-.inspection-art .art { width: min(88%, 380px); height: 80%; }
-.inspection-art .art.Skill { width: min(75%, 245px); height: 82%; }
+.inspection-art { display: grid; place-items: center; min-width: 0; container-type: size; }
+.inspection-art .art { --art-height: 80cqh; width: min(92cqw, calc(var(--art-height) * var(--ratio))); }
+.inspection-art .art.Skill { width: min(75cqw, 82cqh, 245px); }
 .inspection-art .badge { font-size: 24px; min-width: 44px; }
 .description { display: flex; flex-direction: column; min-height: 0; }
 .detail-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: var(--inset); }
@@ -231,5 +238,4 @@ input::placeholder { color: #a59174; }
   :root { --rail: 125px; }
   header { grid-template-columns: minmax(52px, auto) minmax(56px, auto) minmax(50px, auto) minmax(70px, 1fr) auto; }
   .back { padding-inline: 7px; }
-  .card[data-span] { grid-column: auto; }
 }
