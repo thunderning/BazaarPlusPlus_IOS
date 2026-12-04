@@ -69,12 +69,17 @@ public static partial class Program
                 var templates = related.Where(cards.ContainsKey).Select(id => Reader.ReadTemplate(cards[id])!).ToArray();
                 var hero = query.Hero is { } name && TryFacet(name, out CardHero facet) ? facet : (CardHero?)null;
                 var option = EncounterEventDetailResolver.TryResolve(plan,
-                    new EncounterPreviewSnapshot([plan], templates), hero, null, query.Day, LiveValue);
+                    new EncounterPreviewSnapshot([plan], templates), hero, null, query.Day, ResolveFixedTemplateValue);
                 if (option is not null)
                 {
                     var preview = EncounterPreviewTextFormatter.Build(option, dayTiers: dayTiers);
                     if (!string.IsNullOrWhiteSpace(preview))
-                        return preview;
+                    {
+                        var hasUnknownRequirements = plan.ChoiceGroups.SelectMany(group => group.Members)
+                            .Any(member => member.Requirements.Count > 0) ||
+                            plan.OutcomeGroups.Any(group => group.Requirements.Count > 0);
+                        return hasUnknownRequirements ? preview + "\n部分奖励的对局条件未确认" : preview;
+                    }
                 }
             }
 
@@ -238,7 +243,7 @@ public static partial class Program
             float Weight(string name) => weights[name]?.Value<float>() ?? 0;
         }
 
-        private bool LiveValue(Guid id, string effect, bool aura, out string value, out string? unit)
+        private bool ResolveFixedTemplateValue(Guid id, string effect, bool aura, out string value, out string? unit)
         {
             unit = null;
             cards.TryGetValue(id, out var raw);

@@ -1,7 +1,6 @@
 import { dotnet } from "./_framework/dotnet.js";
 
-let revision, refreshedAt = -Infinity;
-let runtime;
+let revision, refreshedAt = -Infinity, loaded = false, stale = false;
 
 async function startCore() {
   const host = await dotnet.create();
@@ -12,20 +11,31 @@ async function startCore() {
   return exports.BazaarCatalog.Program;
 }
 
-globalThis.describeEncounterTooltip = async query => {
-  const core = await (runtime ??= startCore());
-  if (performance.now() - refreshedAt >= 5000) {
-    const response = await fetch("./current-encounters.json", {
-      cache: "no-store",
-      headers: revision ? { "X-Encounter-Revision": revision } : {},
-    });
-    if (response.ok) {
-      core.LoadEncounters(await response.text());
-      revision = response.headers.get("ETag")?.replaceAll('"', "");
-    } else if (response.status !== 304) {
-      return null;
-    }
-    refreshedAt = performance.now();
+async function refresh(core) {
+  const response = await fetch("./current-encounters.json", {
+    cache: "no-store",
+    headers: revision ? { "X-Encounter-Revision": revision } : {},
+  });
+  if (response.ok) {
+    core.LoadEncounters(await response.text());
+    revision = response.headers.get("ETag")?.replaceAll('"', "");
+    loaded = true;
   }
-  return core.DescribeEncounterTooltip(JSON.stringify(query));
+  stale = !response.ok && response.status !== 304;
+  refreshedAt = performance.now();
+}
+
+const runtime = startCore().then(async core => {
+  await refresh(core);
+  return core;
+});
+// Report startup failures on the first native request so it can recreate the worker.
+void runtime.catch(() => {});
+
+globalThis.describeEncounterTooltip = async query => {
+  const core = await runtime;
+  if (performance.now() - refreshedAt >= (stale ? 2000 : 5000)) await refresh(core);
+  if (!loaded) return null;
+  const preview = core.DescribeEncounterTooltip(JSON.stringify(stale ? { ...query, mode: null } : query));
+  return stale && preview ? preview + "\n游戏资料暂未更新，品阶概率未确认" : preview;
 };
