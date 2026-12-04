@@ -152,8 +152,10 @@ public static partial class Program
                                     ? Choices.TryParseEventChoiceLimit(group) ?? offerCount : null;
                                 var behaviors = (context["Behaviors"] as JArray ?? [])
                                     .Concat(group["Behaviors"] as JArray ?? []).OfType<JObject>().ToArray();
+                                var hasHeroConstraint = constraints.DescendantsAndSelf().OfType<JObject>()
+                                    .Any(value => (string?)value["$type"] == "ConstraintHero");
                                 rewards.Add(RandomReward(reward, source, template.Description.FallbackText, day, dayTiers,
-                                    count, singlePick, mixedTypes, behaviors));
+                                    count, singlePick, mixedTypes, behaviors, hasHeroConstraint));
                             }
                             else if (constraints.DescendantsAndSelf().OfType<JObject>()
                                 .Any(value => (string?)value["$type"] == "ConstraintCardType" &&
@@ -213,7 +215,7 @@ public static partial class Program
 
         private static EncounterReward RandomReward(EncounterRewardFilter filter, string? source, string? description,
             int? day, GameDataDayTierTable? dayTiers, int? offerCount, bool singlePick, bool mixedTypes,
-            IReadOnlyList<JObject> behaviors)
+            IReadOnlyList<JObject> behaviors, bool hasHeroConstraint)
         {
             // A positive singleton spawn tier narrows the pool even when its query allows other tiers.
             var pins = behaviors.Where(behavior => (string?)behavior["$type"] == "TSpawnBehaviorTier" &&
@@ -222,7 +224,7 @@ public static partial class Program
             var fixedTier = pins is [string pin] && TryFacet(pin, out CardTier tier) && filter.Tiers.Contains(tier)
                 ? tier : (CardTier?)null;
             var tiers = fixedTier is { } fixedValue ? new[] { fixedValue } : filter.Tiers;
-            var anyHero = behaviors.Any(behavior => (string?)behavior["$type"] == "TSpawnBehaviorIgnoreHero" &&
+            var anyHero = !hasHeroConstraint && behaviors.Any(behavior => (string?)behavior["$type"] == "TSpawnBehaviorIgnoreHero" &&
                 (bool?)behavior["IgnoreHero"] == true);
             var facets = filter.Sizes.Select(value => value.ToString())
                 .Concat(filter.Tags.Select(value => value.ToString()))
