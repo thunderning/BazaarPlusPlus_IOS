@@ -104,9 +104,12 @@ static NSString *EncounterRole(void) {
 }
 
 static Object *PassiveText(Object *controller) {
-    ClassInfo *type = FindClass("TheBazaar.UI.Tooltips", "CardTooltipController");
-    FieldInfo *field = type ? unity.class_get_field_from_name(type, "passiveEffectText") : NULL;
-    return field ? unity.field_get_value_object(field, controller) : NULL;
+    ClassInfo *controllerType = FindClass("TheBazaar.UI.Tooltips", "CardTooltipController");
+    FieldInfo *passive = controllerType ? unity.class_get_field_from_name(controllerType, "passiveEffectText") : NULL;
+    Object *effect = passive ? unity.field_get_value_object(passive, controller) : NULL;
+    if (!effect) return NULL;
+    FieldInfo *text = unity.class_get_field_from_name(unity.object_get_class(effect), "textObject");
+    return text ? unity.field_get_value_object(text, effect) : NULL;
 }
 
 static BOOL WriteText(Object *label, NSString *text) {
