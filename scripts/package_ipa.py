@@ -124,8 +124,7 @@ def package(args):
         main = APP + info["CFBundleExecutable"]
         version = platform_version(load_commands(stock.read(main)))
         binary = build_host(args.sdk.resolve(), args.llvm.resolve(), stage, version, marker)
-        info.setdefault("NSAppTransportSecurity", {})["NSAllowsLocalNetworking"] = True
-        replacements = {main: binary, INFO: plistlib.dumps(info, fmt=plistlib.FMT_BINARY, sort_keys=False)}
+        replacements = {main: binary}
         print(f"Packaging {marker}", flush=True)
         with ZipFile(target, "w", allowZip64=True) as archive:
             archive.comment = stock.comment

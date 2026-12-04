@@ -105,12 +105,9 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
     if (self.web || !self.window) return;
     NSString *directory = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"BPPCatalog"];
     if (!self.server) self.server = [[CatalogServer alloc] initWithDirectory:directory];
-    if (!self.server) {
-        os_log_error(OS_LOG_DEFAULT, "BPP catalog loopback initialization failed");
-        return;
-    }
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    [config setURLSchemeHandler:self.server forURLScheme:self.server.pageURL.scheme];
     [config.userContentController addScriptMessageHandler:self name:@"catalog"];
     NSString *hero = [NSUserDefaults.standardUserDefaults stringForKey:HeroPreference] ?: @"";
     NSData *json = [NSJSONSerialization dataWithJSONObject:hero options:NSJSONWritingFragmentsAllowed error:nil];
@@ -178,6 +175,18 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (webView == self.web && error.code != NSURLErrorCancelled)
         [self showLoadStatus:[NSString stringWithFormat:@"图鉴页面未能打开 (%@ %ld)", error.domain, (long)error.code]];
+}
+
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)navigation
+decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+    NSURLResponse *response = navigation.response;
+    if (navigation.isForMainFrame && [response isKindOfClass:NSHTTPURLResponse.class] &&
+        ((NSHTTPURLResponse *)response).statusCode != 200) {
+        if (webView == self.web) [self showLoadStatus:@"图鉴页面资源无法读取"];
+        decisionHandler(WKNavigationResponsePolicyCancel);
+        return;
+    }
+    decisionHandler(WKNavigationResponsePolicyAllow);
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
