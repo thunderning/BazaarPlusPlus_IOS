@@ -9,6 +9,7 @@ const [url, executable, snapshots, mode] = process.argv.slice(2);
 assert(url && executable && snapshots, "Usage: node scripts/smoke.mjs URL EDGE_EXE SNAPSHOTS_DIR [--live|--fallback]");
 const profile = await mkdtemp(join(tmpdir(), "bpp-catalog-"));
 const browser = spawn(executable, ["--headless", "--disable-gpu", "--no-first-run",
+  "--disable-extensions", "--disable-background-networking", "--disable-features=msEdgeFirstRunExperience",
   "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
 { windowsHide: true, stdio: "ignore" });
 let socket;
@@ -30,13 +31,14 @@ try {
     catch (error) { if (error.code !== "ENOENT") throw error; }
   }, Boolean, "Chromium remote debugging port");
   const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(response => response.json());
-  socket = new WebSocket(targets.find(target => target.type === "page").webSocketDebuggerUrl);
+  socket = new WebSocket(targets.find(target => target.type === "page" && target.url === "about:blank").webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     socket.addEventListener("open", resolve, { once: true });
     socket.addEventListener("error", reject, { once: true });
   });
   const pending = new Map();
   const errors = [];
+  const warnings = [];
   let sequence = 0;
   socket.addEventListener("message", event => {
     const message = JSON.parse(event.data);
@@ -49,6 +51,9 @@ try {
     if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails);
     if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") {
       errors.push(...message.params.args.map(argument => argument.description ?? argument.value));
+    }
+    if (message.method === "Runtime.consoleAPICalled" && message.params.type === "warning") {
+      warnings.push(...message.params.args.map(argument => argument.description ?? argument.value));
     }
   });
   function call(method, params = {}) {
@@ -72,7 +77,7 @@ try {
     search.dispatchEvent(new InputEvent("input", { bubbles: true }));
   })()`);
   async function capture(filename) {
-    await evaluate("Promise.all([...document.querySelectorAll('img')].filter(img => img.getBoundingClientRect().top < innerHeight).map(img => img.decode().catch(() => {})))");
+    await evaluate("Promise.race([Promise.all([...document.querySelectorAll('img')].filter(img => img.getBoundingClientRect().top < innerHeight).map(img => img.decode().catch(() => {}))), new Promise(resolve => setTimeout(resolve, 1000))])");
     await sleep(250);
     const { data } = await call("Page.captureScreenshot", { format: "png" });
     await writeFile(join(snapshots, filename), Buffer.from(data, "base64"));
@@ -80,6 +85,7 @@ try {
   await mkdir(snapshots, { recursive: true });
   await call("Runtime.enable");
   await call("Page.enable");
+  await call("Page.bringToFront");
   await call("Emulation.setDeviceMetricsOverride", { width: 852, height: 393, deviceScaleFactor: 2, mobile: true });
   await call("Page.navigate", { url });
   const initial = await until(ids, results => results?.length > 30, "Core results", 45000)
@@ -182,7 +188,8 @@ try {
     assert.equal(artworkUpdate.status, 204);
     const currentGridArt = `[data-card-id="${newCard}"] .live-image.loaded`;
     await until(() => imagePath(currentGridArt),
-      path => path?.endsWith(newCard) && path !== originalArt, "art-only update", 20000);
+      path => path?.endsWith(newCard) && path !== originalArt, "art-only update", 20000)
+      .catch(error => { throw new Error(`${error.message}\n${JSON.stringify({ errors, warnings })}`); });
     hotReload = { added: newCard, removed: chum, changed: piranha, damage: 37, preservedQuery: true, artwork: true };
   }
   await click("#close");
