@@ -1,0 +1,186 @@
+#import "CatalogServer.h"
+#import <UIKit/UIKit.h>
+#import <WebKit/WebKit.h>
+#import <mach-o/ldsyms.h>
+#import <os/log.h>
+
+@protocol UnityLaunch
++ (id<UnityLaunch>)getInstance;
+- (void)setExecuteHeader:(const struct mach_header_64 *)header;
+- (void)runUIApplicationMainWithArgc:(int)argc argv:(char **)argv;
+@end
+
+static NSString *const HeroPreference = @"BPP.Catalog.Hero";
+
+@interface CatalogOverlay : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
+@property(nonatomic, weak) UIWindow *window;
+@property(nonatomic) UIButton *entry;
+@property(nonatomic) UIButton *loadingBack;
+@property(nonatomic) WKWebView *web;
+@property(nonatomic) CatalogServer *server;
+@end
+
+@implementation CatalogOverlay
+- (void)install {
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(keyWindowChanged:) name:UIWindowDidBecomeKeyNotification object:nil];
+    [center addObserver:self selector:@selector(activated:) name:UIApplicationDidBecomeActiveNotification object:nil];
+}
+
+- (BOOL)isGameWindow:(UIWindow *)window {
+    return window && window.windowLevel == UIWindowLevelNormal && window.rootViewController != nil;
+}
+
+- (void)activated:(NSNotification *)notification {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        if (scene.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.isKeyWindow && [self isGameWindow:window]) {
+                [self attach:window];
+                return;
+            }
+        }
+    }
+    // Unity can still use a non-scene application delegate.
+    if ([self isGameWindow:self.window]) [self attach:self.window];
+}
+
+- (void)keyWindowChanged:(NSNotification *)notification {
+    UIWindow *window = notification.object;
+    if (![window isKindOfClass:UIWindow.class] || window.windowLevel != UIWindowLevelNormal) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (window.isKeyWindow && [self isGameWindow:window]) [self attach:window];
+    });
+}
+
+- (UIButton *)button:(NSString *)title action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:[UIColor colorWithRed:.98 green:.89 blue:.70 alpha:1] forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+    button.backgroundColor = [UIColor colorWithRed:.24 green:.13 blue:.05 alpha:.97];
+    button.layer.cornerRadius = 8;
+    button.layer.borderWidth = 1;
+    button.layer.borderColor = [UIColor colorWithRed:.48 green:.32 blue:.17 alpha:1].CGColor;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (void)attach:(UIWindow *)window {
+    if (self.window == window && self.entry.superview == window) {
+        if (!self.web) [window bringSubviewToFront:self.entry];
+        return;
+    }
+    [self close];
+    [self.entry removeFromSuperview];
+    self.window = window;
+    self.entry = [self button:@"图鉴" action:@selector(open)];
+    [window addSubview:self.entry];
+    UILayoutGuide *safe = window.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.entry.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+        [self.entry.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        [self.entry.widthAnchor constraintEqualToConstant:52],
+        [self.entry.heightAnchor constraintEqualToConstant:44],
+    ]];
+}
+
+- (void)open {
+    if (self.web || !self.window) return;
+    NSString *directory = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"BPPCatalog"];
+    if (!self.server) self.server = [[CatalogServer alloc] initWithDirectory:directory];
+    if (!self.server) {
+        os_log_error(OS_LOG_DEFAULT, "BPP catalog loopback initialization failed");
+        return;
+    }
+    WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    [config.userContentController addScriptMessageHandler:self name:@"catalog"];
+    NSString *hero = [NSUserDefaults.standardUserDefaults stringForKey:HeroPreference] ?: @"";
+    NSData *json = [NSJSONSerialization dataWithJSONObject:hero options:NSJSONWritingFragmentsAllowed error:nil];
+    NSString *literal = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    NSString *script = [NSString stringWithFormat:@"globalThis.catalogHero = %@;", literal ?: @"\"\""];
+    [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:script
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+    self.web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
+    self.web.navigationDelegate = self;
+    self.web.translatesAutoresizingMaskIntoConstraints = NO;
+    self.web.opaque = NO;
+    self.web.backgroundColor = [UIColor colorWithRed:.07 green:.05 blue:.03 alpha:1];
+    self.web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    self.web.scrollView.bounces = NO;
+    self.entry.hidden = YES;
+    [self.window addSubview:self.web];
+    self.loadingBack = [self button:@"返回" action:@selector(close)];
+    [self.window addSubview:self.loadingBack];
+    UILayoutGuide *safe = self.window.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.web.topAnchor constraintEqualToAnchor:self.window.topAnchor],
+        [self.web.bottomAnchor constraintEqualToAnchor:self.window.bottomAnchor],
+        [self.web.leadingAnchor constraintEqualToAnchor:self.window.leadingAnchor],
+        [self.web.trailingAnchor constraintEqualToAnchor:self.window.trailingAnchor],
+        [self.loadingBack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [self.loadingBack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+        [self.loadingBack.widthAnchor constraintEqualToConstant:62],
+        [self.loadingBack.heightAnchor constraintEqualToConstant:44],
+    ]];
+    [self.web loadRequest:[NSURLRequest requestWithURL:self.server.pageURL]];
+}
+
+- (void)close {
+    [self.web.configuration.userContentController removeScriptMessageHandlerForName:@"catalog"];
+    [self.web stopLoading];
+    [self.web endEditing:YES];
+    self.web.navigationDelegate = nil;
+    [self.web removeFromSuperview];
+    self.web = nil;
+    [self.loadingBack removeFromSuperview];
+    self.loadingBack = nil;
+    self.entry.hidden = NO;
+}
+
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
+decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    BOOL local = [action.request.URL isEqual:self.server.pageURL] && action.targetFrame.isMainFrame;
+    decisionHandler(local ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (!message.frameInfo.isMainFrame || message.webView != self.web ||
+        ![message.body isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *payload = message.body;
+    if ([payload[@"action"] isEqual:@"ready"]) {
+        [self.loadingBack removeFromSuperview];
+        self.loadingBack = nil;
+        os_log_info(OS_LOG_DEFAULT, "BPP catalog shared Core active, build %{public}@", @BPP_BUILD_MARKER);
+    } else if ([payload[@"action"] isEqual:@"close"]) {
+        id hero = payload[@"hero"];
+        if ([hero isKindOfClass:NSString.class] && [hero length] > 0 && [hero length] < 32)
+            [NSUserDefaults.standardUserDefaults setObject:hero forKey:HeroPreference];
+        [self close];
+    }
+}
+@end
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        NSBundle *bundle = [NSBundle bundleWithURL:[NSBundle.mainBundle.privateFrameworksURL
+            URLByAppendingPathComponent:@"UnityFramework.framework"]];
+        NSError *error = nil;
+        if (!bundle.isLoaded && ![bundle loadAndReturnError:&error]) {
+            os_log_error(OS_LOG_DEFAULT, "UnityFramework load failed: %{public}@", error);
+            return 1;
+        }
+        Class<UnityLaunch> unityClass = (Class<UnityLaunch>)bundle.principalClass;
+        id<UnityLaunch> unity = [unityClass getInstance];
+        if (!unity) return 1;
+        static CatalogOverlay *overlay;
+        overlay = [CatalogOverlay new];
+        [overlay install];
+        [unity setExecuteHeader:&_mh_execute_header];
+        [unity runUIApplicationMainWithArgc:argc argv:argv];
+    }
+    return 0;
+}

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>图鉴 · BazaarPlusPlus</title>
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="app.mjs"></script>
+</head>
+<body>
+  <main id="catalog">
+    <header>
+      <h1>图鉴</h1>
+      <button class="plate" type="button" id="items">物品</button>
+      <button class="plate" type="button" id="skills">技能</button>
+      <input id="search" type="search" placeholder="搜索物品" aria-label="搜索图鉴" autocomplete="off">
+      <button class="plate back" type="button" id="close">返回</button>
+    </header>
+    <aside class="panel" id="filters" aria-label="筛选"></aside>
+    <section id="results" aria-label="卡牌" tabindex="0">
+      <p id="status" role="status">正在加载图鉴…</p>
+      <div id="cards"></div>
+    </section>
+  </main>
+  <dialog id="inspection" aria-labelledby="card-name">
+    <div class="inspection-art"></div>
+    <section class="panel description">
+      <div class="detail-head">
+        <h2 id="card-name"></h2>
+        <button class="plate back" type="button" id="back">返回</button>
+      </div>
+      <div class="detail-body"></div>
+    </section>
+  </dialog>
+  <div id="closed" hidden><button type="button" class="plate" id="open">图鉴</button></div>
+</body>
+</html>

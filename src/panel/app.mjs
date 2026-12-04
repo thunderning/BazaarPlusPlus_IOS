@@ -1,0 +1,326 @@
+import { dotnet } from "./_framework/dotnet.js";
+
+const $ = selector => document.querySelector(selector);
+const ui = {
+  catalog: $("#catalog"), closed: $("#closed"), filters: $("#filters"), results: $("#results"),
+  cards: $("#cards"), status: $("#status"), search: $("#search"), inspection: $("#inspection"),
+  art: $(".inspection-art"), body: $(".detail-body"), items: $("#items"), skills: $("#skills"),
+};
+const labels = {
+  All: "全部英雄", Common: "通用", Vanessa: "瓦内莎", Pygmalien: "皮格马利恩", Dooley: "杜利",
+  Mak: "麦克", Stelle: "斯黛尔", Jules: "朱尔斯", Karnok: "卡诺克", TheDragons: "双龙",
+  Small: "小型", Medium: "中型", Large: "大型", Bronze: "青铜", Silver: "白银", Gold: "黄金",
+  Diamond: "钻石", Legendary: "传说", Multicast: "多重施放", Destroy: "摧毁",
+  Golden: "黄金", Heavy: "沉重", Icy: "冰霜", Turbo: "加速", Shielded: "护盾", Restorative: "回复",
+  Toxic: "剧毒", Fiery: "炽焰", Shiny: "闪亮", Deadly: "致命", Radiant: "辉耀", Obsidian: "黑曜",
+};
+const heroGlyph = { All: "✥", Common: "✧", Vanessa: "⚓", Pygmalien: "◈", Dooley: "⚙", Mak: "✣",
+  Stelle: "✦", Jules: "♨", Karnok: "◇", TheDragons: "♢" };
+const label = key => labels[key] ?? key;
+const storageKey = "bazaar.catalog.hero";
+const native = globalThis.webkit?.messageHandlers?.catalog;
+let core, data, rows, model, focusedCard, searchTimer, composing = false, more = false, selector = "";
+
+function element(tag, className = "", text = "") {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function button(text, handler, className = "plate", pressed) {
+  const node = element("button", className, text);
+  node.type = "button";
+  if (pressed !== undefined) node.setAttribute("aria-pressed", String(pressed));
+  node.addEventListener("click", handler);
+  return node;
+}
+
+function identity(text, glyph, handler, className, selected, expanded) {
+  const node = button("", handler, "plate " + className, selected);
+  node.append(element("span", "portrait", glyph), element("span", "", text));
+  if (expanded !== undefined) node.setAttribute("aria-expanded", String(expanded));
+  return node;
+}
+
+function update(action, value = "", redrawFilters = true) {
+  if (!core) return;
+  const previous = model;
+  model = JSON.parse(core.Update(action, value));
+  render(redrawFilters || previous.sourceSelectorEnabled !== model.sourceSelectorEnabled);
+}
+
+function render(redrawFilters = true) {
+  const items = model.tab === "Items";
+  ui.items.textContent = items ? `物品(${model.ids.length})` : "物品";
+  ui.skills.textContent = items ? "技能" : `技能(${model.ids.length})`;
+  ui.items.setAttribute("aria-pressed", String(items));
+  ui.skills.setAttribute("aria-pressed", String(!items));
+  ui.search.placeholder = items ? "搜索物品" : "搜索技能";
+  if (document.activeElement !== ui.search || !composing) ui.search.value = model.query;
+  if (redrawFilters) renderFilters();
+  if (model.resetScroll) ui.results.scrollTop = 0;
+  if (model.resetControlsScroll) ui.filters.scrollTop = 0;
+  ui.status.hidden = model.ids.length > 0;
+  ui.status.textContent = "没有符合条件的卡牌";
+  ui.cards.replaceChildren(...model.ids.map(id => gridCard(rows.get(id))));
+}
+
+function chooseSelector(name) {
+  selector = selector === name ? "" : name;
+  renderFilters();
+}
+
+function chooseIdentity(action, value) {
+  selector = "";
+  update(action, value);
+}
+
+function renderFilters() {
+  const contents = [];
+  const identityRow = element("div", "identities");
+  const sourceLabel = model.tab === "Items" ? "商人" : "导师";
+  const selectedSource = model.sources.find(source => source.key === model.source);
+  const source = identity(selectedSource?.name ?? sourceLabel, "♜", () => chooseSelector("source"),
+    "identity", undefined, selector === "source");
+  source.disabled = !model.sourceSelectorEnabled;
+  identityRow.append(identity(label(model.hero), heroGlyph[model.hero] ?? "✧", () => chooseSelector("hero"),
+    "identity", undefined, selector === "hero"), source);
+  contents.push(identityRow);
+  if (selector === "hero" || selector === "source") {
+    const options = element("div", "options");
+    if (selector === "hero") {
+      for (const hero of ["Common", ...model.heroes.filter(hero => hero !== "Common"), "All"]) {
+        const close = () => chooseSelector("hero");
+        const change = () => chooseIdentity(hero === "All" ? "allHeroes" : "hero", hero);
+        options.append(identity(label(hero), heroGlyph[hero] ?? "✧",
+          hero === model.hero ? close : change, "option", hero === model.hero));
+      }
+    } else {
+      if (selectedSource) options.append(button(`全部${sourceLabel}`, () => chooseIdentity("source", model.source)));
+      for (const option of model.sources) options.append(identity(option.name, "♜",
+        () => option.key === model.source ? chooseSelector("source") : chooseIdentity("source", option.key),
+        "option", option.key === model.source));
+    }
+    contents.push(options);
+  }
+  if (model.sizes.length) {
+    const sizes = element("div", "chips group");
+    for (const size of model.sizes) sizes.append(facet("size", size, model.selectedSizes));
+    contents.push(sizes);
+  }
+  const tiers = element("div", "chips group");
+  const moreCount = model.selectedTags.length + model.selectedKeywords.length + Number(model.sort !== "Quality");
+  for (const tier of model.tiers) tiers.append(facet("tier", tier, model.selectedTiers));
+  const moreButton = button(moreCount ? `更多(${moreCount})` : "更多", () => {
+    more = !more;
+    renderFilters();
+    if (more) $("#reset").scrollIntoView({ block: "nearest" });
+    else ui.filters.scrollTop = 0;
+  });
+  moreButton.setAttribute("aria-expanded", String(more));
+  tiers.append(moreButton);
+  contents.push(tiers);
+  if (more) {
+    const advanced = element("div", "more group");
+    const reset = button("重置筛选", () => {
+      clearTimeout(searchTimer);
+      selector = "";
+      update("reset");
+    });
+    reset.id = "reset";
+    advanced.append(reset, button(model.sort === "Quality" ? "排序 · 品阶" : "排序 · 体型",
+      () => update("sort", model.sort === "Quality" ? "Size" : "Quality")));
+    advanced.append(facetGroup("关键词", "keyword", model.keywords, model.selectedKeywords, model.keywordMode));
+    advanced.append(facetGroup("标签", "tag", model.tags, model.selectedTags, model.tagMode));
+    contents.push(advanced);
+  }
+  ui.filters.replaceChildren(...contents);
+}
+
+function facet(action, name, selected) {
+  return button(label(name), () => update(action, name), "plate", selected.includes(name));
+}
+
+function facetGroup(title, action, options, selected, mode) {
+  const group = element("div", "facet");
+  if (!options.length) return group;
+  const heading = element("div", "facet-label");
+  heading.append(element("h3", "", title), button(mode === "Any" ? "任一" : "全部",
+    () => update(action + "Mode", mode === "Any" ? "All" : "Any"), "plate match-mode"));
+  const chips = element("div", "facet-chips");
+  for (const name of options) chips.append(facet(action, name, selected));
+  group.append(heading, chips);
+  return group;
+}
+
+function art(row, lazy) {
+  const art = element("span", `art ${row.type} ${row.size}`);
+  art.dataset.tier = row.tier;
+  const missing = element("span", "missing", "暂无卡图");
+  if (row.art) {
+    const image = element("img", "image");
+    image.src = row.art;
+    image.alt = lazy ? "" : row.name;
+    image.loading = lazy ? "lazy" : "eager";
+    image.decoding = "async";
+    image.addEventListener("error", () => image.replaceWith(missing), { once: true });
+    art.append(image);
+  } else {
+    art.append(missing);
+  }
+  if (row.type === "Item") {
+    const frame = element("img", "frame");
+    frame.src = `art/frame-${row.tier}.webp`;
+    frame.alt = "";
+    frame.loading = lazy ? "lazy" : "eager";
+    frame.addEventListener("error", () => frame.remove(), { once: true });
+    art.append(frame);
+  }
+  if (row.badge) art.append(element("span", "badge", row.badge));
+  return art;
+}
+
+function gridCard(row) {
+  const card = button("", () => inspect(row, card), "card");
+  card.append(art(row, true), element("span", "", row.name));
+  card.dataset.cardId = row.id;
+  return card;
+}
+
+// Convert the Core merger's native TMP color and Fusion tokens to inert DOM nodes.
+function rich(text) {
+  const fragment = document.createDocumentFragment();
+  const stack = [fragment];
+  for (const token of text.split(/(<[^>]+>)/g)) {
+    const parent = stack.at(-1);
+    const color = /^<color=(#[a-f\d]{6}|#[a-f\d]{8})>$/i.exec(token);
+    if (color) {
+      const span = element("span");
+      span.style.color = color[1];
+      parent.append(span);
+      stack.push(span);
+    } else if (token === "</color>" && stack.length > 1) {
+      stack.pop();
+    } else if (/^<sprite name="?Fusion"?>$/i.test(token)) {
+      parent.append(element("span", "fusion", "››"));
+    } else if (!token.startsWith("<")) {
+      parent.append(document.createTextNode(token));
+    }
+  }
+  return fragment;
+}
+
+function effectLine(text, className = "effect") {
+  const line = element("p", className);
+  line.append(rich(text));
+  return line;
+}
+
+function inspect(row, cell) {
+  const detail = JSON.parse(core.Detail(row.id));
+  focusedCard = cell;
+  $("#card-name").textContent = row.name;
+  const artNode = art(row, false);
+  ui.art.replaceChildren(artNode);
+  const badges = element("div", "badges");
+  for (const name of [...new Set([row.type === "Item" ? row.size : "技能", row.tier, ...row.tags])]) {
+    badges.append(element("span", "", label(name)));
+  }
+  ui.body.replaceChildren(badges);
+  if (detail.cooldown) ui.body.append(effectLine(`冷却 ${detail.cooldown} 秒`, "stats"));
+  if (detail.ammo) ui.body.append(effectLine(`弹药 ${detail.ammo}`, "stats"));
+  for (const text of detail.effects) ui.body.append(effectLine(text));
+  if (!detail.effects.length) ui.body.append(effectLine("暂无效果说明"));
+  if (detail.enchantments.length) {
+    const list = element("div");
+    list.hidden = true;
+    const toggle = button("附魔效果", () => {
+      list.hidden = !list.hidden;
+      toggle.setAttribute("aria-expanded", String(!list.hidden));
+    }, "enchant-toggle");
+    toggle.append(element("span", "switch"));
+    toggle.setAttribute("aria-expanded", "false");
+    for (const entry of detail.enchantments) {
+      const line = element("div", "enchantment");
+      const effects = element("div");
+      effects.append(...entry.effects.map(text => effectLine(text)));
+      line.append(element("strong", "", label(entry.name)), effects);
+      list.append(line);
+    }
+    ui.body.append(toggle, list);
+  }
+  ui.inspection.showModal();
+  ui.body.scrollTop = 0;
+  const target = artNode.getBoundingClientRect();
+  const start = cell.firstElementChild.getBoundingClientRect();
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const x = start.x + start.width / 2 - target.x - target.width / 2;
+    const y = start.y + start.height / 2 - target.y - target.height / 2;
+    artNode.animate([{ transform: `translate(${x}px,${y}px) scale(${start.height / target.height})` },
+      { transform: "none" }], { duration: 180, easing: "ease-out" });
+  }
+}
+
+function close() {
+  clearTimeout(searchTimer);
+  ui.search.blur();
+  const hero = core && model ? core.Close() : "";
+  if (native) native.postMessage({ action: "close", hero });
+  else {
+    if (hero) localStorage.setItem(storageKey, hero);
+    ui.catalog.hidden = true;
+    ui.closed.hidden = false;
+  }
+}
+
+function reopen() {
+  ui.catalog.hidden = false;
+  ui.closed.hidden = true;
+  selector = "";
+  more = false;
+  model = JSON.parse(core.Open(data, globalThis.catalogHero ?? localStorage.getItem(storageKey) ?? ""));
+  render();
+}
+
+function scheduleSearch() {
+  clearTimeout(searchTimer);
+  if (composing) return;
+  searchTimer = setTimeout(() => update("search", ui.search.value, false), 160);
+}
+
+ui.items.addEventListener("click", () => { selector = ""; update("tab", "Items"); });
+ui.skills.addEventListener("click", () => { selector = ""; update("tab", "Skills"); });
+ui.search.addEventListener("input", scheduleSearch);
+ui.search.addEventListener("compositionstart", () => { composing = true; clearTimeout(searchTimer); });
+ui.search.addEventListener("compositionend", () => { composing = false; scheduleSearch(); });
+$("#close").addEventListener("click", close);
+$("#open").addEventListener("click", () => { if (core) reopen(); });
+$("#back").addEventListener("click", () => ui.inspection.close());
+ui.inspection.addEventListener("click", event => {
+  if (!event.target.closest(".description, .art")) ui.inspection.close();
+});
+ui.inspection.addEventListener("close", () => focusedCard?.focus({ preventScroll: true }));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !ui.inspection.open && document.activeElement !== ui.search) close();
+});
+
+try {
+  const [runtime, response] = await Promise.all([dotnet.create(), fetch("./catalog.json")]);
+  if (!response.ok) throw new Error(`目录读取失败 (${response.status})`);
+  data = await response.text();
+  const input = JSON.parse(data);
+  Object.assign(labels, input.labels);
+  rows = new Map(input.cards.map(card => [card.id, card]));
+  const exports = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
+  await runtime.runMain(runtime.getConfig().mainAssemblyName, []);
+  core = exports.BazaarCatalog.Program;
+  reopen();
+  native?.postMessage({ action: "ready" });
+  console.info("BazaarPlusPlus shared Core catalog active", model.ids.length);
+} catch (error) {
+  core = undefined;
+  ui.status.hidden = false;
+  ui.status.textContent = "图鉴加载失败，请返回后重试。";
+  console.error(error);
+}

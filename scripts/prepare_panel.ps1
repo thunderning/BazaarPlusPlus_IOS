@@ -1,0 +1,34 @@
+param(
+    [Parameter(Mandatory)] [string] $Dotnet,
+    [Parameter(Mandatory)] [string] $Upstream,
+    [Parameter(Mandatory)] [string] $Ipa,
+    [Parameter(Mandatory)] [string] $GameCache
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$root = Split-Path -Parent $PSScriptRoot
+$coreRevision = '7b58e6a1481b0a9c164b657a70e93b974a1dfe9b'
+$revision = git -C $Upstream rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $revision -ne $coreRevision) {
+    throw "检出共享 Core 版本 $coreRevision 后重试。"
+}
+if (git -C $Upstream status --porcelain --untracked-files=no) {
+    throw '共享 Core 工作区有未提交改动。'
+}
+$Upstream = (Resolve-Path -LiteralPath $Upstream).Path
+$out = Join-Path $root 'out'
+$work = Join-Path $out ('build-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+$wasm = Join-Path $work 'wasm'
+$project = Join-Path $root 'src/CatalogCore/CatalogCore.csproj'
+& $Dotnet publish $project -c Release -o $wasm "-p:UpstreamRoot=$Upstream" '-p:BppRequiresManagedPath=false' '-p:UsingBrowserRuntimeWorkload=false'
+if ($LASTEXITCODE -ne 0) { throw '共享 Core 构建失败。' }
+
+$panel = Join-Path $work 'panel'
+python -B (Join-Path $PSScriptRoot 'export_catalog.py') $Ipa $GameCache $panel
+if ($LASTEXITCODE -ne 0) { throw '图鉴资源导出失败。' }
+Copy-Item -Path (Join-Path $root 'src/panel/*') -Destination $panel
+Copy-Item -LiteralPath (Join-Path $wasm 'wwwroot/_framework') -Destination $panel -Recurse
+Write-Output $panel
