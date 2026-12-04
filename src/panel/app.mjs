@@ -23,6 +23,7 @@ const storageKey = "bazaar.catalog.hero";
 const native = globalThis.webkit?.messageHandlers?.catalog;
 let core, data, rows, model, portraits, focusedCard, searchTimer, composing = false, more = false, selector = "";
 let seed, revision, refreshing = false;
+const startupTiming = {};
 const missingLiveArt = new Set();
 
 function element(tag, className = "", text = "") {
@@ -310,8 +311,12 @@ function reopen() {
   ui.closed.hidden = true;
   selector = "";
   more = false;
+  const start = performance.now();
   model = JSON.parse(core.Open(data, globalThis.catalogHero ?? localStorage.getItem(storageKey) ?? ""));
+  startupTiming.coreOpenMs = performance.now() - start;
+  const renderStart = performance.now();
   render();
+  startupTiming.renderMs = performance.now() - renderStart;
 }
 
 function setCatalog(input, serialized) {
@@ -327,25 +332,31 @@ function sourceStatus(message) {
   status.hidden = !message;
 }
 
-async function readGameCatalog() {
+async function readGameCatalog(initial) {
+  const start = performance.now();
   const headers = revision ? { "X-Catalog-Revision": revision } : {};
   const response = await fetch("./current-catalog.json", { headers, cache: "no-store" });
+  const database = response.headers.get("X-Catalog-Database-Ms");
+  if (initial && database !== null) startupTiming.gameDatabaseMs = Number(database);
   if (response.status === 304) return { unchanged: true };
   if (response.status === 404 && !native) return { preview: true };
   if (!response.ok) throw new Error(`Game catalog unavailable (${response.status})`);
   const version = response.headers.get("ETag")?.replace(/^"|"$/g, "");
   if (!version) throw new Error("Missing game catalog revision");
-  return { version, snapshot: await response.json() };
+  const snapshot = await response.json();
+  if (initial) startupTiming.gameCatalogMs = performance.now() - start;
+  return { version, snapshot };
 }
 
 async function refreshCatalog(initial = false) {
   if (refreshing || (!initial && (ui.catalog.hidden || ui.inspection.open || composing))) return;
   refreshing = true;
   try {
-    const { snapshot, version, unchanged, preview } = await readGameCatalog();
+    const { snapshot, version, unchanged, preview } = await readGameCatalog(initial);
     if (unchanged) sourceStatus("");
     if (preview || unchanged) return;
     if (!initial && (ui.catalog.hidden || ui.inspection.open || composing)) return;
+    const projectStart = performance.now();
     const input = liveCatalog(seed, snapshot, version);
     const serialized = JSON.stringify(input);
     if (!initial) {
@@ -357,6 +368,7 @@ async function refreshCatalog(initial = false) {
       model = JSON.parse(core.Refresh(serialized));
     }
     setCatalog(input, serialized);
+    if (initial) startupTiming.gameProjectionMs = performance.now() - projectStart;
     missingLiveArt.clear();
     revision = version;
     sourceStatus("");
@@ -411,20 +423,32 @@ document.addEventListener("keydown", event => {
 });
 
 try {
-  const [runtime, response] = await Promise.all([dotnet.create(), fetch("./catalog.json")]);
+  const start = performance.now();
+  let runtimeReady, bundledHeaders;
+  const [runtime, response] = await Promise.all([
+    dotnet.create().then(runtime => { runtimeReady = performance.now(); return runtime; }),
+    fetch("./catalog.json").then(response => { bundledHeaders = performance.now(); return response; }),
+  ]);
   if (!response.ok) throw new Error(`目录读取失败 (${response.status})`);
+  const bodyStart = performance.now();
   const bundled = await response.text();
+  startupTiming.bundledCatalogMs = bundledHeaders - start + performance.now() - bodyStart;
   seed = JSON.parse(bundled);
   setCatalog(seed, bundled);
   runtime.setModuleImports("catalogUnicode", { normalizeNfkc: value => value.normalize("NFKC") });
+  const coreStart = performance.now();
   const exports = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
   await runtime.runMain(runtime.getConfig().mainAssemblyName, []);
   core = exports.BazaarCatalog.Program;
+  startupTiming.coreInitMs = runtimeReady - start + performance.now() - coreStart;
   await refreshCatalog(true);
   reopen();
   setInterval(() => { if (!document.hidden) void refreshCatalog(); }, 10000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshCatalog(); });
   native?.postMessage({ action: "ready" });
+  if (native) requestAnimationFrame(() => requestAnimationFrame(() => {
+    native.postMessage({ action: "timing", timing: startupTiming });
+  }));
   console.info("BazaarPlusPlus shared Core catalog active", model.ids.length);
 } catch (error) {
   core = undefined;

@@ -45,10 +45,11 @@ static NSString *const CatalogHost = @"panel";
 }
 
 - (void)complete:(id<WKURLSchemeTask>)task status:(NSInteger)status type:(NSString *)type
-            body:(NSData *)body revision:(NSString *)revision {
+            body:(NSData *)body revision:(NSString *)revision databaseTime:(NSString *)databaseTime {
     NSMutableDictionary *headers = [@{@"Content-Type": type, @"Cache-Control": @"no-store",
         @"Content-Length": @(body.length).stringValue, @"X-Content-Type-Options": @"nosniff"} mutableCopy];
     if (revision) headers[@"ETag"] = [NSString stringWithFormat:@"\"%@\"", revision];
+    if (databaseTime) headers[@"X-Catalog-Database-Ms"] = databaseTime;
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:task.request.URL
         statusCode:status HTTPVersion:@"HTTP/1.1" headerFields:headers];
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -63,10 +64,12 @@ static NSString *const CatalogHost = @"panel";
 - (void)serve:(id<WKURLSchemeTask>)task path:(NSString *)relative {
     if ([relative isEqual:@"current-catalog.json"]) {
         NSString *revision = nil;
+        NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
         NSData *body = [self.catalog snapshotAfterRevision:[task.request valueForHTTPHeaderField:@"X-Catalog-Revision"]
                                              currentRevision:&revision];
+        NSString *databaseTime = [NSString stringWithFormat:@"%.2f", (NSProcessInfo.processInfo.systemUptime - start) * 1000];
         [self complete:task status:!revision ? 503 : body ? 200 : 304
-                   type:@"application/json" body:body revision:revision];
+                   type:@"application/json" body:body revision:revision databaseTime:databaseTime];
         return;
     }
     if ([relative hasPrefix:@"current-art/"]) {
@@ -78,7 +81,7 @@ static NSString *const CatalogHost = @"panel";
             NSString *key = [self.catalog artKeyForCard:parts[2] revision:parts[1] skill:&skill];
             if (key) image = [self.artwork imageForKey:key skill:skill revision:parts[1]];
         }
-        [self complete:task status:image ? 200 : 404 type:@"image/png" body:image revision:nil];
+        [self complete:task status:image ? 200 : 404 type:@"image/png" body:image revision:nil databaseTime:nil];
         return;
     }
     NSDictionary<NSString *, NSString *> *types = @{
@@ -90,14 +93,14 @@ static NSString *const CatalogHost = @"panel";
     NSString *file = [self.directory stringByAppendingPathComponent:relative];
     NSData *body = [NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:nil];
     [self complete:task status:body ? 200 : 404 type:types[relative.pathExtension] ?: @"application/octet-stream"
-               body:body revision:nil];
+               body:body revision:nil databaseTime:nil];
 }
 
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
     NSString *relative = [self relativePathForRequest:task.request];
     NSBlockOperation *load = [NSBlockOperation blockOperationWithBlock:^{
         if (relative) [self serve:task path:relative];
-        else [self complete:task status:404 type:@"text/plain" body:nil revision:nil];
+        else [self complete:task status:404 type:@"text/plain" body:nil revision:nil databaseTime:nil];
     }];
     [_tasks setObject:load forKey:task];
     if ([relative hasPrefix:@"current-art/"]) {

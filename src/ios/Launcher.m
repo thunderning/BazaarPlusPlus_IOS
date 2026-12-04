@@ -19,6 +19,9 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
 @property(nonatomic) UILabel *loadingStatus;
 @property(nonatomic) WKWebView *web;
 @property(nonatomic) CatalogServer *server;
+@property(nonatomic) NSTimeInterval openedAt;
+@property(nonatomic) NSNumber *documentMs;
+@property(nonatomic) NSUInteger openCount;
 @end
 
 @implementation CatalogOverlay
@@ -103,6 +106,9 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
 
 - (void)open {
     if (self.web || !self.window) return;
+    self.openedAt = NSProcessInfo.processInfo.systemUptime;
+    self.documentMs = nil;
+    self.openCount++;
     NSString *directory = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"BPPCatalog"];
     if (!self.server) self.server = [[CatalogServer alloc] initWithDirectory:directory];
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
@@ -112,7 +118,8 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
     NSString *hero = [NSUserDefaults.standardUserDefaults stringForKey:HeroPreference] ?: @"";
     NSData *json = [NSJSONSerialization dataWithJSONObject:hero options:NSJSONWritingFragmentsAllowed error:nil];
     NSString *literal = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-    NSString *script = [NSString stringWithFormat:@"globalThis.catalogHero = %@;", literal ?: @"\"\""];
+    NSString *script = [NSString stringWithFormat:@"globalThis.catalogHero = %@; "
+        "webkit.messageHandlers.catalog.postMessage({ action: 'document' });", literal ?: @"\"\""];
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:script
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     self.web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
@@ -148,6 +155,26 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
         [self.loadingStatus.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:.8],
     ]];
     [self.web loadRequest:[NSURLRequest requestWithURL:self.server.pageURL]];
+}
+
+- (void)saveTiming:(NSDictionary *)timing {
+    NSMutableDictionary *sample = [@{@"build": @BPP_BUILD_MARKER, @"open": @(self.openCount),
+        @"firstFrameMs": @((NSProcessInfo.processInfo.systemUptime - self.openedAt) * 1000)} mutableCopy];
+    if (self.documentMs) sample[@"webKitDocumentMs"] = self.documentMs;
+    for (NSString *key in @[@"coreInitMs", @"coreOpenMs", @"bundledCatalogMs", @"gameDatabaseMs",
+                            @"gameCatalogMs", @"gameProjectionMs", @"renderMs"]) {
+        if ([timing[key] isKindOfClass:NSNumber.class]) sample[key] = timing[key];
+    }
+    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *path = [caches URLByAppendingPathComponent:@"BPPCatalogTimings.json"];
+    if (!path) return;
+    NSData *previous = [NSData dataWithContentsOfURL:path];
+    id saved = previous ? [NSJSONSerialization JSONObjectWithData:previous options:NSJSONReadingMutableContainers error:nil] : nil;
+    NSMutableArray *samples = [saved isKindOfClass:NSMutableArray.class] ? saved : [NSMutableArray array];
+    if (samples.count >= 24) [samples removeObjectsInRange:NSMakeRange(0, samples.count - 23)];
+    [samples addObject:sample];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:samples options:NSJSONWritingPrettyPrinted error:nil];
+    [data writeToURL:path atomically:YES];
 }
 
 - (void)close {
@@ -203,7 +230,11 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     if (!message.frameInfo.isMainFrame || message.webView != self.web ||
         ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *payload = message.body;
-    if ([payload[@"action"] isEqual:@"ready"]) {
+    if ([payload[@"action"] isEqual:@"document"]) {
+        self.documentMs = @((NSProcessInfo.processInfo.systemUptime - self.openedAt) * 1000);
+    } else if ([payload[@"action"] isEqual:@"timing"] && [payload[@"timing"] isKindOfClass:NSDictionary.class]) {
+        [self saveTiming:payload[@"timing"]];
+    } else if ([payload[@"action"] isEqual:@"ready"]) {
         [self.loadingBack removeFromSuperview];
         self.loadingBack = nil;
         os_log_info(OS_LOG_DEFAULT, "BPP catalog shared Core active, build %{public}@", @BPP_BUILD_MARKER);
