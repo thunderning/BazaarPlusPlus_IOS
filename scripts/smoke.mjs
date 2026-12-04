@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const [url, executable, snapshots, mode] = process.argv.slice(2);
-assert(url && executable && snapshots, "Usage: node scripts/smoke.mjs URL EDGE_EXE SNAPSHOTS_DIR [--live]");
+assert(url && executable && snapshots, "Usage: node scripts/smoke.mjs URL EDGE_EXE SNAPSHOTS_DIR [--live|--fallback]");
 const profile = await mkdtemp(join(tmpdir(), "bpp-catalog-"));
 const browser = spawn(executable, ["--headless", "--disable-gpu", "--no-first-run",
   "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
@@ -85,6 +85,9 @@ try {
   const initial = await until(ids, results => results?.length > 30, "Core results", 45000)
     .catch(error => { throw new Error(`${error.message}\n${JSON.stringify(errors)}`); });
   assert(initial.length > 30);
+  if (mode === "--fallback") {
+    assert.equal(await text("#catalog-source"), "等待游戏数据，正在显示包内图鉴。");
+  }
 
   await click(".identity");
   await evaluate("[...document.querySelectorAll('.option')].find(button => button.textContent.includes('瓦内莎')).click()");
@@ -95,7 +98,7 @@ try {
     const panel = viewport.getBoundingClientRect();
     [...document.querySelectorAll(".card")].find(card => {
       const bounds = card.getBoundingClientRect();
-      return bounds.top >= panel.top && bounds.bottom <= panel.bottom;
+      return bounds.bottom > panel.top && bounds.top < panel.bottom;
     }).click();
     return viewport.scrollTop;
   })()`);
