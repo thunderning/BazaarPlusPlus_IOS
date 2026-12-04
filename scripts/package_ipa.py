@@ -12,17 +12,12 @@ import subprocess
 import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
+from panel_manifest import STAMP, digest, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "Payload/TheBazaar.app/"
 PANEL = APP + "BPPCatalog/"
 INFO = APP + "Info.plist"
-CORE_REVISION = "7b58e6a1481b0a9c164b657a70e93b974a1dfe9b"
-
-
-def digest(path):
-    with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def load_commands(binary):
@@ -92,19 +87,21 @@ def package(args):
     for card in catalog["cards"]:
         if not (panel / card["art"]).is_file():
             raise FileNotFoundError(card["art"])
-    source_revision = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+    inputs = verify(panel)
+    source_revision = inputs["sourceRevision"]
     marker = f"ios-catalog-13334-{source_revision[:9]}-{digest(catalog_path)[:9]}"
     if not re.fullmatch(r"[a-z0-9-]+", marker):
         raise ValueError("Invalid build marker")
     manifest = {
         "build": marker, "game": "1.0.10 (13334)", "sourceRevision": source_revision,
-        "coreRevision": CORE_REVISION, "catalogSha256": digest(catalog_path),
+        "coreRevision": inputs["coreRevision"], "catalogSha256": digest(catalog_path),
         "addressablesCatalog": catalog["catalogHash"], "cards": len(catalog["cards"]),
         "excludedWithoutArt": catalog["excludedWithoutArt"],
         "gameDataSha256": catalog["gameDataSha256"], "translationSha256": catalog["translationSha256"],
     }
     manifest_data = json.dumps(manifest, indent=2).encode("utf-8")
-    paths = {PANEL + file.relative_to(panel).as_posix(): file for file in sorted(panel.rglob("*")) if file.is_file()}
+    paths = {PANEL + file: panel / file for file in inputs["files"]}
+    paths[PANEL + STAMP] = panel / STAMP
     build_entry = PANEL + "build.json"
     if build_entry in paths:
         raise ValueError("Panel already contains a build record")

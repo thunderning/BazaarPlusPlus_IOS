@@ -18,6 +18,10 @@ APP = "Payload/TheBazaar.app/"
 ADDRESSABLES = APP + "Data/Raw/aa/"
 TIERS = ("Bronze", "Silver", "Gold", "Diamond", "Legendary")
 HEROES = {"Hero8": "TheDragons"}
+HERO_SKINS = {
+    "van": "Vanessa", "pyg": "Pygmalien", "doo": "Dooley", "mak": "Mak",
+    "ste": "Stelle", "jul": "Jules", "kar": "Karnok", "dra": "TheDragons",
+}
 TIME = {"FreezeAmount", "HasteAmount", "SlowAmount", "ChargeAmount", "CooldownMax"}
 ACTION_ATTRIBUTES = {
     "TActionPlayerDamage": "DamageAmount",
@@ -26,6 +30,7 @@ ACTION_ATTRIBUTES = {
     "TActionPlayerPoisonApply": "PoisonApplyAmount",
     "TActionPlayerBurnApply": "BurnApplyAmount",
     "TActionPlayerRegenApply": "RegenApplyAmount",
+    "TActionPlayerTempoApply": "TempoApplyAmount",
     **{f"TActionCard{name}": f"{name}Amount" for name in ("Freeze", "Charge", "Haste", "Slow")},
 }
 
@@ -108,6 +113,11 @@ def resolve_values(text, attributes, card, enchantment):
         attribute = ACTION_ATTRIBUTES.get(action.get("$type")) or action.get("AttributeType")
         if accessor == "mod":
             number = static_value((value.get("Modifier") or {}).get("Value") or {}, attributes)
+            attribute = None
+        elif accessor == "targets":
+            number = static_value(action.get("TargetCount") or {}, attributes)
+            if number is None and attribute and attribute.endswith("Amount"):
+                number = attributes.get(attribute.removesuffix("Amount") + "Targets")
             attribute = None
         elif accessor:
             number = None
@@ -217,6 +227,22 @@ def material_names(catalog):
     return {guid: next(iter(names)) for guid, names in by_guid.items() if len(names) == 1}
 
 
+def card_asset_names(catalog):
+    by_guid = defaultdict(set)
+    for match in re.finditer(rb"\x20\x00\x00\x00([0-9a-f]{32})", catalog):
+        start = match.end() + 4
+        if start >= len(catalog):
+            continue
+        length = struct.unpack_from("<I", catalog, match.end())[0]
+        name = catalog[start:start + length]
+        if 0 < length <= 180:
+            encoding = "utf-16-le" if b"\0" in name else "utf-8"
+            decoded = name.decode(encoding, errors="replace").casefold()
+            if decoded.endswith("_carddata.asset"):
+                by_guid[match[1].decode()].add(decoded)
+    return {guid: next(iter(names)) for guid, names in by_guid.items() if len(names) == 1}
+
+
 def extract_art(ipa, rows, identities, output):
     art = output / "art"
     art.mkdir(exist_ok=True)
@@ -255,30 +281,35 @@ def extract_art(ipa, rows, identities, output):
         UnityPy.config.FALLBACK_UNITY_VERSION = re.search(rb"\d{4}\.\d+\.\d+[a-z]\d+", header)[0].decode()
         catalog = source.read(ADDRESSABLES + "catalog.bin")
         materials = material_names(catalog)
+        assets = card_asset_names(catalog)
+        by_asset = defaultdict(list)
+        for row in by_card_id.values():
+            if row["type"] == "Item" and row["artKey"].lower() in assets:
+                by_asset[assets[row["artKey"].lower()]].append(row)
         environment = UnityPy.Environment()
         bundles = {}
         for name in source.namelist():
             base = PurePosixPath(name).name
-            if re.fullmatch(r"(card_(?!vfx_)[\w]+|skills|cardframes)_assets_all\.bundle", base):
+            if re.fullmatch(r"(card_(?!vfx_)[\w]+|skills|cardframes|[\w]*achievements[\w]*)_assets_all\.bundle", base):
                 bundles[base] = environment.load_file(source.read(name), name=base)
         missing_dependencies = Counter()
+        portraits = {}
+        for pointer in environment.objects:
+            if pointer.type.name != "Texture2D":
+                continue
+            for row in by_icon.get((pointer.peek_name() or "").casefold(), []):
+                if row["id"] not in matched:
+                    row["art"] = save(pointer.read().image, row["id"], 256)
+                    matched.add(row["id"])
         for base, bundle in bundles.items():
             container = list(bundle.container.items())
-            if base.startswith("skills_"):
-                for pointer in environment.objects:
-                    if pointer.type.name != "Texture2D" or not (pointer.peek_name() or "").startswith("Icon_Skill"):
-                        continue
-                    for row in by_icon.get(pointer.peek_name().casefold(), []):
-                        if row["id"] not in matched:
-                            row["art"] = save(pointer.read().image, row["id"], 256)
-                            matched.add(row["id"])
-            elif base.startswith("cardframes_"):
+            if base.startswith("cardframes_"):
                 for key, pointer in container:
                     frame = re.fullmatch(r"Card_Frame_(Bronze|Silver|Gold|Diamond|Legendary)_S\.png",
                                          PurePosixPath(key).name)
                     if frame and pointer.type.name in ("Texture2D", "Sprite"):
                         save(frame_art(pointer.read().image), "frame-" + frame[1])
-            else:
+            elif base.startswith("card_"):
                 local_materials = {PurePosixPath(key).name.casefold(): pointer
                                    for key, pointer in container if pointer.type.name == "Material"}
                 for key, pointer in container:
@@ -286,8 +317,11 @@ def extract_art(ipa, rows, identities, output):
                         continue
                     data = pointer.deref().read_typetree()
                     card_id = data.get("cardGUID", "").lower()
-                    row = by_card_id.get(card_id)
-                    if not row or card_id in matched:
+                    candidates = by_asset[PurePosixPath(key).name.casefold()]
+                    if not candidates and card_id in by_card_id and by_card_id[card_id]["artKey"].lower() not in assets:
+                        candidates = [by_card_id[card_id]]
+                    unmatched = [row for row in candidates if row["id"] not in matched]
+                    if not unmatched:
                         continue
                     reference = (data.get("cardMaterialReference") or {}).get("m_AssetGUID", "").lower()
                     material = local_materials.get(materials.get(reference))
@@ -297,22 +331,34 @@ def extract_art(ipa, rows, identities, output):
                     if texture is None or not texture.m_Texture:
                         continue
                     try:
-                        row["art"] = save(texture.m_Texture.read().image, card_id)
+                        # Item shaders use the alpha channel as a material mask.
+                        image = texture.m_Texture.read().image.convert("RGB")
                     except FileNotFoundError as error:
                         missing_dependencies[str(error).split()[1]] += 1
                         continue
-                    matched.add(card_id)
+                    for row in unmatched:
+                        row["art"] = save(image, row["id"])
+                        matched.add(row["id"])
+        for code, hero in HERO_SKINS.items():
+            suffix = f"skin_{code}_01_assets_all.bundle"
+            pack = next((name for name in source.namelist() if name.endswith("/" + suffix)), None)
+            if pack:
+                skin = UnityPy.load(source.read(pack))
+                for key, pointer in skin.container.items():
+                    if key.lower().endswith(f"skin_{code}_01a_portrait.png") and pointer.type.name == "Texture2D":
+                        portraits[hero] = save(pointer.read().image, f"hero-{hero}", 144)
+                        break
         print(f"Unresolved art dependencies: {dict(missing_dependencies)}")
         for identity in identities.values():
             identity.pop("artKey", None)
-        return source.read(ADDRESSABLES + "catalog.hash").decode().strip()
+        return source.read(ADDRESSABLES + "catalog.hash").decode().strip(), portraits
 
 
 def main(ipa, cache, output):
     warnings.filterwarnings("ignore", category=UnityPy.config.UnityVersionFallbackWarning)
     output.mkdir(parents=True, exist_ok=True)
     rows, identities, labels = catalog_rows(cache)
-    target_catalog_hash = extract_art(ipa, rows, identities, output)
+    target_catalog_hash, portraits = extract_art(ipa, rows, identities, output)
     counts = Counter((row["type"], "art" in row) for row in rows if not row["never"])
     print(f"Cache rows by type and art resolution: {dict(counts)}")
     print(f"iOS addressables catalog: {target_catalog_hash}")
@@ -323,6 +369,7 @@ def main(ipa, cache, output):
     (output / "catalog.json").write_text(
         json.dumps({"cards": [row for row in rows if "art" in row], "identities": identities,
                     "labels": labels, "catalogHash": target_catalog_hash,
+                    "portraits": portraits,
                     "gameDataSha256": digest(cache / "GameData.db"),
                     "translationSha256": digest(cache / "translations/zh-CN.bytes"),
                     "excludedWithoutArt": {kind: counts[kind, False] for kind in ("Item", "Skill")}},

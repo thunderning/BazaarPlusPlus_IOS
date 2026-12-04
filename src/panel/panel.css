@@ -97,6 +97,7 @@ input::placeholder { color: #a59174; }
   font-size: 18px;
 }
 .option .portrait { width: 27px; height: 25px; }
+.portrait img { width: 100%; height: 100%; object-fit: cover; object-position: center 25%; }
 .options { display: grid; gap: 4px; margin-top: 7px; }
 .option { display: flex; align-items: center; gap: 7px; text-align: left; }
 .group { margin-top: 9px; padding-top: 9px; border-top: 1px solid #503a22; }
@@ -118,6 +119,8 @@ input::placeholder { color: #a59174; }
 }
 #status { padding: 12px; color: #c6ae88; }
 #cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(75px, 10.4vw, 112px), 1fr)); gap: 12px 3px; }
+.card[data-span="Medium"] { grid-column: span 2; }
+.card[data-span="Large"] { grid-column: span 3; }
 .card {
   display: grid;
   place-items: center;
@@ -147,7 +150,7 @@ input::placeholder { color: #a59174; }
   width: auto;
   max-width: 92%;
   aspect-ratio: 1 / 2;
-  object-fit: cover;
+  object-fit: fill;
   border: 2px solid #9b693d;
   border-radius: 8%;
   background: #39251a;
@@ -226,4 +229,5 @@ input::placeholder { color: #a59174; }
   :root { --rail: 125px; }
   header { grid-template-columns: minmax(52px, auto) minmax(56px, auto) minmax(50px, auto) minmax(70px, 1fr) auto; }
   .back { padding-inline: 7px; }
+  .card[data-span] { grid-column: auto; }
 }

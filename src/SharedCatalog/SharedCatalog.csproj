@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>BazaarPlusPlus.Core</AssemblyName>
+    <RootNamespace>BazaarPlusPlus.Core</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <UpstreamRoot Condition="'$(UpstreamRoot)' == ''">$(MSBuildThisFileDirectory)../../out/upstream</UpstreamRoot>
+    <Core>$(UpstreamRoot)/bazaarplusplus-mod/src/BazaarPlusPlus.Core</Core>
+  </PropertyGroup>
+  <!-- Compile the pinned Core catalog sources. The browser supplies NFKC because
+       .NET browser builds omit compatibility normalization data. -->
+  <ItemGroup>
+    <Compile Include="$(Core)/Cards/*.cs" />
+    <Compile Include="$(Core)/Game/CollectionPanel/**/*.cs"
+             Exclude="$(Core)/Game/CollectionPanel/Data/CollectionCatalogCache*.cs;$(Core)/Game/CollectionPanel/Data/CollectionCardSearch.cs" />
+    <Compile Include="$(Core)/GameState/EncounterIdsSnapshot.cs;$(Core)/GameState/TheDragonsHeroId.cs" />
+    <Compile Include="$(Core)/Game/Supporters/BPPSupporterSample.cs" />
+    <Compile Include="$(Core)/Game/EncounterPreview/EncounterPreviewText.cs" />
+    <Compile Include="$(Core)/Localization/*.cs;$(Core)/Logging/*.cs;$(Core)/Ui/*.cs" />
+    <EmbeddedResource Include="$(Core)/Data/CollectionSources/collection-sources.json" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.2" />
+  </ItemGroup>
+  <Target Name="PrepareBrowserSearch" BeforeTargets="CoreCompile">
+    <Error Condition="!Exists('$(Core)/BazaarPlusPlus.Core.csproj')" Text="Set UpstreamRoot to the pinned BazaarPlusPlus source checkout." />
+    <PropertyGroup>
+      <SearchSource>$(Core)/Game/CollectionPanel/Data/CollectionCardSearch.cs</SearchSource>
+      <BrowserSearch>$(IntermediateOutputPath)CollectionCardSearch.Wasm.cs</BrowserSearch>
+    </PropertyGroup>
+    <Exec Command="python -B &quot;$(MSBuildThisFileDirectory)../../scripts/adapt_wasm_search.py&quot; &quot;$(SearchSource)&quot; &quot;$(BrowserSearch)&quot;" />
+    <ItemGroup>
+      <Compile Include="$(BrowserSearch)" />
+      <FileWrites Include="$(BrowserSearch)" />
+    </ItemGroup>
+  </Target>
+</Project>

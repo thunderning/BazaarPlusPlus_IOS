@@ -87,15 +87,43 @@ try {
   assert(initial.length > 30);
 
   await click(".identity");
-  await click(".option:nth-child(3)");
+  await evaluate("[...document.querySelectorAll('.option')].find(button => button.textContent.includes('瓦内莎')).click()");
   await capture("catalog.png");
+  const oldScroll = await evaluate(`(() => {
+    const viewport = document.querySelector("#results");
+    viewport.scrollTop = 240;
+    const panel = viewport.getBoundingClientRect();
+    [...document.querySelectorAll(".card")].find(card => {
+      const bounds = card.getBoundingClientRect();
+      return bounds.top >= panel.top && bounds.bottom <= panel.bottom;
+    }).click();
+    return viewport.scrollTop;
+  })()`);
+  assert(oldScroll > 0);
+  await click("#back");
+  assert.equal(await evaluate("document.querySelector('#results').scrollTop"), oldScroll);
   await click(".identity");
   await evaluate("[...document.querySelectorAll('.option')].find(button => button.textContent.includes('全部英雄')).click()");
   await search("Piranha");
   const piranha = "840b6bc5-4786-40bc-b864-cc5c2b78641a";
+  const chum = "c7435ab5-dd8b-4c78-a5a4-6b2795dacaf3";
   const sharpenedSteel = "813b4dd8-3fd3-4824-be6e-bce2b1f175a3";
-  const itemMatches = await until(ids, values => values?.length === 1 && values.includes(piranha), "Piranha result");
-  assert.deepEqual(itemMatches, [piranha]);
+  await evaluate(`(() => {
+    const search = document.querySelector("#search");
+    search.value = "Piranha";
+    search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    [...document.querySelectorAll(".chips button")].find(button => button.textContent === "大型").click();
+  })()`);
+  assert.equal((await ids()).length, 0, JSON.stringify(errors));
+  assert.equal(await evaluate("document.querySelector('#search').value"), "Piranha");
+  await evaluate("[...document.querySelectorAll('.chips button')].find(button => button.textContent === '大型').click()");
+  const itemMatches = await until(ids, values => values?.length === 2 && values.includes(piranha), "Piranha result");
+  assert.deepEqual(itemMatches, [piranha, chum]);
+  await search("Ｐｉｒａｎｈａ");
+  await sleep(250);
+  assert.deepEqual(await ids(), itemMatches);
+  await search("Piranha Weapon");
+  await until(ids, values => values?.length === 1 && values.includes(piranha), "Piranha and Weapon");
   await evaluate("[...document.querySelectorAll('.chips button')].find(button => button.textContent === '大型').click()");
   assert.deepEqual(await ids(), []);
   await evaluate("[...document.querySelectorAll('.chips button')].find(button => button.textContent === '大型').click()");
@@ -116,7 +144,7 @@ try {
   assert.deepEqual(await ids(), []);
   await evaluate("[...document.querySelectorAll('.chips button')].find(button => button.textContent === '白银').click()");
   await click(`[data-card-id="${sharpenedSteel}"]`);
-  assert.match(await text("#card-name"), /打磨/);
+  assert.equal(await text("#card-name"), "钢铁磨砺");
   assert.match(await text(".detail-body"), /3.*6.*9.*12%/);
   await capture("skill-detail.png");
   await click("#back");

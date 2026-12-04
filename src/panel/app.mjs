@@ -19,7 +19,7 @@ const heroGlyph = { All: "✥", Common: "✧", Vanessa: "⚓", Pygmalien: "◈",
 const label = key => labels[key] ?? key;
 const storageKey = "bazaar.catalog.hero";
 const native = globalThis.webkit?.messageHandlers?.catalog;
-let core, data, rows, model, focusedCard, searchTimer, composing = false, more = false, selector = "";
+let core, data, rows, model, portraits, focusedCard, searchTimer, composing = false, more = false, selector = "";
 
 function element(tag, className = "", text = "") {
   const node = document.createElement(tag);
@@ -36,9 +36,16 @@ function button(text, handler, className = "plate", pressed) {
   return node;
 }
 
-function identity(text, glyph, handler, className, selected, expanded) {
+function identity(text, glyph, handler, className, selected, expanded, image) {
   const node = button("", handler, "plate " + className, selected);
-  node.append(element("span", "portrait", glyph), element("span", "", text));
+  const portrait = element("span", "portrait", glyph);
+  if (image) {
+    const picture = element("img");
+    picture.src = image;
+    picture.alt = "";
+    portrait.replaceChildren(picture);
+  }
+  node.append(portrait, element("span", "", text));
   if (expanded !== undefined) node.setAttribute("aria-expanded", String(expanded));
   return node;
 }
@@ -46,6 +53,11 @@ function identity(text, glyph, handler, className, selected, expanded) {
 function update(action, value = "", redrawFilters = true) {
   if (!core) return;
   const previous = model;
+  if (action !== "search" && searchTimer !== undefined && !composing) {
+    clearTimeout(searchTimer);
+    searchTimer = undefined;
+    if (action !== "reset") core.Update("search", ui.search.value);
+  }
   model = JSON.parse(core.Update(action, value));
   render(redrawFilters || previous.sourceSelectorEnabled !== model.sourceSelectorEnabled);
 }
@@ -57,7 +69,7 @@ function render(redrawFilters = true) {
   ui.items.setAttribute("aria-pressed", String(items));
   ui.skills.setAttribute("aria-pressed", String(!items));
   ui.search.placeholder = items ? "搜索物品" : "搜索技能";
-  if (document.activeElement !== ui.search || !composing) ui.search.value = model.query;
+  if (!composing && searchTimer === undefined) ui.search.value = model.query;
   if (redrawFilters) renderFilters();
   if (model.resetScroll) ui.results.scrollTop = 0;
   if (model.resetControlsScroll) ui.filters.scrollTop = 0;
@@ -85,7 +97,7 @@ function renderFilters() {
     "identity", undefined, selector === "source");
   source.disabled = !model.sourceSelectorEnabled;
   identityRow.append(identity(label(model.hero), heroGlyph[model.hero] ?? "✧", () => chooseSelector("hero"),
-    "identity", undefined, selector === "hero"), source);
+    "identity", undefined, selector === "hero", portraits[model.hero]), source);
   contents.push(identityRow);
   if (selector === "hero" || selector === "source") {
     const options = element("div", "options");
@@ -94,7 +106,7 @@ function renderFilters() {
         const close = () => chooseSelector("hero");
         const change = () => chooseIdentity(hero === "All" ? "allHeroes" : "hero", hero);
         options.append(identity(label(hero), heroGlyph[hero] ?? "✧",
-          hero === model.hero ? close : change, "option", hero === model.hero));
+          hero === model.hero ? close : change, "option", hero === model.hero, undefined, portraits[hero]));
       }
     } else {
       if (selectedSource) options.append(button(`全部${sourceLabel}`, () => chooseIdentity("source", model.source)));
@@ -124,7 +136,6 @@ function renderFilters() {
   if (more) {
     const advanced = element("div", "more group");
     const reset = button("重置筛选", () => {
-      clearTimeout(searchTimer);
       selector = "";
       update("reset");
     });
@@ -185,6 +196,7 @@ function gridCard(row) {
   const card = button("", () => inspect(row, card), "card");
   card.append(art(row, true), element("span", "", row.name));
   card.dataset.cardId = row.id;
+  card.dataset.span = row.type === "Skill" ? "Small" : row.size;
   return card;
 }
 
@@ -264,6 +276,7 @@ function inspect(row, cell) {
 
 function close() {
   clearTimeout(searchTimer);
+  searchTimer = undefined;
   ui.search.blur();
   const hero = core && model ? core.Close() : "";
   if (native) native.postMessage({ action: "close", hero });
@@ -286,13 +299,20 @@ function reopen() {
 function scheduleSearch() {
   clearTimeout(searchTimer);
   if (composing) return;
-  searchTimer = setTimeout(() => update("search", ui.search.value, false), 160);
+  searchTimer = setTimeout(() => {
+    searchTimer = undefined;
+    update("search", ui.search.value, false);
+  }, 160);
 }
 
 ui.items.addEventListener("click", () => { selector = ""; update("tab", "Items"); });
 ui.skills.addEventListener("click", () => { selector = ""; update("tab", "Skills"); });
 ui.search.addEventListener("input", scheduleSearch);
-ui.search.addEventListener("compositionstart", () => { composing = true; clearTimeout(searchTimer); });
+ui.search.addEventListener("compositionstart", () => {
+  composing = true;
+  clearTimeout(searchTimer);
+  searchTimer = undefined;
+});
 ui.search.addEventListener("compositionend", () => { composing = false; scheduleSearch(); });
 $("#close").addEventListener("click", close);
 $("#open").addEventListener("click", () => { if (core) reopen(); });
@@ -312,6 +332,8 @@ try {
   const input = JSON.parse(data);
   Object.assign(labels, input.labels);
   rows = new Map(input.cards.map(card => [card.id, card]));
+  portraits = input.portraits;
+  runtime.setModuleImports("catalogUnicode", { normalizeNfkc: value => value.normalize("NFKC") });
   const exports = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
   await runtime.runMain(runtime.getConfig().mainAssemblyName, []);
   core = exports.BazaarCatalog.Program;

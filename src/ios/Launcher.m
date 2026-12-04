@@ -77,12 +77,20 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
     [self.entry removeFromSuperview];
     self.window = window;
     self.entry = [self button:@"图鉴" action:@selector(open)];
+    UIImage *book = [UIImage systemImageNamed:@"book.closed.fill"];
+    if (book) {
+        [self.entry setTitle:nil forState:UIControlStateNormal];
+        [self.entry setImage:book forState:UIControlStateNormal];
+        self.entry.tintColor = [UIColor colorWithRed:.98 green:.89 blue:.70 alpha:1];
+    }
+    self.entry.accessibilityLabel = @"图鉴";
+    self.entry.layer.cornerRadius = 22;
     [window addSubview:self.entry];
     UILayoutGuide *safe = window.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [self.entry.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-        [self.entry.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
-        [self.entry.widthAnchor constraintEqualToConstant:52],
+        [self.entry.topAnchor constraintEqualToAnchor:safe.topAnchor constant:46],
+        [self.entry.widthAnchor constraintEqualToConstant:44],
         [self.entry.heightAnchor constraintEqualToConstant:44],
     ]];
 }
@@ -145,6 +153,10 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
 decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     BOOL local = [action.request.URL isEqual:self.server.pageURL] && action.targetFrame.isMainFrame;
     decisionHandler(local ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    if (webView == self.web) [self close];
 }
 
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {

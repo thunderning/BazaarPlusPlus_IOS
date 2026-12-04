@@ -7,6 +7,7 @@ using BazaarPlusPlus.Game.CollectionPanel;
 using BazaarPlusPlus.Game.CollectionPanel.Data;
 using BazaarPlusPlus.Game.CollectionPanel.Sources;
 using BazaarPlusPlus.Game.CollectionPanel.Tooltips;
+using BazaarPlusPlus.Localization;
 
 [assembly: SupportedOSPlatform("browser")]
 
@@ -21,6 +22,7 @@ public static partial class Program
     {
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("zh-CN");
         CultureInfo.CurrentUICulture = CultureInfo.CurrentCulture;
+        L.Install(() => "zh-CN", () => BppChineseLocaleMode.Mainland);
     }
 
     [JSExport]
