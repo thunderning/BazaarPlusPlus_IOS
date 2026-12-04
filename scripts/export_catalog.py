@@ -1,6 +1,7 @@
 """Project cached game templates and extract matching art from iOS 1.0.10."""
 
 import hashlib
+import io
 import json
 import re
 import sqlite3
@@ -25,6 +26,7 @@ TOOLTIP_ICONS = {
     "Ammo", "Burn", "Charge", "Cooldown", "CritChance", "CurrencyGem", "Damage", "Destroy", "Freeze",
     "Fusion", "Haste", "Health", "Lifesteal", "Multicast", "Poison", "Regen", "Shield", "Slowness",
 }
+SHORTCUT_GLYPH = "bazaarplusplus-mod/src/BazaarPlusPlus/Resources/DockButtons/collection-panel-icon.png"
 
 
 def database(path, select):
@@ -116,7 +118,25 @@ def extract_frames(container, save):
         raise ValueError(f"Expected 15 native item frames, found {len(extracted)}")
 
 
-def extract_art(ipa, rows, identities, output):
+def export_shortcut(source, upstream, output):
+    environment = UnityPy.Environment()
+    suffixes = ("/ui_sprite_atlas_assets_all.bundle", "_btn_round.bundle")
+    for name in source.namelist():
+        if name.endswith(suffixes):
+            environment.load_file(source.read(name), name=PurePosixPath(name).name)
+    sprites = {obj.peek_name(): obj for obj in environment.objects if obj.type.name == "Sprite"}
+    button = Image.new("RGBA", (128, 128))
+    for name in ("Btn_Rnd_Center_Trans_Active_TUI", "Btn_Rnd_Frame_TUI"):
+        image = sprites[name].read().image.convert("RGBA").resize(button.size, Image.Resampling.LANCZOS)
+        button.alpha_composite(image)
+    icon = subprocess.check_output(["git", "-C", str(upstream), "show", "HEAD:" + SHORTCUT_GLYPH])
+    glyph = Image.open(io.BytesIO(icon)).convert("RGBA")
+    glyph.thumbnail((80, 80), Image.Resampling.LANCZOS)
+    button.alpha_composite(glyph, ((button.width - glyph.width) // 2, (button.height - glyph.height) // 2))
+    button.save(output / "catalog-shortcut.png")
+
+
+def extract_art(ipa, rows, identities, output, upstream):
     art = output / "art"
     art.mkdir(exist_ok=True)
     by_card_id = {row["id"]: row for row in rows if not row["never"]}
@@ -136,6 +156,7 @@ def extract_art(ipa, rows, identities, output):
         with main:
             header = main.read(100)
         UnityPy.config.FALLBACK_UNITY_VERSION = re.search(rb"\d{4}\.\d+\.\d+[a-z]\d+", header)[0].decode()
+        export_shortcut(source, upstream, output)
         catalog = source.read(ADDRESSABLES + "catalog.bin")
         materials = material_names(catalog)
         assets = card_asset_names(catalog)
@@ -216,12 +237,12 @@ def extract_art(ipa, rows, identities, output):
         return source.read(ADDRESSABLES + "catalog.hash").decode().strip(), portraits
 
 
-def main(ipa, cache, output):
+def main(ipa, cache, output, upstream):
     warnings.filterwarnings("ignore", category=UnityPy.config.UnityVersionFallbackWarning)
     output.mkdir(parents=True, exist_ok=True)
     projection = catalog_rows(cache)
     rows, identities = projection["cards"], projection["identities"]
-    target_catalog_hash, portraits = extract_art(ipa, rows, identities, output)
+    target_catalog_hash, portraits = extract_art(ipa, rows, identities, output, upstream)
     counts = Counter((row["type"], "art" in row) for row in rows if not row["never"])
     print(f"Cache rows by type and art resolution: {dict(counts)}")
     print(f"iOS addressables catalog: {target_catalog_hash}")

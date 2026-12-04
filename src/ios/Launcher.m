@@ -11,6 +11,8 @@
 @end
 
 static NSString *const HeroPreference = @"BPP.Catalog.Hero";
+static const CGFloat CatalogShortcutTarget = 44;
+static const CGFloat CatalogShortcutArtwork = 32;
 
 @interface CatalogOverlay : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
 @property(nonatomic, weak) UIWindow *window;
@@ -86,22 +88,31 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
     [self close];
     [self.entry removeFromSuperview];
     self.window = window;
-    self.entry = [self button:@"图鉴" action:@selector(open)];
-    UIImage *book = [UIImage systemImageNamed:@"book.closed.fill"];
-    if (book) {
-        [self.entry setTitle:nil forState:UIControlStateNormal];
-        [self.entry setImage:book forState:UIControlStateNormal];
-        self.entry.tintColor = [UIColor colorWithRed:.98 green:.89 blue:.70 alpha:1];
-    }
+    NSString *artPath = [NSBundle.mainBundle pathForResource:@"catalog-shortcut" ofType:@"png" inDirectory:@"BPPCatalog"];
+    UIImage *art = artPath ? [UIImage imageWithContentsOfFile:artPath] : nil;
+    self.entry = [self button:art ? @"" : @"图鉴" action:@selector(open)];
     self.entry.accessibilityLabel = @"图鉴";
     self.entry.layer.cornerRadius = 22;
+    if (art) {
+        self.entry.backgroundColor = UIColor.clearColor;
+        self.entry.layer.borderWidth = 0;
+        UIImageView *visual = [[UIImageView alloc] initWithImage:art];
+        visual.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.entry addSubview:visual];
+        [NSLayoutConstraint activateConstraints:@[
+            [visual.centerXAnchor constraintEqualToAnchor:self.entry.centerXAnchor],
+            [visual.centerYAnchor constraintEqualToAnchor:self.entry.centerYAnchor],
+            [visual.widthAnchor constraintEqualToConstant:CatalogShortcutArtwork],
+            [visual.heightAnchor constraintEqualToAnchor:visual.widthAnchor],
+        ]];
+    }
     [window addSubview:self.entry];
     UILayoutGuide *safe = window.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [self.entry.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-        [self.entry.topAnchor constraintEqualToAnchor:safe.topAnchor constant:46],
-        [self.entry.widthAnchor constraintEqualToConstant:44],
-        [self.entry.heightAnchor constraintEqualToConstant:44],
+        [self.entry.centerXAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-38],
+        [self.entry.topAnchor constraintEqualToAnchor:safe.topAnchor constant:48],
+        [self.entry.widthAnchor constraintEqualToConstant:CatalogShortcutTarget],
+        [self.entry.heightAnchor constraintEqualToAnchor:self.entry.widthAnchor],
     ]];
 }
 

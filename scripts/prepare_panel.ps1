@@ -27,7 +27,7 @@ $project = Join-Path $root 'src/CatalogCore/CatalogCore.csproj'
 if ($LASTEXITCODE -ne 0) { throw '共享 Core 构建失败。' }
 
 $panel = Join-Path $work 'panel'
-python -B (Join-Path $PSScriptRoot 'export_catalog.py') $Ipa $GameCache $panel
+python -B (Join-Path $PSScriptRoot 'export_catalog.py') $Ipa $GameCache $panel $Upstream
 if ($LASTEXITCODE -ne 0) { throw '图鉴资源导出失败。' }
 Copy-Item -Path (Join-Path $root 'src/panel/*') -Destination $panel
 $framework = Join-Path $panel '_framework'

@@ -77,7 +77,8 @@ def package(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     panel = args.panel.resolve()
     framework = panel / "_framework"
-    for required in (panel / "index.html", panel / "app.mjs", panel / "catalog.json", framework / "dotnet.js"):
+    for required in (panel / "index.html", panel / "app.mjs", panel / "catalog.json", panel / "catalog-shortcut.png",
+                     framework / "dotnet.js"):
         if not required.is_file():
             raise FileNotFoundError(required)
     if not any(framework.glob("BazaarPlusPlus.Core*")) or not any(framework.glob("CatalogCore*")):
