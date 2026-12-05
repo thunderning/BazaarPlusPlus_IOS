@@ -506,6 +506,16 @@ static NSDictionary *ItemUpgradeQuery(Object *card, Object *template, Object *cu
     return query;
 }
 
+static Object *ItemTemplate(ClassInfo *data, Object *card) {
+    return Get(card, "get_Template") ?: StaticCard(data, TemplateID(Get(card, "get_TemplateId")));
+}
+
+static BOOL UpgradeSnapshotMatches(NSDictionary *snapshot, NSString *nextName, Object *card,
+                                   Object *template, Object *next) {
+    return next && template && [nextName isEqual:EnumName(next)] &&
+        [snapshot isEqual:ItemUpgradeQuery(card, template, Get(card, "get_Tier"), next)];
+}
+
 static Object *CopyPreviewItem(Object *card) {
     void *args[] = {card};
     Object *copy = Call(Method(FindClass("TheBazaar", "CardExtensions"), "CreateCopy", 1), NULL, args, NULL);
@@ -1017,7 +1027,8 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
 }
 
 - (void)finishUpgrade:(NSDictionary *)values comparisonFor:(Object *)source template:(Object *)template
-                 next:(Object *)next worker:(WKWebView *)worker generation:(NSUInteger)generation {
+                 next:(Object *)next snapshot:(NSDictionary *)snapshot worker:(WKWebView *)worker
+           generation:(NSUInteger)generation {
     NSDictionary *comparison = values ? UpgradeComparison(source, template, next, values) : nil;
     if (!comparison) {
         self.upgradePending = NO;
@@ -1030,6 +1041,10 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
         completionHandler:^(id text, NSError *error) {
             if (generation != self.itemGeneration || !self.item) return;
             self.upgradePending = NO;
+            Object *card = unity.gchandle_get_target(self.item);
+            Object *liveTemplate = ItemTemplate(FindClass("TheBazaar", "Data"), card);
+            if (!UpgradeSnapshotMatches(snapshot, comparison[@"to"], card, liveTemplate, Get(card, "GetNextTier")))
+                return;
             NSString *body = !error && [text isKindOfClass:NSString.class] ? PlainTooltipText(text) :
                 [NSString stringWithFormat:@"%@\n↓\n%@", comparison[@"current"], comparison[@"next"]];
             self.upgradeText = [NSString stringWithFormat:@"%@\n%@", comparison[@"header"], body];
@@ -1045,10 +1060,9 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
             if (generation != self.itemGeneration || !self.item) return;
             ClassInfo *data = FindClass("TheBazaar", "Data");
             Object *source = unity.gchandle_get_target(self.item);
-            Object *base = Get(source, "get_Template") ?: StaticCard(data, TemplateID(Get(source, "get_TemplateId")));
+            Object *base = ItemTemplate(data, source);
             Object *next = Get(source, "GetNextTier");
-            if (!next || !base || ![nextName isEqual:EnumName(next)] ||
-                ![original isEqual:ItemUpgradeQuery(source, base, Get(source, "get_Tier"), next)]) {
+            if (!UpgradeSnapshotMatches(original, nextName, source, base, next)) {
                 self.upgradePending = NO;
                 return;
             }
@@ -1069,7 +1083,8 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
                     return;
                 }
             }
-            [self finishUpgrade:values comparisonFor:source template:base next:next worker:worker generation:generation];
+            [self finishUpgrade:values comparisonFor:source template:base next:next snapshot:original
+                worker:worker generation:generation];
         }];
 }
 
@@ -1104,7 +1119,7 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
     Object *owner = Get(card, "get_Owner");
     NSString *section = EnumName(Get(card, "get_Section"));
     BOOL ownItem = owner == player && ([section isEqual:@"Hand"] || [section isEqual:@"Stash"]);
-    Object *template = Get(card, "get_Template") ?: StaticCard(data, TemplateID(Get(card, "get_TemplateId")));
+    Object *template = ItemTemplate(data, card);
     if (!template || (owner && !ownItem)) {
         [self hide];
         return;
