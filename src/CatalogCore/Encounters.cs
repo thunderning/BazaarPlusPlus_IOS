@@ -51,6 +51,18 @@ public static partial class Program
             ["Joy"] = "喜悦", ["Value"] = "价值", ["Economy"] = "经济", ["Package"] = "包裹",
             ["Strength"] = "力量", ["Toughness"] = "坚韧", ["Speed"] = "速度", ["Prestige"] = "声望",
         };
+        // Some playable child templates still lack entries in the Simplified Chinese game cache.
+        private static readonly Dictionary<string, string> MissingGameTranslations = new(StringComparer.Ordinal)
+        {
+            ["Pile of Gold 5"] = "一堆金币（5 枚）", ["Pile of Gold 6"] = "一堆金币（6 枚）",
+            ["Escort the Convoy"] = "护送商队", ["Risky! Anything could happen here"] = "有风险，什么都可能发生！",
+            ["An Ardous Journey"] = "艰难旅程", ["Dungeon chest"] = "地牢宝箱",
+            ["Dungeon move forward 2"] = "继续深入地牢", ["Small Investment Payout"] = "小额投资回报",
+            ["Wish for Wealth"] = "祈求财富", ["Wish for Immortality"] = "祈求长生", ["Wish for Fame"] = "祈求名望",
+            ["Recover 3 Prestige"] = "恢复 3 点声望", ["Ifrit's Endowment"] = "伊弗利特的馈赠",
+            ["Access the Vault"] = "进入金库", ["Reward"] = "奖励", ["Gain 100 Max Health"] = "提高 100 点生命上限",
+            ["Get {ability.0} Feather (reduces Cooldown)"] = "获得 {ability.0} 根羽毛（缩短冷却）",
+        };
         private readonly Dictionary<Guid, JObject> cards;
         private readonly Dictionary<Guid, JToken> modes;
         private readonly JObject translations;
@@ -79,17 +91,11 @@ public static partial class Program
             if (Reader.ReadEvent(raw) is { } plan && template.Kind == EncounterPreviewTemplateKind.Event)
             {
                 if (plan.Merchant is { } merchant)
-                {
-                    var quality = EncounterPreviewTextFormatter.BuildQualityLine(
-                        merchant.UsesDayDistribution ? dayTiers : null, merchant.FixedTier);
-                    if (quality.Length == 0)
-                        return merchant.UsesDayDistribution ? "当日品阶概率未确认" : null;
-                    return (merchant.FixedTier.HasValue ? "固定品阶：" : "当日品阶：") + quality;
-                }
+                    return DescribeMerchant(raw, template, query.NativeText, merchant, dayTiers);
 
                 var related = plan.ChoiceGroups.SelectMany(group => group.Members.Select(member => member.TemplateId))
                     .Concat(plan.OutcomeGroups.SelectMany(group => group.Ids)).Append(query.Id).Distinct();
-                var templates = related.Where(cards.ContainsKey).Select(id => Present(Reader.ReadTemplate(cards[id])!)).ToArray();
+                var templates = related.Where(cards.ContainsKey).Select(id => LocalizeTooltipTemplate(Reader.ReadTemplate(cards[id])!)).ToArray();
                 var hero = query.Hero is { } name && TryFacet(name, out CardHero facet) ? facet : (CardHero?)null;
                 var option = EncounterEventDetailResolver.TryResolve(plan,
                     new EncounterPreviewSnapshot([plan], templates), hero, null, query.Day, ResolveFixedTemplateValue);
@@ -117,6 +123,35 @@ public static partial class Program
                     : reward.UnconfirmedOdds ? "（品阶概率未确认）" : "";
                 return reward.Kind + (detail.Length > 0 ? "：" + detail : "") + odds;
             }).Concat(warnings).Distinct());
+        }
+
+        private static string? DescribeMerchant(JObject raw, EncounterPreviewTemplatePlan template, string nativeText,
+            EncounterMerchantTierRule rule, GameDataDayTierTable? dayTiers)
+        {
+            if (rule.FixedTier is { } pinned)
+                return "固定品阶：" + EncounterPreviewTextFormatter.BuildQualityLine(null, pinned);
+
+            // Fixed ID lists bypass the day's item sampling. A specific tier in the game's own
+            // description can still identify the range even without a top-level tier behavior.
+            var tiersInDescription = Enum.GetValues<CardTier>().Where(tier =>
+            {
+                var (english, mainland, traditional) = EncounterPreviewText.TierForms(tier);
+                return mainland.Length > 0 && (nativeText.Contains(mainland + "级", StringComparison.Ordinal) ||
+                    nativeText.Contains(traditional + "級", StringComparison.Ordinal) ||
+                    template.Description.FallbackText?.Contains(english + "-tier", StringComparison.OrdinalIgnoreCase) == true);
+            }).ToArray();
+            if (tiersInDescription is [var described])
+                return "固定品阶：" + EncounterPreviewTextFormatter.BuildQualityLine(null, described);
+            if (tiersInDescription.Length > 1 || !rule.UsesDayDistribution ||
+                raw.SelectToken("SelectionContext.SpawnContext.Groups") is not JArray groups)
+                return null;
+
+            var filters = groups.OfType<JObject>().SelectMany(group => group["Filters"] as JArray ?? []).ToArray();
+            if (filters.Length == 0 || filters.Any(filter => (string?)filter["$type"] != "TSpawnFilterQuery"))
+                return null;
+
+            var quality = EncounterPreviewTextFormatter.BuildQualityLine(dayTiers, null);
+            return quality.Length == 0 ? "当日品阶概率未确认" : "当日品阶：" + quality;
         }
 
         private void CollectRewards(JObject raw, EncounterPreviewTemplatePlan template,
@@ -194,7 +229,7 @@ public static partial class Program
                     if (kind is EncounterPreviewTemplateKind.Item or EncounterPreviewTemplateKind.Skill)
                     {
                         var rewardTemplate = Reader.ReadTemplate(rewardCard)!;
-                        fixedCards.Add(Localize(rewardTemplate.Title, null) ?? "奖励名称未确认");
+                        fixedCards.Add(Localize(rewardTemplate.Title) ?? rewardTemplate.InternalName);
                     }
                 }
                 if (fixedCards.Count > 0)
@@ -266,20 +301,19 @@ public static partial class Program
             return (excluded ? "排除" : "") + (isReference ? "提及" : "") + text;
         }
 
-        private EncounterPreviewTemplatePlan Present(EncounterPreviewTemplatePlan template) => new(
+        private EncounterPreviewTemplatePlan LocalizeTooltipTemplate(EncounterPreviewTemplatePlan template) => new(
             template.TemplateId, template.Kind, template.Heroes, template.InternalName,
-            new(null, Localize(template.Title, "选项名称未确认")),
-            new(null, Localize(template.Description, null)),
+            new(null, Localize(template.Title)), new(null, Localize(template.Description)),
             template.AbilityValues, template.RewardFilter);
 
-        private string? Localize(EncounterPreviewLocalizedText text, string? unconfirmed)
+        private string? Localize(EncounterPreviewLocalizedText text)
         {
             var translated = text.Key is { } key ? translations[key]?.Value<string>() : null;
             if (!string.IsNullOrWhiteSpace(translated))
                 return translated;
-            var fallback = text.FallbackText;
-            return !string.IsNullOrWhiteSpace(fallback) && fallback.Any(ch => ch is >= '\u3400' and <= '\u9fff')
-                ? fallback : unconfirmed;
+            if (text.FallbackText is { Length: > 0 } fallback)
+                return MissingGameTranslations.GetValueOrDefault(fallback, fallback);
+            return text.Key;
         }
 
         private GameDataDayTierTable? DayTiers(EncounterQuery scene)
