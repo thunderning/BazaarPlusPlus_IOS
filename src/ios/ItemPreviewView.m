@@ -113,7 +113,7 @@ static Object *NewLabel(Object *gameObject, Object *fontSource, float size, cons
     if (styles) SetValue(label, "set_styleSheet", styles);
     if (material) SetValue(label, "set_fontSharedMaterial", material);
     int32_t alignment = title ? 513 : 257; // TextMeshPro Left and TopLeft
-    int32_t fontStyle = title ? 1 : 0;
+    int32_t fontStyle = 0;
     SetValue(label, "set_alignment", &alignment);
     SetValue(label, "set_fontStyle", &fontStyle);
     if (!title) {
@@ -221,7 +221,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
     StretchAtTop(Get(divider, "get_transform"), 0, _inset, 2);
     NewImage(divider, (PreviewColor){.63f, .42f, .23f, .50f}, false);
     _upgrade = [self newSwitchNamed:"升级预览" at:_gap fontSource:fontSource sprite:sprite];
-    _enchant = [self newSwitchNamed:"附魔效果" at:_rowHeight + 2 * _gap fontSource:fontSource sprite:sprite];
+    _enchant = [self newSwitchNamed:"附魔预览" at:_rowHeight + 2 * _gap fontSource:fontSource sprite:sprite];
     _upgradeLabel = [self retainObject:NewLabel(NewChild(rect, "Upgrade effects"), fontSource, _fontSize, "", NO)];
     _enchantmentLabel = [self retainObject:NewLabel(NewChild(rect, "Enchantment effects"),
         fontSource, fminf(_fontSize, nativeSize * 1.05f), "", NO)];

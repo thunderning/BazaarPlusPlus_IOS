@@ -862,7 +862,7 @@ static NSString *EnchantmentList(Object *card, Object *template, Object *run, NS
         NSString *effect = RenderEnchantment(card, template, run, key, enchantment) ?: @"效果暂不可用";
         NSString *label = EnchantmentLabel(key, name);
         NSString *hex = scene[@"colors"][name] ?: @"FFFFFF";
-        [list addObject:[NSString stringWithFormat:@"<color=#%@><b>%@</b></color> · %@", hex, label, effect]];
+        [list addObject:[NSString stringWithFormat:@"<color=#%@>%@</color>：%@", hex, label, effect]];
     }
     return list.count ? [list componentsJoinedByString:@"\n"] : keys
         ? @"此物品没有可预览的附魔" : @"暂时无法读取附魔效果";
