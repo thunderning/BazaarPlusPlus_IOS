@@ -32,10 +32,20 @@ const runtime = startCore().then(async core => {
 // Report startup failures on the first native request so it can recreate the worker.
 void runtime.catch(() => {});
 
-globalThis.describeEncounterTooltip = async query => {
+async function currentCore() {
   const core = await runtime;
   if (performance.now() - refreshedAt >= (stale ? 2000 : 5000)) await refresh(core);
-  if (!loaded) return null;
+  return loaded ? core : null;
+}
+
+globalThis.encounterTooltipTemplates = async query => {
+  const core = await currentCore();
+  return core ? JSON.parse(core.EncounterTooltipTemplates(JSON.stringify(query))) : [];
+};
+
+globalThis.describeEncounterTooltip = async query => {
+  const core = await currentCore();
+  if (!core) return null;
   const preview = core.DescribeEncounterTooltip(JSON.stringify(stale ? { ...query, mode: null } : query));
   return stale && preview ? preview + "\n游戏资料暂未更新，品阶概率未确认" : preview;
 };

@@ -75,14 +75,15 @@ static NSDictionary *ReadTranslations(NSString *directory) {
     return complete ? translations : nil;
 }
 
-static BOOL ReadRows(NSString *path, const char *sql, void (^consume)(NSDictionary *)) {
+static BOOL ReadRows(NSString *path, const char *sql, NSString *identityKey, Class identityType,
+                     void (^consume)(NSDictionary *)) {
     return Query(path, sql, ^BOOL(sqlite3_stmt *statement) {
         const void *bytes = sqlite3_column_blob(statement, 0);
         int length = sqlite3_column_bytes(statement, 0);
         if (!bytes || length <= 0) return NO;
         id row = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:(NSUInteger)length]
                                                  options:0 error:nil];
-        if (![row isKindOfClass:NSDictionary.class] || ![row[@"Id"] isKindOfClass:NSString.class]) return NO;
+        if (![row isKindOfClass:NSDictionary.class] || ![row[identityKey] isKindOfClass:identityType]) return NO;
         consume(row);
         return YES;
     });
@@ -95,7 +96,7 @@ static NSData *ReadSnapshot(NSString *directory, BOOL hasTranslations, NSMutable
         @"SpawningEligibility", @"Heroes", @"Tags", @"HiddenTags", @"Quests", @"Localization", @"Tiers",
         @"Abilities", @"Auras", @"Enchantments"];
     __block NSUInteger count = 0;
-    if (!ReadRows(dbPath, "SELECT Data FROM cards", ^(NSDictionary *card) {
+    if (!ReadRows(dbPath, "SELECT Data FROM cards", @"Id", NSString.class, ^(NSDictionary *card) {
         id type = card[@"$type"];
         if ([type isEqual:@"TCardItem"] || [type isEqual:@"TCardSkill"]) {
             NSMutableDictionary *projection = [NSMutableDictionary dictionary];
@@ -129,33 +130,56 @@ static NSData *ReadEncounters(NSString *directory, BOOL hasTranslations) {
     NSString *path = [directory stringByAppendingPathComponent:@"GameData.db"];
     NSMutableArray *cards = [NSMutableArray array];
     NSMutableArray *modes = [NSMutableArray array];
-    NSArray *sourceKeys = @[@"Id", @"Type", @"InternalName", @"Localization", @"Heroes"];
-    NSArray *eventKeys = [sourceKeys arrayByAddingObjectsFromArray:@[@"SelectionContext", @"Abilities", @"Auras", @"Attributes", @"Tags"]];
+    NSMutableArray *levelUps = [NSMutableArray array];
+    NSArray *sourceKeys = @[@"Id", @"Type", @"InternalName", @"Localization", @"Heroes", @"Tags", @"HiddenTags"];
+    NSArray *eventKeys = [sourceKeys arrayByAddingObjectsFromArray:@[@"SelectionContext", @"Abilities", @"Auras", @"Attributes"]];
+    NSArray *packageKeys = [sourceKeys arrayByAddingObject:@"Abilities"];
     NSMutableSet *textKeys = [NSMutableSet set];
-    if (!ReadRows(path, "SELECT Data FROM cards", ^(NSDictionary *card) {
+    if (!ReadRows(path, "SELECT Data FROM cards", @"Id", NSString.class, ^(NSDictionary *card) {
         NSMutableDictionary *projected = [NSMutableDictionary dictionary];
         NSString *type = card[@"Type"];
-        NSArray *keys = [type isEqual:@"EventEncounter"] || [type isEqual:@"EncounterStep"] ? eventKeys : sourceKeys;
+        NSArray *keys = sourceKeys;
+        if ([type isEqual:@"EventEncounter"] || [type isEqual:@"EncounterStep"]) keys = eventKeys;
+        else if ([card[@"HiddenTags"] isKindOfClass:NSArray.class] && [card[@"HiddenTags"] containsObject:@"Package"])
+            keys = packageKeys;
         for (NSString *key in keys) if (card[key]) projected[key] = card[key];
+        if ([card[@"Enchantments"] isKindOfClass:NSDictionary.class]) {
+            NSMutableDictionary *facets = [NSMutableDictionary dictionary];
+            [card[@"Enchantments"] enumerateKeysAndObjectsUsingBlock:^(NSString *name, id enchantment, BOOL *stop) {
+                if (![enchantment isKindOfClass:NSDictionary.class]) return;
+                NSMutableDictionary *tags = [NSMutableDictionary dictionary];
+                for (NSString *key in @[@"Tags", @"HiddenTags"])
+                    if ([enchantment[key] isKindOfClass:NSArray.class]) tags[key] = enchantment[key];
+                if (tags.count) facets[name] = tags;
+            }];
+            if (facets.count) projected[@"Enchantments"] = facets;
+        }
         id localization = card[@"Localization"];
         if ([localization isKindOfClass:NSDictionary.class]) {
-            for (NSString *field in @[@"Title", @"Description"]) {
-                id text = localization[field];
+            NSMutableArray *lines = [NSMutableArray arrayWithArray:@[
+                localization[@"Title"] ?: NSNull.null, localization[@"Description"] ?: NSNull.null]];
+            if ([localization[@"Tooltips"] isKindOfClass:NSArray.class])
+                for (id tooltip in localization[@"Tooltips"])
+                    if ([tooltip isKindOfClass:NSDictionary.class] && tooltip[@"Content"]) [lines addObject:tooltip[@"Content"]];
+            for (id text in lines) {
                 id key = [text isKindOfClass:NSDictionary.class] ? text[@"Key"] : nil;
                 if ([key isKindOfClass:NSString.class]) [textKeys addObject:key];
             }
         }
         [cards addObject:projected];
     }) || !cards.count) return nil;
-    BOOL hasModes = ReadRows(path, "SELECT Data FROM game_modes", ^(NSDictionary *mode) {
+    BOOL hasModes = ReadRows(path, "SELECT Data FROM game_modes", @"Id", NSString.class, ^(NSDictionary *mode) {
         [modes addObject:@{@"Id": mode[@"Id"], @"ItemSkillSpawnTierPercantagesByDay":
             mode[@"ItemSkillSpawnTierPercantagesByDay"] ?: NSNull.null}];
+    });
+    BOOL hasLevels = ReadRows(path, "SELECT Data FROM level_ups", @"Level", NSNumber.class, ^(NSDictionary *level) {
+        [levelUps addObject:level];
     });
     NSDictionary *allTranslations = hasTranslations ? ReadTranslations(directory) : @{};
     NSMutableDictionary *translations = [NSMutableDictionary dictionary];
     for (NSString *key in textKeys) if (allTranslations[key]) translations[key] = allTranslations[key];
     return [NSJSONSerialization dataWithJSONObject:@{@"cards": cards, @"modes": hasModes ? modes : @[],
-        @"translations": translations}
+        @"levelUps": hasLevels ? levelUps : @[], @"translations": translations}
                                            options:0 error:nil];
 }
 
