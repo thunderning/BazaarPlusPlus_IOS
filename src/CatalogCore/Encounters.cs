@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using BazaarPlusPlus.Core.Cards;
 using BazaarPlusPlus.Core.GameState;
+using BazaarPlusPlus.Game.CollectionPanel;
 using BazaarPlusPlus.Game.EncounterPreview;
 using Newtonsoft.Json.Linq;
 
@@ -32,6 +33,24 @@ public static partial class Program
             name => TryFacet(name, out CardHero hero) ? hero : null);
         private static readonly EncounterChoicePlanParser Choices = new((_, name) => name);
         private static readonly EncounterRewardFilterParser Rewards = new((_, name) => name);
+        private static readonly Dictionary<string, string> RewardFacetNames = new(StringComparer.Ordinal)
+        {
+            ["Weapon"] = "武器", ["Property"] = "地产", ["Food"] = "食物", ["Potion"] = "药剂",
+            ["Tool"] = "工具", ["Vehicle"] = "载具", ["Aquatic"] = "水系", ["Friend"] = "伙伴",
+            ["Core"] = "核心", ["Loot"] = "战利品", ["Ray"] = "射线", ["Dinosaur"] = "恐龙",
+            ["Apparel"] = "服饰", ["Toy"] = "玩具", ["Tech"] = "科技", ["Dragon"] = "龙",
+            ["Ingredient"] = "食材", ["Relic"] = "遗物", ["Reagent"] = "试剂", ["Map"] = "地图",
+            ["Key"] = "钥匙", ["Drone"] = "无人机", ["Sigil"] = "符印", ["Trap"] = "陷阱",
+            ["Instrument"] = "乐器", ["Damage"] = "伤害", ["Heal"] = "治疗", ["Burn"] = "灼烧",
+            ["Poison"] = "剧毒", ["Freeze"] = "冰冻", ["Shield"] = "护盾", ["Health"] = "生命值",
+            ["Slow"] = "减速", ["Haste"] = "加速", ["Cooldown"] = "冷却", ["Ammo"] = "弹药",
+            ["Crit"] = "暴击", ["Charge"] = "充能", ["Regen"] = "生命再生", ["HealthRegen"] = "生命再生",
+            ["Flying"] = "飞行", ["Multicast"] = "多重施放", ["Lifesteal"] = "吸血", ["Rage"] = "狂怒",
+            ["Heated"] = "炽热", ["Chilled"] = "寒冷", ["Tempo"] = "节奏", ["Reload"] = "装填",
+            ["Gold"] = "金币", ["Income"] = "收入", ["Experience"] = "经验值", ["Quest"] = "任务",
+            ["Joy"] = "喜悦", ["Value"] = "价值", ["Economy"] = "经济", ["Package"] = "包裹",
+            ["Strength"] = "力量", ["Toughness"] = "坚韧", ["Speed"] = "速度", ["Prestige"] = "声望",
+        };
         private readonly Dictionary<Guid, JObject> cards;
         private readonly Dictionary<Guid, JToken> modes;
         private readonly JObject translations;
@@ -42,8 +61,6 @@ public static partial class Program
             modes = Index(data["modes"]).ToDictionary(entry => entry.Key, entry =>
                 entry.Value["ItemSkillSpawnTierPercantagesByDay"] ?? JValue.CreateNull());
             translations = data["translations"] as JObject ?? new JObject();
-            EncounterPreviewLocalization.TextLocalizer = text => text.Key is { } key
-                ? translations[key]?.Value<string>() : null;
         }
 
         public string? DescribeTooltip(EncounterQuery query)
@@ -61,12 +78,18 @@ public static partial class Program
 
             if (Reader.ReadEvent(raw) is { } plan && template.Kind == EncounterPreviewTemplateKind.Event)
             {
-                if (plan.Merchant is not null)
-                    return null;
+                if (plan.Merchant is { } merchant)
+                {
+                    var quality = EncounterPreviewTextFormatter.BuildQualityLine(
+                        merchant.UsesDayDistribution ? dayTiers : null, merchant.FixedTier);
+                    if (quality.Length == 0)
+                        return merchant.UsesDayDistribution ? "当日品阶概率未确认" : null;
+                    return (merchant.FixedTier.HasValue ? "固定品阶：" : "当日品阶：") + quality;
+                }
 
                 var related = plan.ChoiceGroups.SelectMany(group => group.Members.Select(member => member.TemplateId))
                     .Concat(plan.OutcomeGroups.SelectMany(group => group.Ids)).Append(query.Id).Distinct();
-                var templates = related.Where(cards.ContainsKey).Select(id => Reader.ReadTemplate(cards[id])!).ToArray();
+                var templates = related.Where(cards.ContainsKey).Select(id => Present(Reader.ReadTemplate(cards[id])!)).ToArray();
                 var hero = query.Hero is { } name && TryFacet(name, out CardHero facet) ? facet : (CardHero?)null;
                 var option = EncounterEventDetailResolver.TryResolve(plan,
                     new EncounterPreviewSnapshot([plan], templates), hero, null, query.Day, ResolveFixedTemplateValue);
@@ -171,7 +194,7 @@ public static partial class Program
                     if (kind is EncounterPreviewTemplateKind.Item or EncounterPreviewTemplateKind.Skill)
                     {
                         var rewardTemplate = Reader.ReadTemplate(rewardCard)!;
-                        fixedCards.Add(EncounterPreviewLocalization.ResolveTitle(rewardTemplate) ?? rewardTemplate.InternalName);
+                        fixedCards.Add(Localize(rewardTemplate.Title, "奖励名称未确认"));
                     }
                 }
                 if (fixedCards.Count > 0)
@@ -217,13 +240,13 @@ public static partial class Program
             var tiers = fixedTier is { } fixedValue ? new[] { fixedValue } : filter.Tiers;
             var anyHero = !hasHeroConstraint && behaviors.Any(behavior => (string?)behavior["$type"] == "TSpawnBehaviorIgnoreHero" &&
                 (bool?)behavior["IgnoreHero"] == true);
-            var facets = filter.Sizes.Select(value => value.ToString())
-                .Concat(filter.Tags.Select(value => value.ToString()))
-                .Concat(filter.Keywords.Select(value => value.ToString()))
-                .Concat(filter.ExcludedTags.Select(value => "!" + value))
-                .Concat(filter.ExcludedKeywords.Select(value => "!" + value))
+            var facets = filter.Sizes.Select(CollectionPanelText.Size)
+                .Concat(filter.Tags.Select(value => RewardFacet(value.ToString())))
+                .Concat(filter.Keywords.Select(value => RewardFacet(value.ToString())))
+                .Concat(filter.ExcludedTags.Select(value => RewardFacet(value.ToString(), excluded: true)))
+                .Concat(filter.ExcludedKeywords.Select(value => RewardFacet(value.ToString(), excluded: true)))
                 .Concat(tiers.Select(EncounterPreviewText.Tier))
-                .Concat(anyHero ? ["来自任意英雄"] : Array.Empty<string>()).ToArray();
+                .Concat(anyHero ? ["来自任意英雄"] : Array.Empty<string>()).Distinct().ToArray();
             // Ask Core whether these odds apply. It suppresses them for explicit tiers and fixed pools.
             var quality = fixedTier is null ? EncounterPreviewTextFormatter.BuildRewardQualityLine(filter, description, dayTiers) : "";
             var distribution = quality.Length == 0 ? [] : dayTiers!.Entries.Select(entry =>
@@ -231,6 +254,32 @@ public static partial class Program
             var kind = mixedTypes ? "随机物品或技能" : filter.CardType == CardType.Skill ? "随机技能" : "随机物品";
             return new(kind, [], facets, distribution,
                 fixedTier is null && dayTiers is null && filter.UsesDayTierDistribution);
+        }
+
+        private static string RewardFacet(string name, bool excluded = false)
+        {
+            const string referenceSuffix = "Reference";
+            var isReference = name.EndsWith(referenceSuffix, StringComparison.Ordinal);
+            var key = isReference ? name[..^referenceSuffix.Length] : name;
+            if (!RewardFacetNames.TryGetValue(key, out var text))
+                return excluded ? "排除条件未确认" : "筛选条件未确认";
+            return (excluded ? "排除" : "") + (isReference ? "提及" : "") + text;
+        }
+
+        private EncounterPreviewTemplatePlan Present(EncounterPreviewTemplatePlan template) => new(
+            template.TemplateId, template.Kind, template.Heroes, template.InternalName,
+            new(null, Localize(template.Title, "选项名称未确认")),
+            new(null, Localize(template.Description, "效果说明未确认")),
+            template.AbilityValues, template.RewardFilter);
+
+        private string Localize(EncounterPreviewLocalizedText text, string unconfirmed)
+        {
+            var translated = text.Key is { } key ? translations[key]?.Value<string>() : null;
+            if (!string.IsNullOrWhiteSpace(translated))
+                return translated;
+            var fallback = text.FallbackText;
+            return !string.IsNullOrWhiteSpace(fallback) && fallback.Any(ch => ch is >= '\u3400' and <= '\u9fff')
+                ? fallback : unconfirmed;
         }
 
         private GameDataDayTierTable? DayTiers(EncounterQuery scene)
