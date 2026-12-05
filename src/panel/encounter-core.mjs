@@ -32,6 +32,16 @@ const runtime = startCore().then(async core => {
 // Report startup failures on the first native request so it can recreate the worker.
 void runtime.catch(() => {});
 
+globalThis.itemPreviewScene = async ids =>
+  JSON.parse((await runtime).ItemPreviewScene(JSON.stringify(ids)));
+
+globalThis.projectItemUpgrade = async attributes =>
+  JSON.parse((await runtime).ProjectItemUpgrade(JSON.stringify(attributes)));
+
+globalThis.formatItemUpgrade = async ({ from, to, current, next }) =>
+  (await runtime).FormatItemUpgrade(from, to, current, next);
+
+
 async function currentCore() {
   const core = await runtime;
   if (performance.now() - refreshedAt >= (stale ? 2000 : 5000)) await refresh(core);

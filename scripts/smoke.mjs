@@ -179,9 +179,16 @@ try {
   assert.deepEqual(await ids(), [piranha]);
   await click(`[data-card-id="${piranha}"]`);
   assert.equal(await text("#card-name"), "食人鱼");
+  assert.match(await text(".item-effects"), /冷却 7 秒/);
+  await click(".upgrade-toggle");
   assert.match(await text(".detail-body"), /7.*6.*5.*4.*秒/);
   assert.match(await text(".detail-body"), /15伤害/);
   await click(".enchant-toggle");
+  assert.equal(await evaluate("document.querySelector('.upgrade-toggle').getAttribute('aria-expanded')"), "true");
+  await click(".upgrade-toggle");
+  assert.match(await text(".item-effects"), /冷却 7 秒/);
+  assert.equal(await evaluate("document.querySelector('.enchant-toggle').getAttribute('aria-expanded')"), "true");
+  await click(".upgrade-toggle");
   await capture("item-detail.png");
   await click("#back");
   assert.deepEqual(await ids(), [piranha]);

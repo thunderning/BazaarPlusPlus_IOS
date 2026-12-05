@@ -20,6 +20,8 @@
     <Compile Include="$(Core)/Game/EncounterPreview/*.cs"
              Exclude="$(Core)/Game/EncounterPreview/EncounterPreviewModule.cs;$(Core)/Game/EncounterPreview/IEncounterPreviewReads.cs;$(Core)/Game/EncounterPreview/EncounterPreviewCacheStore.cs;$(Core)/Game/EncounterPreview/EncounterPreviewCacheIdentity.cs;$(Core)/Game/EncounterPreview/EncounterPreviewIdentityResolver.cs;$(Core)/Game/EncounterPreview/EncounterPreviewPlanRegistry.cs" />
     <Compile Include="$(Core)/Game/ItemEnchantPreview/ItemEnchantPreviewText.cs" />
+    <Compile Include="$(Core)/GameState/ChoicePedestalSnapshot.cs;$(Core)/GameState/ChoiceScreenPedestalKind.cs;$(Core)/GameState/ChoiceScreenPedestalResolver.cs;$(Core)/GameState/PedestalEnchantCatalog.cs" />
+    <Compile Include="$(Core)/Game/Tooltips/UpgradePreviewValueMath.cs" />
     <Compile Include="$(Core)/Localization/*.cs;$(Core)/Logging/*.cs;$(Core)/Ui/*.cs" />
     <EmbeddedResource Include="$(Core)/Data/CollectionSources/collection-sources.json" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.2" />

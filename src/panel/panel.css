@@ -237,7 +237,7 @@ input::placeholder { color: #a59174; }
 }
 .tooltip-icon { display: inline-block; width: 1.15em; height: 1.15em; object-fit: contain; vertical-align: -.2em; margin-inline-end: .12em; }
 .effect-term, .tier-values { white-space: nowrap; }
-.enchant-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 52px; background: transparent; border: 0; border-top: 1px solid #5c442c; padding: 8px 0; }
+.preview-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 52px; background: transparent; border: 0; border-top: 1px solid #5c442c; padding: 8px 0; }
 .switch { width: 39px; height: 23px; border-radius: 6px; background: #4a3a2b; padding: 3px; }
 .switch::after { display: block; content: ""; border-radius: 4px; background: #f4e5bc; width: 17px; height: 17px; }
 [aria-expanded="true"] .switch { background: #91652a; }

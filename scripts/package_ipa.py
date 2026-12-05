@@ -44,7 +44,8 @@ def platform_version(commands):
 
 def build_host(sdk, llvm, stage, version, marker):
     objects = []
-    for filename in ("Launcher.m", "CatalogServer.m", "GameCatalog.m", "CatalogArtwork.m", "UnityRuntime.m", "GameEncounters.m"):
+    for filename in ("Launcher.m", "CatalogServer.m", "GameCatalog.m", "CatalogArtwork.m", "UnityRuntime.m",
+                     "GameEncounters.m", "ItemPreviewView.m"):
         obj = stage / (filename + ".o")
         subprocess.run([
             str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{version[0]}",

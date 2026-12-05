@@ -46,11 +46,19 @@ public static partial class Program
     public static string Detail(string json)
     {
         var card = JsonSerializer.Deserialize<DetailInput>(json, Json) ?? throw new JsonException("Missing card details");
+        var starting = card.Preview.Take(1).ToArray();
         var details = new
         {
             effects = MergeEffects(card.Preview),
             cooldown = MergeStat(card.Preview, tier => tier.Cooldown is > 0 ? tier.Cooldown / 1000 : null),
             ammo = MergeStat(card.Preview, tier => tier.Ammo is > 0 ? tier.Ammo : null),
+            starting = new
+            {
+                effects = MergeEffects(starting),
+                cooldown = MergeStat(starting, tier => tier.Cooldown is > 0 ? tier.Cooldown / 1000 : null),
+                ammo = MergeStat(starting, tier => tier.Ammo is > 0 ? tier.Ammo : null),
+            },
+            hasHigherTier = card.Preview.Length > 1,
             enchantments = card.Enchantments.OrderBy(entry =>
                 TryFacet(entry.Key, out CardEnchantment type) ? (int)type : int.MaxValue).Select(entry => new
             {

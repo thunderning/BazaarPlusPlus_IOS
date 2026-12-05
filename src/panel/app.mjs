@@ -295,6 +295,25 @@ function effectLine(text, className = "effect") {
   return line;
 }
 
+function detailSwitch(title, className, onChange) {
+  const toggle = button(title, () => {
+    const expanded = toggle.getAttribute("aria-expanded") !== "true";
+    toggle.setAttribute("aria-expanded", String(expanded));
+    onChange(expanded);
+  }, `preview-toggle ${className}`);
+  toggle.append(element("span", "switch"));
+  toggle.setAttribute("aria-expanded", "false");
+  return toggle;
+}
+
+function showEffects(container, detail) {
+  container.replaceChildren();
+  if (detail.cooldown) container.append(effectLine(`冷却 ${detail.cooldown} 秒`, "stats"));
+  if (detail.ammo) container.append(effectLine(`弹药 ${detail.ammo}`, "stats"));
+  for (const text of detail.effects) container.append(effectLine(text));
+  if (!detail.effects.length) container.append(effectLine("暂无效果说明"));
+}
+
 function inspect(row, cell) {
   const enchantments = Object.fromEntries(Object.entries(row.enchantments).map(([name, value]) => [name, value.preview]));
   const detail = JSON.parse(core.Detail(JSON.stringify({ preview: row.preview, enchantments })));
@@ -306,20 +325,23 @@ function inspect(row, cell) {
   for (const name of [...new Set([row.type === "Item" ? row.size : "技能", row.tier, ...row.tags])]) {
     badges.append(element("span", "", label(name)));
   }
-  ui.body.replaceChildren(badges);
-  if (detail.cooldown) ui.body.append(effectLine(`冷却 ${detail.cooldown} 秒`, "stats"));
-  if (detail.ammo) ui.body.append(effectLine(`弹药 ${detail.ammo}`, "stats"));
-  for (const text of detail.effects) ui.body.append(effectLine(text));
-  if (!detail.effects.length) ui.body.append(effectLine("暂无效果说明"));
-  if (detail.enchantments.length) {
+  const effects = element("div", "item-effects");
+  const item = row.type === "Item";
+  ui.body.replaceChildren(badges, effects);
+  showEffects(effects, item ? detail.starting : detail);
+  if (item) {
+    const status = element("p", "effect", ["Diamond", "Legendary"].includes(row.tier)
+      ? "无下一品阶" : "暂无更高品阶资料");
+    status.hidden = true;
+    ui.body.append(detailSwitch("升级预览", "upgrade-toggle", enabled => {
+      showEffects(effects, enabled ? detail : detail.starting);
+      status.hidden = !enabled || detail.hasHigherTier;
+    }), status);
+  }
+  if (item) {
     const list = element("div");
     list.hidden = true;
-    const toggle = button("附魔效果", () => {
-      list.hidden = !list.hidden;
-      toggle.setAttribute("aria-expanded", String(!list.hidden));
-    }, "enchant-toggle");
-    toggle.append(element("span", "switch"));
-    toggle.setAttribute("aria-expanded", "false");
+    const toggle = detailSwitch("附魔效果", "enchant-toggle", enabled => { list.hidden = !enabled; });
     for (const entry of detail.enchantments) {
       const line = element("div", "enchantment");
       const effects = element("div");
@@ -329,6 +351,7 @@ function inspect(row, cell) {
       line.append(name, effects);
       list.append(line);
     }
+    if (!detail.enchantments.length) list.append(effectLine("暂无可预览的附魔"));
     ui.body.append(toggle, list);
   }
   ui.inspection.showModal();
