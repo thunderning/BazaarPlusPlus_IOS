@@ -19,6 +19,7 @@
     X(field_get_type, const Type *, (FieldInfo *)) \
     X(field_static_get_value, void, (FieldInfo *, void *)) \
     X(method_get_flags, uint32_t, (const MethodInfo *, uint32_t *)) \
+    X(method_get_class, ClassInfo *, (const MethodInfo *)) \
     X(method_get_return_type, const Type *, (const MethodInfo *)) \
     X(object_get_virtual_method, const MethodInfo *, (Object *, const MethodInfo *)) \
     X(string_length, int32_t, (Object *)) \
@@ -595,12 +596,32 @@ static Object *CallInterface(Object *target, ClassInfo *type, const char *name, 
     if (!target || !type || !unity.class_is_assignable_from(type, unity.object_get_class(target))) return NULL;
     const MethodInfo *method = Method(type, name, count);
     if (!method) return NULL;
-    return Call(game.object_get_virtual_method(target, method), target, args, NULL);
+    const MethodInfo *implementation = game.object_get_virtual_method(target, method);
+    if (!implementation) return NULL;
+    ClassInfo *owner = game.method_get_class(implementation);
+    if (!owner) return NULL;
+    // The resolved method of a boxed struct expects the value's address as its receiver.
+    void *receiver = game.class_is_valuetype(owner) ? unity.object_unbox(target) : target;
+    return Call(implementation, receiver, args, NULL);
 }
 
 static NSArray<NSValue *> *PreviewObjects(Object *collection, ClassInfo *type) {
     NSArray *known = CardsIn(collection, type);
     if (known || !collection || !type) return known;
+    NSNumber *size = BoxedInteger(Get(collection, "get_Count"));
+    if (size && size.unsignedIntValue <= 128) {
+        if (!size.unsignedIntValue) return @[];
+        Object *array = game.array_new(type, size.unsignedIntValue);
+        const MethodInfo *copy = array ? Overload(unity.object_get_class(collection), "CopyTo", 2, 0,
+            unity.object_get_class(array)) : NULL;
+        if (copy) {
+            int32_t index = 0;
+            void *args[] = {array, &index};
+            BOOL copied = NO;
+            Call(copy, collection, args, &copied);
+            if (copied) return CardsIn(array, type);
+        }
+    }
     Object *enumerator = CallInterface(collection, FindClass("System.Collections", "IEnumerable"),
         "GetEnumerator", 0, NULL);
     if (!enumerator) return nil;
