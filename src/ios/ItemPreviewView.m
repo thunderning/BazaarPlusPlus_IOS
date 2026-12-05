@@ -90,7 +90,7 @@ static UIStackView *SwitchRow(NSString *title, UISwitch *control) {
     self.scroll.contentOffset = CGPointZero;
 }
 
-- (void)positionInWindow:(UIWindow *)window {
+- (void)positionInWindow:(UIWindow *)window description:(CGRect)description {
     if (!window) return;
     if (self.superview != window) {
         UIView *game = window.rootViewController.view;
@@ -98,10 +98,16 @@ static UIStackView *SwitchRow(NSString *title, UISwitch *control) {
         else [window addSubview:self];
     }
     CGRect safe = UIEdgeInsetsInsetRect(window.bounds, window.safeAreaInsets);
-    CGFloat width = MIN(CGRectGetWidth(safe) - 16, MAX(188, CGRectGetWidth(safe) * .28));
+    CGRect column = CGRectIntersection(safe, description);
+    BOOL anchored = !CGRectIsNull(column) && CGRectGetWidth(column) >= 160;
+    CGFloat desiredWidth = anchored ? CGRectGetWidth(column) : MAX(188, CGRectGetWidth(safe) * .28);
+    CGFloat width = MIN(CGRectGetWidth(safe) - 16, desiredWidth);
     CGSize size = [self.content systemLayoutSizeFittingSize:CGSizeMake(width, 0)
         withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
     CGFloat height = MIN(ceil(size.height), CGRectGetHeight(safe) * .65);
-    self.frame = CGRectMake(CGRectGetMaxX(safe) - width - 8, CGRectGetMaxY(safe) - height - 8, width, height);
+    CGFloat trailing = anchored ? MIN(CGRectGetMaxX(column), CGRectGetMaxX(safe) - 8) : CGRectGetMaxX(safe) - 8;
+    CGFloat bottom = CGRectGetMaxY(safe) - 8;
+    CGFloat top = anchored ? MIN(CGRectGetMaxY(column) + 4, bottom - height) : bottom - height;
+    self.frame = CGRectMake(MAX(CGRectGetMinX(safe) + 8, trailing - width), top, width, height);
 }
 @end

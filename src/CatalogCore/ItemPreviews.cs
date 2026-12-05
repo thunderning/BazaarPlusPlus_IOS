@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices.JavaScript;
 using System.Text.Json;
 using BazaarPlusPlus.Core.Cards;
+using BazaarPlusPlus.Core.Config;
 using BazaarPlusPlus.Core.GameState;
 using BazaarPlusPlus.Game.CollectionPanel.Tooltips;
 using BazaarPlusPlus.Game.ItemEnchantPreview;
@@ -13,12 +14,17 @@ public static partial class Program
     [JSExport]
     public static string ItemPreviewScene(string json)
     {
-        var ids = JsonSerializer.Deserialize<Guid[]>(json, Json);
-        var pedestal = ChoiceScreenPedestalResolver.Resolve(ids);
+        var scene = JsonSerializer.Deserialize<PedestalInput>(json, Json)
+            ?? throw new JsonException("Missing preview scene");
+        var active = ChoiceScreenPedestalResolver.Resolve([scene.Current ?? Guid.Empty]);
+        var pedestal = active.Kind == ChoiceScreenPedestalKind.None
+            ? ChoiceScreenPedestalResolver.Resolve(scene.Offers) : active;
+        const PreviewVisibilityMode mode = PreviewVisibilityMode.AutoOnPedestalChoice;
         return JsonSerializer.Serialize(new
         {
-            kind = pedestal.Kind.ToString(),
-            enchantments = pedestal.EnchantmentTypeNames,
+            upgradeDefault = pedestal.Kind == ChoiceScreenPedestalKind.Upgrade,
+            enchantDefault = EnchantPreviewVisibility.Shows(mode, pedestal),
+            enchantments = EnchantPreviewVisibility.Restriction(mode, pedestal) ?? [],
             colors = Enum.GetNames<CardEnchantment>()
                 .ToDictionary(name => name, ItemEnchantPreviewText.ColorHex),
         }, Json);
@@ -42,16 +48,17 @@ public static partial class Program
                 : next;
         }
 
-        if (input.TryGetValue("CooldownMax", out var cooldown) &&
-            cooldown is { Current: > 0, Base: > 0, Next: > 0 } &&
-            input.TryGetValue("PercentCooldownReduction", out var reduction))
+        foreach (var (name, values) in input)
         {
-            var multipliers = new UpgradePreviewMultipliers(
-                UpgradePreviewValueMath.CooldownMultiplier(reduction.Current ?? 0),
-                UpgradePreviewValueMath.CooldownMultiplier(projected.GetValueOrDefault("PercentCooldownReduction")));
-            if (UpgradePreviewValueMath.TryApplyMultipliers(cooldown.Current, cooldown.Base,
-                cooldown.Next.Value, multipliers, out var seconds))
-                projected["CooldownMax"] = seconds;
+            if (values.Next is not { } next) continue;
+            var multipliers = new UpgradePreviewMultipliers(values.CurrentMultiplier ?? 1, values.NextMultiplier ?? 1);
+            if (name == "CooldownMax" && input.TryGetValue("PercentCooldownReduction", out var reduction))
+                multipliers = multipliers.Times(new UpgradePreviewMultipliers(
+                    UpgradePreviewValueMath.CooldownMultiplier(reduction.Current ?? 0),
+                    UpgradePreviewValueMath.CooldownMultiplier(projected.GetValueOrDefault("PercentCooldownReduction"))));
+            if (UpgradePreviewValueMath.TryApplyMultipliers(values.Current, values.Base, next,
+                multipliers, out var effective))
+                projected[name] = effective;
         }
         return JsonSerializer.Serialize(projected, Json);
     }
@@ -59,8 +66,8 @@ public static partial class Program
     [JSExport]
     public static string FormatItemUpgrade(string currentTier, string nextTier, string current, string next)
     {
-        var before = new CollectionTierTooltipText(Facet<CardTier>(currentTier), current);
-        var after = new CollectionTierTooltipText(Facet<CardTier>(nextTier), next);
+        if (!TryFacet(currentTier, out CardTier from) || !TryFacet(nextTier, out CardTier to))
+            return current + "\n↓\n" + next;
         var beforeLines = current.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var afterLines = next.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (beforeLines.Length != afterLines.Length)
@@ -69,10 +76,12 @@ public static partial class Program
         return string.Join("\n", beforeLines.Zip(afterLines, (left, right) =>
         {
             var combined = CollectionTierTooltipTextMerger.Merge(
-                [new(before.Tier, left), new(after.Tier, right)], keepValuesTogether: true);
+                [new(from, left), new(to, right)], keepValuesTogether: true);
             return combined == left && left != right ? left + "\n↓\n" + right : combined;
         }));
     }
 
-    private sealed record AttributeValues(int? Current, int? Base, int? Next);
+    private sealed record PedestalInput(Guid? Current, Guid[] Offers);
+    private sealed record AttributeValues(int? Current, int? Base, int? Next,
+        float? CurrentMultiplier, float? NextMultiplier);
 }

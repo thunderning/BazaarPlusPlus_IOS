@@ -95,6 +95,46 @@ try {
     assert.equal(await text("#catalog-source"), "等待游戏数据，正在显示包内图鉴。");
   }
 
+  const previewRules = await evaluate(`(async () => {
+    const worker = document.createElement("iframe");
+    worker.hidden = true;
+    await new Promise(resolve => {
+      worker.onload = resolve;
+      worker.src = "encounter-core.html";
+      document.body.append(worker);
+    });
+    try {
+      const { itemPreviewScene, projectItemUpgrade, formatItemUpgrade } = worker.contentWindow;
+      const fiery = "e36bfb52-5c63-4f59-815d-912af7917620";
+      const icy = "04f879e5-94fe-42ae-aa7a-273edbd6d410";
+      const upgrade = "2e1e5a86-3ace-4f78-8b73-6641ca59e834";
+      return {
+        ordinary: await itemPreviewScene({}),
+        enchant: await itemPreviewScene({ current: fiery, offers: [icy] }),
+        upgrade: await itemPreviewScene({ current: upgrade, offers: [fiery] }),
+        values: await projectItemUpgrade({
+          DamageAmount: { current: 20, base: 10, next: 20, currentMultiplier: 2, nextMultiplier: 2 },
+          HealAmount: { current: 13, base: 10, next: 20 },
+          CooldownMax: { current: 4500, base: 6000, next: 4000 },
+          PercentCooldownReduction: { current: 25 },
+        }),
+        comparison: await formatItemUpgrade({ from: "Bronze", to: "Silver", current: "造成15伤害", next: "造成25伤害" }),
+      };
+    } finally {
+      worker.remove();
+    }
+  })()`);
+  assert.equal(previewRules.ordinary.enchantDefault, false);
+  assert.equal(previewRules.ordinary.upgradeDefault, false);
+  assert.equal(previewRules.enchant.enchantDefault, true);
+  assert.equal(previewRules.enchant.upgradeDefault, false);
+  assert.deepEqual(previewRules.enchant.enchantments, ["Fiery"]);
+  assert.equal(previewRules.upgrade.enchantDefault, false);
+  assert.equal(previewRules.upgrade.upgradeDefault, true);
+  assert.deepEqual(previewRules.values, { DamageAmount: 40, HealAmount: 23, CooldownMax: 3000,
+    PercentCooldownReduction: 25 });
+  assert.match(previewRules.comparison, /15.*Fusion.*25/);
+
   await click(".identity");
   await evaluate("[...document.querySelectorAll('.option')].find(button => button.textContent.includes('瓦内莎')).click()");
   await capture("catalog.png");

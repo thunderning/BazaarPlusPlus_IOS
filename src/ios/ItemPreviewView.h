@@ -6,5 +6,5 @@
 - (void)setUpgradeText:(NSString *)text;
 - (void)setEnchantmentText:(NSAttributedString *)text;
 - (void)resetScroll;
-- (void)positionInWindow:(UIWindow *)window;
+- (void)positionInWindow:(UIWindow *)window description:(CGRect)description;
 @end

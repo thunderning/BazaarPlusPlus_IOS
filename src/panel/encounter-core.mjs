@@ -25,22 +25,22 @@ async function refresh(core) {
   refreshedAt = performance.now();
 }
 
-const runtime = startCore().then(async core => {
+const coreReady = startCore();
+const runtime = coreReady.then(async core => {
   await refresh(core);
   return core;
 });
 // Report startup failures on the first native request so it can recreate the worker.
 void runtime.catch(() => {});
 
-globalThis.itemPreviewScene = async ids =>
-  JSON.parse((await runtime).ItemPreviewScene(JSON.stringify(ids)));
+globalThis.itemPreviewScene = async scene =>
+  JSON.parse((await coreReady).ItemPreviewScene(JSON.stringify(scene)));
 
 globalThis.projectItemUpgrade = async attributes =>
-  JSON.parse((await runtime).ProjectItemUpgrade(JSON.stringify(attributes)));
+  JSON.parse((await coreReady).ProjectItemUpgrade(JSON.stringify(attributes)));
 
 globalThis.formatItemUpgrade = async ({ from, to, current, next }) =>
-  (await runtime).FormatItemUpgrade(from, to, current, next);
-
+  (await coreReady).FormatItemUpgrade(from, to, current, next);
 
 async function currentCore() {
   const core = await runtime;
