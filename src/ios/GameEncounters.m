@@ -5,6 +5,8 @@
 #import "UnityRuntime.h"
 #include <dlfcn.h>
 
+NSNotificationName const BPPItemTooltipVisibilityChanged = @"BPPItemTooltipVisibilityChanged";
+
 #define ENCOUNTER_API(X) \
     X(class_is_inited, bool, (const ClassInfo *)) \
     X(class_get_name, const char *, (ClassInfo *)) \
@@ -523,11 +525,6 @@ static Object *CopyPreviewItem(Object *card) {
     return copy && copy != card && unity.object_get_class(copy) == unity.object_get_class(card) ? copy : NULL;
 }
 
-static NSString *TierLabel(NSString *tier) {
-    return @{@"Bronze": @"青铜", @"Silver": @"白银", @"Gold": @"黄金",
-        @"Diamond": @"钻石", @"Legendary": @"传说"}[tier ?: @""] ?: tier;
-}
-
 static Object *ProjectedItem(Object *card, Object *next, NSDictionary *values) {
     Object *copy = CopyPreviewItem(card);
     Object *attributes = EmptyAttributes(card);
@@ -557,13 +554,11 @@ static NSDictionary *UpgradeComparison(Object *card, Object *template, Object *n
     if (!future.length) return nil;
     NSString *from = EnumName(Get(card, "get_Tier")), *to = EnumName(next);
     if (!from || !to) return nil;
-    NSMutableString *header = [NSMutableString stringWithFormat:@"%@ ›› %@", TierLabel(from), TierLabel(to)];
     Object *cooldown = NamedEnum(ItemAttributeType(), "CooldownMax");
     int before = BoxedInteger(EnumDictionaryValue(Get(card, "get_Attributes"), cooldown)).intValue;
     int after = [values[@"CooldownMax"] intValue];
-    if (before > 0 && after > 0 && before != after)
-        [header appendFormat:@"\n冷却 %.1f ›› %.1f 秒", before / 1000.0, after / 1000.0];
-    return @{@"from": from, @"to": to, @"header": header, @"current": current ?: @"", @"next": future};
+    return @{@"from": from, @"to": to, @"current": current ?: @"", @"next": future,
+        @"currentCooldown": @(before), @"nextCooldown": @(after)};
 }
 
 static Object *NewPreviewContext(ClassInfo *type, int count, void **args) {
@@ -902,6 +897,78 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
     return @{@"current": current ?: NSNull.null, @"offers": ids.array};
 }
 
+static Object *ItemCardController(ClassInfo *data, Object *card) {
+    Object *lookup = StaticProperty(data, "CardAndSkillLookup");
+    const MethodInfo *find = lookup ? Method(unity.object_get_class(lookup), "GetCardController", 1) : NULL;
+    void *args[] = {card};
+    return Call(find, lookup, args, NULL);
+}
+
+static void RefreshItemTooltip(Object *tooltipController, Object *cardController) {
+    Object *tooltip = Get(tooltipController, "get_CurrentTooltipData");
+    ClassInfo *type = FindClass("TheBazaar.Tooltips", "CardTooltipData");
+    if (!tooltip || !type || !unity.class_is_assignable_from(type, unity.object_get_class(tooltip))) return;
+    Object *canFuse = Get(cardController, "CanFuse");
+    if (canFuse) {
+        bool value = BoxedTrue(canFuse);
+        SetProperty(tooltip, "set_CanFuse", &value);
+    }
+    SetProperty(tooltipController, "ApplyPreviewTooltip", tooltip);
+    if (!BoxedTrue(Get(tooltipController, "get_IsLocked"))) {
+        Object *legend = Field(tooltipController, "_legendRenderer");
+        Get(legend, "OnTooltipShown");
+        Call(Method(FindClass("UnityEngine", "Canvas"), "ForceUpdateCanvases", 0), NULL, NULL, NULL);
+    }
+}
+
+static void ReflowItemTooltip(Object *controller) {
+    Object *rect = Get(controller, "get_PositioningRectTransform");
+    if (rect) {
+        void *args[] = {rect};
+        Call(Method(FindClass("TheBazaar.Utilities", "TempoUIUtility"), "ForceRebuildRecursive", 1), NULL, args, NULL);
+    }
+    Get(controller, "KeepTooltipWithinBounds");
+}
+
+static void CompareItemCooldown(Object *controller, NSDictionary *comparison) {
+    int current = [comparison[@"currentCooldown"] intValue], next = [comparison[@"nextCooldown"] intValue];
+    if (current <= 0 || next <= 0) return;
+    NSString *before = [NSString stringWithFormat:@"%.1f", current / 1000.];
+    NSString *after = [NSString stringWithFormat:@"%.1f", next / 1000.];
+    bool changed = ![before isEqual:after];
+    void *args[] = {unity.string_new(before.UTF8String), &changed, unity.string_new(after.UTF8String)};
+    Call(Method(unity.object_get_class(controller), "UpdateCardCooldownClock", 3), controller, args, NULL);
+}
+
+static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lines) {
+    Object *root = Get(content, "get_gameObject");
+    ClassInfo *tmp = FindClass("TMPro", "TMP_Text");
+    if (!root || !tmp || !lines.count) return;
+    const MethodInfo *find = Overload(unity.object_get_class(root), "GetComponentsInChildren", 2, 0,
+        FindClass("System", "Type"));
+    bool includeInactive = false;
+    void *args[] = {unity.type_get_object(unity.class_get_type(tmp)), &includeInactive};
+    NSArray *labels = CardsIn(Call(find, root, args, NULL), FindClass("UnityEngine", "Component"));
+    for (NSValue *entry in labels) {
+        Object *label = entry.pointerValue;
+        if (!unity.class_is_assignable_from(tmp, unity.object_get_class(label))) continue;
+        NSString *text = ManagedString(Get(label, "get_text"));
+        if (!text.length) continue;
+        NSMutableArray<NSString *> *updatedLines = [NSMutableArray array];
+        NSArray *originalLines = [text componentsSeparatedByString:@"\n"];
+        for (NSString *line in originalLines) {
+            NSString *key = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSString *replacement = nil;
+            for (NSDictionary *row in lines) {
+                if ([row[@"original"] isEqual:key]) { replacement = row[@"preview"]; break; }
+            }
+            [updatedLines addObject:replacement ?: line];
+        }
+        NSString *updated = [updatedLines componentsJoinedByString:@"\n"];
+        if (![updated isEqual:text]) SetProperty(label, "set_text", unity.string_new(updated.UTF8String));
+    }
+}
+
 @interface ItemPreviews : NSObject
 @property(nonatomic) ItemPreviewView *view;
 @property(nonatomic, weak) WKWebView *sceneWorker;
@@ -913,6 +980,9 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
 @property(nonatomic) BOOL scenePending;
 @property(nonatomic) uintptr_t runIdentity;
 @property(nonatomic) GCHandle item;
+@property(nonatomic) GCHandle tooltipController;
+@property(nonatomic) GCHandle previewCardController;
+@property(nonatomic) BOOL ownsNativeUpgrade;
 @property(nonatomic) NSString *itemKey;
 @property(nonatomic) NSMutableDictionary<NSString *, NSNumber *> *upgradeOverrides;
 @property(nonatomic) NSMutableDictionary<NSString *, NSNumber *> *enchantOverrides;
@@ -921,6 +991,8 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
 @property(nonatomic) BOOL enchantShown;
 @property(nonatomic) BOOL ownItem;
 @property(nonatomic) NSString *upgradeText;
+@property(nonatomic) NSDictionary *upgradeComparison;
+@property(nonatomic) NSArray<NSDictionary *> *upgradeLines;
 @property(nonatomic) NSString *enchantmentText;
 - (void)updateWithData:(ClassInfo *)data role:(NSString *)role run:(Object *)run
                player:(Object *)player parent:(Object *)parent worker:(WKWebView *)worker;
@@ -928,6 +1000,52 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
 @end
 
 @implementation ItemPreviews
+
+- (void)endNativeUpgrade:(BOOL)refresh {
+    if (!self.previewCardController) return;
+    Object *cardController = unity.gchandle_get_target(self.previewCardController);
+    Object *tooltip = self.tooltipController ? unity.gchandle_get_target(self.tooltipController) : NULL;
+    if (self.ownsNativeUpgrade && Get(cardController, "get_gameObject")) Get(cardController, "ExitUpgradePreview");
+    if (refresh && tooltip && self.item && Get(tooltip, "get_CurrentCard") == unity.gchandle_get_target(self.item)) {
+        RefreshItemTooltip(tooltip, cardController);
+        ReflowItemTooltip(tooltip);
+    }
+    unity.gchandle_free(self.previewCardController);
+    self.previewCardController = 0;
+    self.ownsNativeUpgrade = NO;
+}
+
+- (void)updateNativeUpgradeWithData:(ClassInfo *)data content:(Object *)content {
+    if (!self.upgradeShown || !self.upgradeComparison) {
+        [self endNativeUpgrade:YES];
+        return;
+    }
+    if (self.previewCardController || !self.tooltipController || self.upgradeText) return;
+    Object *tooltip = unity.gchandle_get_target(self.tooltipController);
+    Object *card = unity.gchandle_get_target(self.item);
+    Object *cardController = ItemCardController(data, card);
+    Object *active = Field(cardController, "_isInUpgradePreview");
+    if (!cardController || !active) {
+        self.upgradeText = @"暂时无法显示升级效果";
+        return;
+    }
+    self.previewCardController = unity.gchandle_new(cardController, false);
+    if (!self.previewCardController) return;
+    if (!BoxedTrue(active)) {
+        BOOL entered = NO;
+        Call(Method(unity.object_get_class(cardController), "EnterUpgradePreview", 0), cardController, NULL, &entered);
+        if (!entered) {
+            [self endNativeUpgrade:NO];
+            self.upgradeText = @"暂时无法显示升级效果";
+            return;
+        }
+        self.ownsNativeUpgrade = YES;
+        RefreshItemTooltip(tooltip, cardController);
+    }
+    CompareItemEffectLines(content, self.upgradeLines);
+    CompareItemCooldown(tooltip, self.upgradeComparison);
+    ReflowItemTooltip(tooltip);
+}
 
 - (void)storeSwitches {
     if (!self.itemKey || !self.view) return;
@@ -940,20 +1058,27 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
 
 - (void)hide {
     [self storeSwitches];
+    [self endNativeUpgrade:NO];
+    if (self.view) [NSNotificationCenter.defaultCenter postNotificationName:BPPItemTooltipVisibilityChanged object:@NO];
     [self.view remove];
     self.view = nil;
     if (!self.item) return;
     unity.gchandle_free(self.item);
+    if (self.tooltipController) unity.gchandle_free(self.tooltipController);
+    self.tooltipController = 0;
     self.item = 0;
     self.itemKey = nil;
     self.itemGeneration++;
     self.upgradePending = NO;
     self.upgradeText = nil;
+    self.upgradeComparison = nil;
+    self.upgradeLines = nil;
     self.enchantmentText = nil;
 }
 
 - (void)present {
-    [self.view showUpgrade:self.upgradeShown ? self.upgradeText ?: @"正在计算升级效果…" : nil
+    NSString *upgrade = self.upgradeText ?: (self.upgradePending ? @"正在计算升级效果…" : nil);
+    [self.view showUpgrade:self.upgradeShown ? upgrade : nil
         enchantment:self.enchantShown ? self.enchantmentText ?: @"正在读取附魔效果…" : nil];
 }
 
@@ -988,6 +1113,7 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
         self.itemGeneration++;
         self.upgradePending = NO;
         self.upgradeText = nil;
+        self.upgradeComparison = nil;
     }
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (self.scene || self.scenePending || !worker || now < self.sceneRetry) return;
@@ -1019,19 +1145,17 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
         [self present];
         return;
     }
-    [worker callAsyncJavaScript:@"return await globalThis.formatItemUpgrade(comparison);"
+    [worker callAsyncJavaScript:@"return await globalThis.formatInlineItemUpgrade(comparison);"
         arguments:@{@"comparison": comparison} inFrame:nil inContentWorld:WKContentWorld.pageWorld
-        completionHandler:^(id text, NSError *error) {
+        completionHandler:^(id lines, NSError *error) {
             if (generation != self.itemGeneration || !self.item) return;
             self.upgradePending = NO;
             Object *card = unity.gchandle_get_target(self.item);
             Object *liveTemplate = ItemTemplate(FindClass("TheBazaar", "Data"), card);
             if (!UpgradeSnapshotMatches(snapshot, comparison[@"to"], card, liveTemplate, Get(card, "GetNextTier")))
                 return;
-            NSString *body = !error && [text isKindOfClass:NSString.class] ? text :
-                [NSString stringWithFormat:@"%@\n↓\n%@", comparison[@"current"], comparison[@"next"]];
-            self.upgradeText = [NSString stringWithFormat:@"%@\n%@", comparison[@"header"], body];
-            [self present];
+            self.upgradeComparison = comparison;
+            self.upgradeLines = !error && [lines isKindOfClass:NSArray.class] ? lines : @[];
         }];
 }
 
@@ -1072,7 +1196,7 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
 }
 
 - (void)requestUpgrade:(Object *)card template:(Object *)template worker:(WKWebView *)worker {
-    if (!worker || self.upgradeText || self.upgradePending) return;
+    if (!worker || self.upgradeText || self.upgradePending || self.upgradeComparison) return;
     Object *tier = Get(card, "get_Tier"), *next = Get(card, "GetNextTier");
     NSString *currentName = EnumName(tier), *nextName = EnumName(next);
     if ([currentName isEqual:@"Diamond"] || [currentName isEqual:@"Legendary"] || [currentName isEqual:nextName]) {
@@ -1118,13 +1242,16 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
         [self hide];
         self.view = [[ItemPreviewView alloc] initWithContent:content fontSource:PassiveText(PassiveEffect(controller))];
         if (!self.view) return;
+        [NSNotificationCenter.defaultCenter postNotificationName:BPPItemTooltipVisibilityChanged object:@YES];
         self.item = unity.gchandle_new(card, false);
+        self.tooltipController = unity.gchandle_new(controller, false);
         self.itemKey = ItemInstanceID(card) ?: [NSString stringWithFormat:@"%p", card];
         self.ownItem = ownItem;
         [self applySceneDefaults];
     }
     [self storeSwitches];
     if (self.upgradeShown) [self requestUpgrade:card template:template worker:worker];
+    [self updateNativeUpgradeWithData:data content:content];
     if (self.enchantShown && !self.enchantmentText && (self.scene || !self.sceneInput.count))
         self.enchantmentText = EnchantmentList(card, template, run, ownItem ? self.scene : nil);
     [self present];

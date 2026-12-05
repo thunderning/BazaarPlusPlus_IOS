@@ -104,7 +104,7 @@ try {
       document.body.append(worker);
     });
     try {
-      const { itemPreviewScene, projectItemUpgrade, formatItemUpgrade } = worker.contentWindow;
+      const { itemPreviewScene, projectItemUpgrade, formatItemUpgrade, formatInlineItemUpgrade } = worker.contentWindow;
       const fiery = "e36bfb52-5c63-4f59-815d-912af7917620";
       const icy = "04f879e5-94fe-42ae-aa7a-273edbd6d410";
       const upgrade = "2e1e5a86-3ace-4f78-8b73-6641ca59e834";
@@ -119,6 +119,9 @@ try {
           PercentCooldownReduction: { current: 25 },
         }),
         comparison: await formatItemUpgrade({ from: "Bronze", to: "Silver", current: "造成15伤害", next: "造成25伤害" }),
+        inline: await formatInlineItemUpgrade({ from: "Bronze", to: "Silver",
+          current: "造成15伤害\\n减速1秒\\n固定",
+          next: "造成25伤害\\n冻结2秒\\n固定" }),
       };
     } finally {
       worker.remove();
@@ -134,6 +137,9 @@ try {
   assert.deepEqual(previewRules.values, { DamageAmount: 40, HealAmount: 23, CooldownMax: 3000,
     PercentCooldownReduction: 25 });
   assert.match(previewRules.comparison, /15.*Fusion.*25/);
+  assert.equal(previewRules.inline.length, 1);
+  assert.equal(previewRules.inline[0].original, "造成15伤害");
+  assert.match(previewRules.inline[0].preview, /15.*Fusion.*25/);
 
   await click(".identity");
   await evaluate("[...document.querySelectorAll('.option')].find(button => button.textContent.includes('瓦内莎')).click()");

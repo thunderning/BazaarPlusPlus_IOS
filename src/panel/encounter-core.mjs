@@ -42,6 +42,18 @@ globalThis.projectItemUpgrade = async attributes =>
 globalThis.formatItemUpgrade = async ({ from, to, current, next }) =>
   (await coreReady).FormatItemUpgrade(from, to, current, next);
 
+globalThis.formatInlineItemUpgrade = async ({ from, to, current, next }) => {
+  const core = await coreReady;
+  const lines = text => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const before = lines(current);
+  const after = lines(next);
+  if (before.length !== after.length) return [];
+  return before.flatMap((original, index) => {
+    const preview = core.FormatItemUpgrade(from, to, original, after[index]);
+    return preview === original || preview.includes("\n") ? [] : [{ original, preview }];
+  });
+};
+
 async function currentCore() {
   const core = await runtime;
   if (performance.now() - refreshedAt >= (stale ? 2000 : 5000)) await refresh(core);

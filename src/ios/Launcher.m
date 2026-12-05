@@ -25,6 +25,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
 @property(nonatomic) NSTimeInterval openedAt;
 @property(nonatomic) NSNumber *documentMs;
 @property(nonatomic) NSUInteger openCount;
+@property(nonatomic) BOOL itemTooltipVisible;
 @end
 
 @implementation CatalogOverlay
@@ -38,6 +39,12 @@ static const CGFloat CatalogShortcutArtwork = 32;
     [center addObserver:self selector:@selector(keyWindowChanged:) name:UIWindowDidBecomeKeyNotification object:nil];
     [center addObserver:self selector:@selector(activated:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [center addObserver:self selector:@selector(memoryWarning:) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+    [center addObserver:self selector:@selector(itemTooltipVisibilityChanged:) name:BPPItemTooltipVisibilityChanged object:nil];
+}
+
+- (void)itemTooltipVisibilityChanged:(NSNotification *)notification {
+    self.itemTooltipVisible = [notification.object boolValue];
+    self.entry.hidden = self.itemTooltipVisible || (self.web && !self.web.hidden);
 }
 
 - (BOOL)isGameWindow:(UIWindow *)window {
@@ -92,6 +99,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     NSString *artPath = [NSBundle.mainBundle pathForResource:@"catalog-shortcut" ofType:@"png" inDirectory:@"BPPCatalog"];
     UIImage *art = artPath ? [UIImage imageWithContentsOfFile:artPath] : nil;
     self.entry = [self button:art ? @"" : @"图鉴" action:@selector(open)];
+    self.entry.hidden = self.itemTooltipVisible;
     self.entry.accessibilityLabel = @"图鉴";
     self.entry.layer.cornerRadius = 22;
     if (art) {
@@ -213,7 +221,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.loadingBack = nil;
     [self.loadingStatus removeFromSuperview];
     self.loadingStatus = nil;
-    self.entry.hidden = NO;
+    self.entry.hidden = self.itemTooltipVisible;
 }
 
 - (void)memoryWarning:(NSNotification *)notification {
@@ -280,7 +288,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         } else {
             [self.web endEditing:YES];
             self.web.hidden = YES;
-            self.entry.hidden = NO;
+            self.entry.hidden = self.itemTooltipVisible;
         }
     }
 }
