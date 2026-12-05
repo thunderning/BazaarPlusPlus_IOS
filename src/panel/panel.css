@@ -14,6 +14,8 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
+.catalog-page, .catalog-page body { overscroll-behavior: none; touch-action: pan-y; }
+.catalog-page :is(#filters, #results, .detail-body) { touch-action: pan-y; }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 button:focus-visible, input:focus-visible { outline: 2px solid #f3c56b; outline-offset: -3px; }
