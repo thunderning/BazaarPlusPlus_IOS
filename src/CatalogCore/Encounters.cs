@@ -194,7 +194,7 @@ public static partial class Program
                     if (kind is EncounterPreviewTemplateKind.Item or EncounterPreviewTemplateKind.Skill)
                     {
                         var rewardTemplate = Reader.ReadTemplate(rewardCard)!;
-                        fixedCards.Add(Localize(rewardTemplate.Title, "奖励名称未确认"));
+                        fixedCards.Add(Localize(rewardTemplate.Title, null) ?? "奖励名称未确认");
                     }
                 }
                 if (fixedCards.Count > 0)
@@ -269,10 +269,10 @@ public static partial class Program
         private EncounterPreviewTemplatePlan Present(EncounterPreviewTemplatePlan template) => new(
             template.TemplateId, template.Kind, template.Heroes, template.InternalName,
             new(null, Localize(template.Title, "选项名称未确认")),
-            new(null, Localize(template.Description, "效果说明未确认")),
+            new(null, Localize(template.Description, null)),
             template.AbilityValues, template.RewardFilter);
 
-        private string Localize(EncounterPreviewLocalizedText text, string unconfirmed)
+        private string? Localize(EncounterPreviewLocalizedText text, string? unconfirmed)
         {
             var translated = text.Key is { } key ? translations[key]?.Value<string>() : null;
             if (!string.IsNullOrWhiteSpace(translated))
