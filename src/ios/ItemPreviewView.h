@@ -1,10 +1,10 @@
-#import <UIKit/UIKit.h>
+#import "UnityRuntime.h"
 
-@interface ItemPreviewView : UIView
-@property(nonatomic, readonly) UISwitch *upgrade;
-@property(nonatomic, readonly) UISwitch *enchant;
-- (void)setUpgradeText:(NSString *)text;
-- (void)setEnchantmentText:(NSAttributedString *)text;
-- (void)resetScroll;
-- (void)positionInWindow:(UIWindow *)window description:(CGRect)description;
+@interface ItemPreviewView : NSObject
+@property(nonatomic) BOOL upgradeOn;
+@property(nonatomic) BOOL enchantOn;
+- (instancetype)initWithContent:(Object *)content fontSource:(Object *)fontSource;
+- (BOOL)belongsTo:(Object *)content;
+- (void)showUpgrade:(NSString *)upgrade enchantment:(NSString *)enchantment;
+- (void)remove;
 @end

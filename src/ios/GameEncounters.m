@@ -522,13 +522,6 @@ static Object *CopyPreviewItem(Object *card) {
     return copy && copy != card && unity.object_get_class(copy) == unity.object_get_class(card) ? copy : NULL;
 }
 
-static NSString *PlainTooltipText(NSString *text) {
-    NSString *arrows = [[text stringByReplacingOccurrencesOfString:@"<sprite name=\"Fusion\">" withString:@" ›› "]
-        stringByReplacingOccurrencesOfString:@"<sprite name=Fusion>" withString:@" ›› "];
-    return [arrows stringByReplacingOccurrencesOfString:@"<[^>]*>" withString:@""
-        options:NSRegularExpressionSearch range:NSMakeRange(0, arrows.length)];
-}
-
 static NSString *TierLabel(NSString *tier) {
     return @{@"Bronze": @"青铜", @"Silver": @"白银", @"Gold": @"黄金",
         @"Diamond": @"钻石", @"Legendary": @"传说"}[tier ?: @""] ?: tier;
@@ -558,8 +551,8 @@ static Object *ProjectedItem(Object *card, Object *next, NSDictionary *values) {
 static NSDictionary *UpgradeComparison(Object *card, Object *template, Object *next, NSDictionary *values) {
     Object *copy = ProjectedItem(card, next, values);
     if (!copy) return nil;
-    NSString *current = PlainTooltipText(CardTooltipText(NewCardTooltip(card, template)));
-    NSString *future = PlainTooltipText(CardTooltipText(NewCardTooltip(copy, template)));
+    NSString *current = CardTooltipText(NewCardTooltip(card, template));
+    NSString *future = CardTooltipText(NewCardTooltip(copy, template));
     if (!future.length) return nil;
     NSString *from = EnumName(Get(card, "get_Tier")), *to = EnumName(next);
     if (!from || !to) return nil;
@@ -810,8 +803,8 @@ static NSString *RenderEnchantment(Object *card, Object *template, Object *run, 
         Object *built = Call(builder, NULL, builderArgs, NULL);
         if (!built) continue;
         void *renderArgs[] = {built};
-        NSString *line = PlainTooltipText(ManagedString(Call(Method(unity.object_get_class(tooltip), "RenderTooltip", 1),
-            tooltip, renderArgs, NULL)));
+        NSString *line = ManagedString(Call(Method(unity.object_get_class(tooltip), "RenderTooltip", 1),
+            tooltip, renderArgs, NULL));
         if (line.length) [lines addObject:line];
     }
     return lines.count ? [lines componentsJoinedByString:@"\n"] : nil;
@@ -834,13 +827,13 @@ static NSString *EnchantmentLabel(Object *key, NSString *name) {
         ?: EnumName(key) ?: name;
 }
 
-static NSAttributedString *EnchantmentList(Object *card, Object *template, Object *run, NSDictionary *scene) {
+static NSString *EnchantmentList(Object *card, Object *template, Object *run, NSDictionary *scene) {
     Object *enchantments = Get(template, "get_Enchantments");
     ClassInfo *type = FindClass("BazaarGameShared.Domain.Core.Types", "EEnchantmentType");
     Object *keys = EnumArray(Get(enchantments, "get_Keys"), type);
     NSArray *allowed = scene[@"enchantments"];
     NSString *current = EnumName(Get(card, "get_Enchantment"));
-    NSMutableAttributedString *list = [[NSMutableAttributedString alloc] initWithString:@""];
+    NSMutableArray<NSString *> *list = [NSMutableArray array];
     for (uint32_t i = 0; keys && i < unity.array_length(keys); i++) {
         Object *key = ArrayEnumAt(keys, type, i);
         NSString *name = EnumName(key);
@@ -852,21 +845,11 @@ static NSAttributedString *EnchantmentList(Object *card, Object *template, Objec
         if (!enchantment) continue;
         NSString *effect = RenderEnchantment(card, template, run, key, enchantment) ?: @"效果暂不可用";
         NSString *label = EnchantmentLabel(key, name);
-        NSString *hex = scene[@"colors"][name];
-        unsigned rgb = 0;
-        UIColor *color = hex && [[NSScanner scannerWithString:hex] scanHexInt:&rgb]
-            ? [UIColor colorWithRed:(rgb >> 16 & 255) / 255.0 green:(rgb >> 8 & 255) / 255.0
-                blue:(rgb & 255) / 255.0 alpha:1] : UIColor.whiteColor;
-        if (list.length) [list appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n\n"]];
-        NSString *line = [NSString stringWithFormat:@"%@ · %@", label, effect];
-        NSMutableAttributedString *styled = [[NSMutableAttributedString alloc] initWithString:line];
-        [styled addAttributes:@{NSForegroundColorAttributeName: color,
-            NSFontAttributeName: [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]}
-            range:NSMakeRange(0, label.length)];
-        [list appendAttributedString:styled];
+        NSString *hex = scene[@"colors"][name] ?: @"FFFFFF";
+        [list addObject:[NSString stringWithFormat:@"<color=#%@><b>%@</b></color> · %@", hex, label, effect]];
     }
-    return list.length ? list : [[NSAttributedString alloc] initWithString:keys
-        ? @"此物品没有可预览的附魔" : @"暂时无法读取附魔效果"];
+    return list.count ? [list componentsJoinedByString:@"\n\n"] : keys
+        ? @"此物品没有可预览的附魔" : @"暂时无法读取附魔效果";
 }
 
 static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
@@ -898,51 +881,8 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
     return @{@"current": current ?: NSNull.null, @"offers": ids.array};
 }
 
-static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
-    Object *scroll = Get(controller, "get_MobileSecondaryTooltipScrollRect");
-    Object *rect = Get(scroll, "get_viewport") ?: Get(scroll, "get_transform");
-    ClassInfo *vector = FindClass("UnityEngine", "Vector3");
-    ClassInfo *screen = FindClass("UnityEngine", "Screen");
-    int width = BoxedInteger(Call(Method(screen, "get_width", 0), NULL, NULL, NULL)).intValue;
-    int height = BoxedInteger(Call(Method(screen, "get_height", 0), NULL, NULL, NULL)).intValue;
-    if (!window || !rect || !vector || width <= 0 || height <= 0) return CGRectNull;
-    Object *corners = game.array_new(vector, 4);
-    if (!corners) return CGRectNull;
-    uint32_t alignment = 0;
-    if (game.class_value_size(vector, &alignment) != 3 * sizeof(float)) return CGRectNull;
-    void *args[] = {corners};
-    BOOL read = NO;
-    Call(Method(unity.object_get_class(rect), "GetWorldCorners", 1), rect, args, &read);
-    if (!read) return CGRectNull;
-    Object *canvas = Get(Get(PassiveText(PassiveEffect(controller)), "get_canvas"), "get_rootCanvas");
-    if (!canvas) return CGRectNull;
-    Object *camera = [EnumName(Get(canvas, "get_renderMode")) isEqual:@"ScreenSpaceOverlay"]
-        ? NULL : Get(canvas, "get_worldCamera");
-    const MethodInfo *convert = Method(FindClass("UnityEngine", "RectTransformUtility"), "WorldToScreenPoint", 2);
-    ClassInfo *vector2 = FindClass("UnityEngine", "Vector2");
-    if (!convert || !vector2 || game.class_value_size(vector2, &alignment) != 2 * sizeof(float)) return CGRectNull;
-    float *coordinates = (void *)((uint8_t *)corners + unity.array_object_header_size());
-    CGFloat left = INFINITY, top = INFINITY, right = -INFINITY, bottom = -INFINITY;
-    for (NSUInteger index = 0; index < 4; index++) {
-        void *convertArgs[] = {camera, coordinates + index * 3};
-        Object *point = Call(convert, NULL, convertArgs, NULL);
-        if (!point || unity.object_get_class(point) != vector2) return CGRectNull;
-        const float *xy = unity.object_unbox(point);
-        if (!isfinite(xy[0]) || !isfinite(xy[1])) return CGRectNull;
-        CGFloat x = xy[0] * CGRectGetWidth(window.bounds) / width;
-        CGFloat y = (height - xy[1]) * CGRectGetHeight(window.bounds) / height;
-        left = MIN(left, x);
-        top = MIN(top, y);
-        right = MAX(right, x);
-        bottom = MAX(bottom, y);
-    }
-    return CGRectMake(left, top, right - left, bottom - top);
-}
-
 @interface ItemPreviews : NSObject
 @property(nonatomic) ItemPreviewView *view;
-@property(nonatomic, weak) UIWindow *window;
-@property(nonatomic) CGRect descriptionRect;
 @property(nonatomic, weak) WKWebView *sceneWorker;
 @property(nonatomic) NSDictionary *sceneInput;
 @property(nonatomic) NSDictionary *scene;
@@ -956,8 +896,10 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
 @property(nonatomic) NSMutableDictionary<NSString *, NSNumber *> *upgradeOverrides;
 @property(nonatomic) NSMutableDictionary<NSString *, NSNumber *> *enchantOverrides;
 @property(nonatomic) BOOL upgradePending;
+@property(nonatomic) BOOL upgradeShown;
+@property(nonatomic) BOOL enchantShown;
 @property(nonatomic) NSString *upgradeText;
-@property(nonatomic) NSAttributedString *enchantmentText;
+@property(nonatomic) NSString *enchantmentText;
 - (void)updateWithData:(ClassInfo *)data role:(NSString *)role run:(Object *)run
                player:(Object *)player parent:(Object *)parent worker:(WKWebView *)worker;
 - (void)hide;
@@ -966,7 +908,8 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
 @implementation ItemPreviews
 
 - (void)hide {
-    self.view.hidden = YES;
+    [self.view remove];
+    self.view = nil;
     if (!self.item) return;
     unity.gchandle_free(self.item);
     self.item = 0;
@@ -978,17 +921,17 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
 }
 
 - (void)present {
-    [self.view setUpgradeText:self.view.upgrade.isOn ? self.upgradeText ?: @"正在计算升级效果…" : nil];
-    [self.view setEnchantmentText:self.view.enchant.isOn ? self.enchantmentText ?:
-        [[NSAttributedString alloc] initWithString:@"正在读取附魔效果…"] : nil];
-    [self.view positionInWindow:self.window description:self.descriptionRect];
+    [self.view showUpgrade:self.upgradeShown ? self.upgradeText ?: @"正在计算升级效果…" : nil
+        enchantment:self.enchantShown ? self.enchantmentText ?: @"正在读取附魔效果…" : nil];
 }
 
-- (void)storeSwitch:(UISwitch *)control {
-    if (!self.item || !self.itemKey) return;
-    NSMutableDictionary *overrides = control == self.view.upgrade ? self.upgradeOverrides : self.enchantOverrides;
-    overrides[self.itemKey] = @(control.isOn);
-    [self present];
+- (void)storeSwitches {
+    if (!self.itemKey || !self.view) return;
+    BOOL upgrade = self.view.upgradeOn, enchant = self.view.enchantOn;
+    if (upgrade != self.upgradeShown) self.upgradeOverrides[self.itemKey] = @(upgrade);
+    if (enchant != self.enchantShown) self.enchantOverrides[self.itemKey] = @(enchant);
+    self.upgradeShown = upgrade;
+    self.enchantShown = enchant;
 }
 
 - (void)resolveScene:(NSDictionary *)input worker:(WKWebView *)worker run:(Object *)run {
@@ -1020,6 +963,7 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
             if (generation != self.sceneGeneration) return;
             self.scenePending = NO;
             if (!error && [snapshot isKindOfClass:NSDictionary.class]) {
+                [self storeSwitches];
                 self.scene = snapshot;
                 [self hide];
             }
@@ -1045,7 +989,7 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
             Object *liveTemplate = ItemTemplate(FindClass("TheBazaar", "Data"), card);
             if (!UpgradeSnapshotMatches(snapshot, comparison[@"to"], card, liveTemplate, Get(card, "GetNextTier")))
                 return;
-            NSString *body = !error && [text isKindOfClass:NSString.class] ? PlainTooltipText(text) :
+            NSString *body = !error && [text isKindOfClass:NSString.class] ? text :
                 [NSString stringWithFormat:@"%@\n↓\n%@", comparison[@"current"], comparison[@"next"]];
             self.upgradeText = [NSString stringWithFormat:@"%@\n%@", comparison[@"header"], body];
             [self present];
@@ -1124,36 +1068,31 @@ static CGRect ItemDescriptionRect(Object *controller, UIWindow *window) {
         [self hide];
         return;
     }
-    if (!self.view) {
-        self.view = [ItemPreviewView new];
-        [self.view.upgrade addTarget:self action:@selector(storeSwitch:) forControlEvents:UIControlEventValueChanged];
-        [self.view.enchant addTarget:self action:@selector(storeSwitch:) forControlEvents:UIControlEventValueChanged];
-    }
-    if (!self.window.isKeyWindow) {
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:UIWindowScene.class] ||
-                scene.activationState != UISceneActivationStateForegroundActive) continue;
-            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-                if (window.isKeyWindow && window.windowLevel == UIWindowLevelNormal) self.window = window;
-            }
-        }
-    }
-    if (!self.item || unity.gchandle_get_target(self.item) != card) {
+    Object *scroll = Get(controller, "get_MobileSecondaryTooltipScrollRect") ?:
+        Field(controller, "_mobileSecondaryTooltipScrollRect");
+    Object *content = Get(scroll, "get_content");
+    if (!content) {
         [self hide];
+        return;
+    }
+    if (!self.item || unity.gchandle_get_target(self.item) != card || ![self.view belongsTo:content]) {
+        [self hide];
+        self.view = [[ItemPreviewView alloc] initWithContent:content fontSource:PassiveText(PassiveEffect(controller))];
+        if (!self.view) return;
         self.item = unity.gchandle_new(card, false);
         self.itemKey = ItemInstanceID(card) ?: [NSString stringWithFormat:@"%p", card];
         BOOL upgradeDefault = ownItem && [self.scene[@"upgradeDefault"] boolValue];
         BOOL enchantDefault = ownItem && [self.scene[@"enchantDefault"] boolValue];
-        [self.view.upgrade setOn:self.upgradeOverrides[self.itemKey] ?
-            self.upgradeOverrides[self.itemKey].boolValue : upgradeDefault animated:NO];
-        [self.view.enchant setOn:self.enchantOverrides[self.itemKey] ?
-            self.enchantOverrides[self.itemKey].boolValue : enchantDefault animated:NO];
-        [self.view resetScroll];
+        self.upgradeShown = self.upgradeOverrides[self.itemKey] ?
+            self.upgradeOverrides[self.itemKey].boolValue : upgradeDefault;
+        self.enchantShown = self.enchantOverrides[self.itemKey] ?
+            self.enchantOverrides[self.itemKey].boolValue : enchantDefault;
+        self.view.upgradeOn = self.upgradeShown;
+        self.view.enchantOn = self.enchantShown;
     }
-    self.view.hidden = NO;
-    self.descriptionRect = ItemDescriptionRect(controller, self.window);
-    if (self.view.upgrade.isOn) [self requestUpgrade:card template:template worker:worker];
-    if (self.view.enchant.isOn && !self.enchantmentText && (self.scene || !self.sceneInput.count))
+    [self storeSwitches];
+    if (self.upgradeShown) [self requestUpgrade:card template:template worker:worker];
+    if (self.enchantShown && !self.enchantmentText && (self.scene || !self.sceneInput.count))
         self.enchantmentText = EnchantmentList(card, template, run, ownItem ? self.scene : nil);
     [self present];
 }
