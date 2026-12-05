@@ -39,8 +39,7 @@ public static partial class Program
     private sealed class EncounterCatalog
     {
         // GameData.db already uses the game enum names, as in the Android raw rows.
-        private static readonly EncounterPreviewCardReader Reader = new((_, name) => name,
-            name => TryFacet(name, out CardHero hero) ? hero : null);
+        private static readonly EncounterPreviewCardReader Reader = new((_, name) => name, ParseTemplateHero);
         private static readonly EncounterChoicePlanParser Choices = new((_, name) => name);
         private static readonly EncounterRewardFilterParser Rewards = new((_, name) => name);
         private static readonly Dictionary<string, string> RewardFacetNames = new(StringComparer.Ordinal)
@@ -117,8 +116,11 @@ public static partial class Program
             plan.ChoiceGroups.SelectMany(group => group.Members.Select(member => member.TemplateId))
                 .Concat(plan.OutcomeGroups.SelectMany(group => group.Ids)).Append(plan.TemplateId).Distinct();
 
-        private static CardHero? ParseHero(string? name) =>
-            name is not null && TryFacet(name, out CardHero facet) && facet != CardHero.Common ? facet : null;
+        private static CardHero? ParseTemplateHero(string? name) => TheDragonsHeroId.IsAlias(name)
+            ? CardHero.TheDragons : name is not null && TryFacet(name, out CardHero facet) ? facet : null;
+
+        private static CardHero? ParseHero(string? name) => ParseTemplateHero(name) is { } hero && hero != CardHero.Common
+            ? hero : null;
 
         public string? DescribeTooltip(EncounterQuery query)
         {
