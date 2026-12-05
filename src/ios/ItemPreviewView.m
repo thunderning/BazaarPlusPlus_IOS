@@ -91,15 +91,35 @@ static Object *NewImage(Object *gameObject, PreviewColor color, bool raycast) {
     return image;
 }
 
-static Object *NewLabel(Object *gameObject, Object *fontSource, float size, const char *text) {
+static Object *NewSwitchImage(Object *gameObject, Object *sprite, PreviewColor color) {
+    Object *image = NewImage(gameObject, color, false);
+    if (sprite) {
+        int32_t sliced = 1;
+        SetValue(image, "set_sprite", sprite);
+        SetValue(image, "set_type", &sliced);
+    }
+    return image;
+}
+
+static Object *NewLabel(Object *gameObject, Object *fontSource, float size, const char *text, BOOL title) {
     Object *label = AddComponent(gameObject, FindClass("TMPro", "TextMeshProUGUI"));
     PreviewColor color = {.98f, .90f, .75f, 1};
     bool raycast = false;
     SetValue(label, "set_font", Get(fontSource, "get_font"));
+    Object *material = Get(fontSource, "get_fontSharedMaterial");
     Object *sprites = Get(fontSource, "get_spriteAsset");
     Object *styles = Get(fontSource, "get_styleSheet");
     if (sprites) SetValue(label, "set_spriteAsset", sprites);
     if (styles) SetValue(label, "set_styleSheet", styles);
+    if (material) SetValue(label, "set_fontSharedMaterial", material);
+    int32_t alignment = title ? 513 : 257; // TextMeshPro Left and TopLeft
+    int32_t fontStyle = title ? 1 : 0;
+    SetValue(label, "set_alignment", &alignment);
+    SetValue(label, "set_fontStyle", &fontStyle);
+    if (!title) {
+        float paragraphSpacing = size * .32f;
+        SetValue(label, "set_paragraphSpacing", &paragraphSpacing);
+    }
     SetValue(label, "set_fontSize", &size);
     SetValue(label, "set_color", &color);
     SetValue(label, "set_raycastTarget", &raycast);
@@ -126,6 +146,11 @@ static BOOL ToggleOn(PreviewSwitch control) {
     PreviewSwitch _enchant;
     float _fontSize;
     float _rowHeight;
+    float _trackHeight;
+    float _trackWidth;
+    float _inset;
+    float _gap;
+    float _controlsHeight;
     float _width;
     BOOL _drawnUpgrade;
     BOOL _drawnEnchant;
@@ -144,39 +169,47 @@ static BOOL ToggleOn(PreviewSwitch control) {
     return handle;
 }
 
-- (PreviewSwitch)newSwitchNamed:(const char *)name at:(float)top fontSource:(Object *)fontSource {
+- (PreviewSwitch)newSwitchNamed:(const char *)name at:(float)top fontSource:(Object *)fontSource sprite:(Object *)sprite {
     Object *row = NewChild(Get(Target(_root), "get_transform"), "Preview switch");
     Object *rect = Get(row, "get_transform");
-    StretchAtTop(rect, top, 5, _rowHeight);
-    Object *hit = NewImage(row, (PreviewColor){.18f, .11f, .06f, .28f}, true);
+    StretchAtTop(rect, top, _inset, _rowHeight);
+    Object *hit = NewImage(row, (PreviewColor){0, 0, 0, 0}, true);
     Object *toggle = AddComponent(row, FindClass("UnityEngine.UI", "Toggle"));
     Object *title = NewChild(rect, "Switch label");
     Object *track = NewChild(rect, "Switch track");
     Object *trackRect = Get(track, "get_transform");
     Object *knob = NewChild(trackRect, "Switch thumb");
     if (!rect || !hit || !toggle || !title || !trackRect || !knob) return (PreviewSwitch){0};
-    float width = _fontSize * 2.45f;
+    float labelSpace = _trackWidth + .8f * _fontSize;
     Place(Get(title, "get_transform"), (PreviewVector){0, 0}, (PreviewVector){1, 1},
-        (PreviewVector){.5f, .5f}, (PreviewVector){-width - 22, -4}, (PreviewVector){-width / 2, 0});
-    NewLabel(title, fontSource, _fontSize, name);
+        (PreviewVector){0, .5f}, (PreviewVector){-labelSpace, 0}, (PreviewVector){0, 0});
+    NewLabel(title, fontSource, _fontSize, name, YES);
     Place(trackRect, (PreviewVector){1, .5f}, (PreviewVector){1, .5f}, (PreviewVector){1, .5f},
-        (PreviewVector){width, _fontSize * 1.28f}, (PreviewVector){-5, 0});
-    Object *trackImage = NewImage(track, (PreviewColor){.28f, .20f, .13f, 1}, false);
-    NewImage(knob, (PreviewColor){.96f, .89f, .71f, 1}, false);
+        (PreviewVector){_trackWidth, _trackHeight}, (PreviewVector){0, 0});
+    Object *trackImage = NewSwitchImage(track, sprite, (PreviewColor){.30f, .23f, .16f, 1});
+    NewSwitchImage(knob, sprite, (PreviewColor){.98f, .90f, .73f, 1});
     SetValue(toggle, "set_targetGraphic", hit);
     return (PreviewSwitch){[self retainObject:toggle], [self retainObject:trackImage],
         [self retainObject:Get(knob, "get_transform")]};
 }
 
-- (instancetype)initWithContent:(Object *)content fontSource:(Object *)fontSource {
+- (instancetype)initWithContent:(Object *)content fontSource:(Object *)fontSource switchSprite:(Object *)sprite {
     if (!(self = [super init])) return nil;
     Object *font = Get(fontSource, "get_font");
     Object *size = Get(fontSource, "get_fontSize");
     if (!content || !font || !size) return nil;
     float nativeSize = *(const float *)unity.object_unbox(size);
     if (!isfinite(nativeSize) || nativeSize <= 0) return nil;
-    _fontSize = fmaxf(15, nativeSize * .85f);
-    _rowHeight = _fontSize * 1.85f;
+    Object *bounds = Get(content, "get_rect");
+    float width = bounds ? ((const float *)unity.object_unbox(bounds))[2] : 0;
+    _fontSize = fmaxf(18, nativeSize * 1.18f);
+    if (isfinite(width) && width >= 100) _fontSize = fminf(_fontSize, width * .09f);
+    _rowHeight = _fontSize * 2.8f;
+    _trackHeight = _fontSize * 1.75f;
+    _trackWidth = _trackHeight * 1.75f;
+    _inset = _fontSize * .65f;
+    _gap = _fontSize * .35f;
+    _controlsHeight = 2 * _rowHeight + 3 * _gap;
     self.handles = [NSMutableArray array];
     _content = [self retainObject:content];
     _root = [self retainObject:NewChild(content, "BPP Item Previews")];
@@ -184,10 +217,14 @@ static BOOL ToggleOn(PreviewSwitch control) {
     Object *root = Target(_root);
     _layout = [self retainObject:AddComponent(root, FindClass("UnityEngine.UI", "LayoutElement"))];
     Object *rect = Get(root, "get_transform");
-    _upgrade = [self newSwitchNamed:"升级预览" at:4 fontSource:fontSource];
-    _enchant = [self newSwitchNamed:"附魔效果" at:_rowHeight + 9 fontSource:fontSource];
-    _upgradeLabel = [self retainObject:NewLabel(NewChild(rect, "Upgrade effects"), fontSource, _fontSize, "")];
-    _enchantmentLabel = [self retainObject:NewLabel(NewChild(rect, "Enchantment effects"), fontSource, _fontSize, "")];
+    Object *divider = NewChild(rect, "Preview separator");
+    StretchAtTop(Get(divider, "get_transform"), 0, _inset, 2);
+    NewImage(divider, (PreviewColor){.63f, .42f, .23f, .50f}, false);
+    _upgrade = [self newSwitchNamed:"升级预览" at:_gap fontSource:fontSource sprite:sprite];
+    _enchant = [self newSwitchNamed:"附魔效果" at:_rowHeight + 2 * _gap fontSource:fontSource sprite:sprite];
+    _upgradeLabel = [self retainObject:NewLabel(NewChild(rect, "Upgrade effects"), fontSource, _fontSize, "", NO)];
+    _enchantmentLabel = [self retainObject:NewLabel(NewChild(rect, "Enchantment effects"),
+        fontSource, fminf(_fontSize, nativeSize * 1.05f), "", NO)];
     if (!_layout || !_upgrade.control || !_enchant.control || !_upgradeLabel || !_enchantmentLabel) {
         [self remove];
         return nil;
@@ -209,12 +246,13 @@ static BOOL ToggleOn(PreviewSwitch control) {
 - (void)setEnchantOn:(BOOL)on { bool value = on; SetValue(Target(_enchant.control), "SetIsOnWithoutNotify", &value); }
 
 - (void)drawSwitch:(PreviewSwitch)control on:(BOOL)on {
-    PreviewColor color = on ? (PreviewColor){.55f, .36f, .15f, 1} : (PreviewColor){.28f, .20f, .13f, 1};
+    PreviewColor color = on ? (PreviewColor){.67f, .45f, .19f, 1} : (PreviewColor){.30f, .23f, .16f, 1};
     SetValue(Target(control.track), "set_color", &color);
     float side = on ? 1 : 0;
-    float size = _fontSize * .98f;
+    float padding = _trackHeight * .11f;
+    float size = _trackHeight - 2 * padding;
     Place(Target(control.knob), (PreviewVector){side, .5f}, (PreviewVector){side, .5f},
-        (PreviewVector){side, .5f}, (PreviewVector){size, size}, (PreviewVector){on ? -4 : 4, 0});
+        (PreviewVector){side, .5f}, (PreviewVector){size, size}, (PreviewVector){on ? -padding : padding, 0});
 }
 
 - (float)layoutText:(NSString *)text label:(GCHandle)handle top:(float)top width:(float)width {
@@ -230,8 +268,8 @@ static BOOL ToggleOn(PreviewSwitch control) {
     Object *result = Call(measure, label, args, NULL);
     float height = result ? ((const PreviewVector *)unity.object_unbox(result))->y : _fontSize * 2;
     if (!isfinite(height) || height <= 0) height = _fontSize * 2;
-    height += 8;
-    StretchAtTop(Get(label, "get_rectTransform"), top, 8, height);
+    height += _gap;
+    StretchAtTop(Get(label, "get_rectTransform"), top, _inset, height);
     return height;
 }
 
@@ -252,9 +290,10 @@ static BOOL ToggleOn(PreviewSwitch control) {
     _enchantmentText = [enchantment copy];
     [self drawSwitch:_upgrade on:upgradeOn];
     [self drawSwitch:_enchant on:enchantOn];
-    float height = 2 * _rowHeight + 15;
-    height += [self layoutText:upgrade label:_upgradeLabel top:height width:width - 16];
-    height += [self layoutText:enchantment label:_enchantmentLabel top:height width:width - 16];
+    float height = _controlsHeight;
+    float textWidth = fmaxf(1, width - 2 * _inset);
+    height += [self layoutText:upgrade label:_upgradeLabel top:height width:textWidth];
+    height += [self layoutText:enchantment label:_enchantmentLabel top:height width:textWidth];
     StretchAtTop(Get(root, "get_transform"), 0, 0, height);
     SetValue(Target(_layout), "set_minHeight", &height);
     SetValue(Target(_layout), "set_preferredHeight", &height);

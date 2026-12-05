@@ -864,7 +864,7 @@ static NSString *EnchantmentList(Object *card, Object *template, Object *run, NS
         NSString *hex = scene[@"colors"][name] ?: @"FFFFFF";
         [list addObject:[NSString stringWithFormat:@"<color=#%@><b>%@</b></color> · %@", hex, label, effect]];
     }
-    return list.count ? [list componentsJoinedByString:@"\n\n"] : keys
+    return list.count ? [list componentsJoinedByString:@"\n"] : keys
         ? @"此物品没有可预览的附魔" : @"暂时无法读取附魔效果";
 }
 
@@ -1240,7 +1240,10 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
     }
     if (!self.item || unity.gchandle_get_target(self.item) != card || ![self.view belongsTo:content]) {
         [self hide];
-        self.view = [[ItemPreviewView alloc] initWithContent:content fontSource:PassiveText(PassiveEffect(controller))];
+        Object *frame = Field(controller, "bronzeFrameSettings");
+        Object *switchSprite = Get(frame, "get_TagFrame") ?: Field(frame, "tagFrame");
+        self.view = [[ItemPreviewView alloc] initWithContent:content
+            fontSource:PassiveText(PassiveEffect(controller)) switchSprite:switchSprite];
         if (!self.view) return;
         [NSNotificationCenter.defaultCenter postNotificationName:BPPItemTooltipVisibilityChanged object:@YES];
         self.item = unity.gchandle_new(card, false);
