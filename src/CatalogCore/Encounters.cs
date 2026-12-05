@@ -331,6 +331,19 @@ public static partial class Program
             unit = null;
             cards.TryGetValue(id, out var raw);
             var action = (raw?[aura ? "Auras" : "Abilities"] as JObject)?[effect]?["Action"] as JObject;
+            if ((string?)action?["$type"] == "TActionGameSpawnCards" &&
+                action.SelectToken("SpawnContext.Limit") is JObject limit &&
+                (string?)limit["$type"] == "TFixedValue" &&
+                limit["Value"] is JValue quantity && quantity.Type is JTokenType.Float or JTokenType.Integer)
+            {
+                var count = quantity.Value<double>();
+                if (count >= 0 && count <= int.MaxValue && count == Math.Truncate(count))
+                {
+                    value = ((int)count).ToString(CultureInfo.InvariantCulture);
+                    return true;
+                }
+            }
+
             var fixedValue = (action?["Value"] ?? action?["ReferenceValue"]) as JObject;
             if ((string?)fixedValue?["$type"] == "TFixedValue" && fixedValue?["Value"] is JValue number &&
                 number.Type is JTokenType.Float or JTokenType.Integer)
