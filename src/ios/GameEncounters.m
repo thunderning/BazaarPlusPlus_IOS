@@ -898,6 +898,7 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
 @property(nonatomic) BOOL upgradePending;
 @property(nonatomic) BOOL upgradeShown;
 @property(nonatomic) BOOL enchantShown;
+@property(nonatomic) BOOL ownItem;
 @property(nonatomic) NSString *upgradeText;
 @property(nonatomic) NSString *enchantmentText;
 - (void)updateWithData:(ClassInfo *)data role:(NSString *)role run:(Object *)run
@@ -907,7 +908,17 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
 
 @implementation ItemPreviews
 
+- (void)storeSwitches {
+    if (!self.itemKey || !self.view) return;
+    BOOL upgrade = self.view.upgradeOn, enchant = self.view.enchantOn;
+    if (upgrade != self.upgradeShown) self.upgradeOverrides[self.itemKey] = @(upgrade);
+    if (enchant != self.enchantShown) self.enchantOverrides[self.itemKey] = @(enchant);
+    self.upgradeShown = upgrade;
+    self.enchantShown = enchant;
+}
+
 - (void)hide {
+    [self storeSwitches];
     [self.view remove];
     self.view = nil;
     if (!self.item) return;
@@ -925,17 +936,21 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
         enchantment:self.enchantShown ? self.enchantmentText ?: @"正在读取附魔效果…" : nil];
 }
 
-- (void)storeSwitches {
+- (void)applySceneDefaults {
     if (!self.itemKey || !self.view) return;
-    BOOL upgrade = self.view.upgradeOn, enchant = self.view.enchantOn;
-    if (upgrade != self.upgradeShown) self.upgradeOverrides[self.itemKey] = @(upgrade);
-    if (enchant != self.enchantShown) self.enchantOverrides[self.itemKey] = @(enchant);
-    self.upgradeShown = upgrade;
-    self.enchantShown = enchant;
+    BOOL upgradeDefault = self.ownItem && [self.scene[@"upgradeDefault"] boolValue];
+    BOOL enchantDefault = self.ownItem && [self.scene[@"enchantDefault"] boolValue];
+    self.upgradeShown = self.upgradeOverrides[self.itemKey] ?
+        self.upgradeOverrides[self.itemKey].boolValue : upgradeDefault;
+    self.enchantShown = self.enchantOverrides[self.itemKey] ?
+        self.enchantOverrides[self.itemKey].boolValue : enchantDefault;
+    self.view.upgradeOn = self.upgradeShown;
+    self.view.enchantOn = self.enchantShown;
 }
 
 - (void)resolveScene:(NSDictionary *)input worker:(WKWebView *)worker run:(Object *)run {
     if (self.runIdentity != (uintptr_t)run || ![self.sceneInput isEqual:input]) {
+        [self hide];
         self.runIdentity = (uintptr_t)run;
         self.sceneInput = input;
         self.sceneGeneration++;
@@ -944,13 +959,14 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
         self.sceneRetry = 0;
         self.upgradeOverrides = [NSMutableDictionary dictionary];
         self.enchantOverrides = [NSMutableDictionary dictionary];
-        [self hide];
     }
     if (self.sceneWorker != worker) {
         self.sceneWorker = worker;
         self.sceneGeneration++;
         self.scenePending = NO;
-        [self hide];
+        self.itemGeneration++;
+        self.upgradePending = NO;
+        self.upgradeText = nil;
     }
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (self.scene || self.scenePending || !worker || now < self.sceneRetry) return;
@@ -965,7 +981,9 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
             if (!error && [snapshot isKindOfClass:NSDictionary.class]) {
                 [self storeSwitches];
                 self.scene = snapshot;
-                [self hide];
+                self.enchantmentText = nil;
+                [self applySceneDefaults];
+                [self present];
             }
         }];
 }
@@ -1081,14 +1099,8 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
         if (!self.view) return;
         self.item = unity.gchandle_new(card, false);
         self.itemKey = ItemInstanceID(card) ?: [NSString stringWithFormat:@"%p", card];
-        BOOL upgradeDefault = ownItem && [self.scene[@"upgradeDefault"] boolValue];
-        BOOL enchantDefault = ownItem && [self.scene[@"enchantDefault"] boolValue];
-        self.upgradeShown = self.upgradeOverrides[self.itemKey] ?
-            self.upgradeOverrides[self.itemKey].boolValue : upgradeDefault;
-        self.enchantShown = self.enchantOverrides[self.itemKey] ?
-            self.enchantOverrides[self.itemKey].boolValue : enchantDefault;
-        self.view.upgradeOn = self.upgradeShown;
-        self.view.enchantOn = self.enchantShown;
+        self.ownItem = ownItem;
+        [self applySceneDefaults];
     }
     [self storeSwitches];
     if (self.upgradeShown) [self requestUpgrade:card template:template worker:worker];
