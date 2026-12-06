@@ -1047,25 +1047,44 @@ static BOOL SettingsSetObjectField(Object *target, const char *name, Object *val
 
 static NSString *SettingsInsertSection(Object *spy, Object *navigation, Object *section, Object *nextSection) {
     Object *entries = Field(spy, "_entries");
+    if (!entries) return @"entry-list-missing";
     ClassInfo *entryType = entries ? game.class_get_element_class(unity.object_get_class(entries)) : NULL;
-    if (!entryType || game.class_is_valuetype(entryType)) return @"entry-type";
+    if (!entryType) return @"entry-element-type-missing";
+    BOOL valueEntries = game.class_is_valuetype(entryType);
     NSUInteger count = unity.array_length(entries);
     if (!count || count > 32) return @"entry-count";
-    Object *entry = unity.object_new(entryType);
     Object *expanded = game.array_new(entryType, count + 1);
+    uint32_t alignment = 0;
+    int32_t entrySize = valueEntries ? game.class_value_size(entryType, &alignment) : 0;
+    if (valueEntries && (entrySize <= 0 || entrySize > 64)) return @"entry-value-size";
+    uint8_t empty[64] = {0};
+    Object *entry = valueEntries ? game.value_box(entryType, empty) : unity.object_new(entryType);
     static void (*setReference)(Object *, void **, void *);
     if (!setReference) setReference = (__typeof__(setReference))dlsym(RTLD_DEFAULT, "il2cpp_gc_wbarrier_set_field");
-    if (!entry || !expanded || !setReference) return @"entry-allocation";
+    const MethodInfo *setValue = valueEntries ? Overload(FindClass("System", "Array"), "SetValue", 2, 1,
+        FindClass("System", "Int32")) : NULL;
+    if (!entry || !expanded || (valueEntries ? !setValue : !setReference)) return @"entry-allocation";
     if (!SettingsSetObjectField(entry, "NavButtonRoot", navigation) ||
         !SettingsSetObjectField(entry, "SectionRoot", section)) return @"entry-fields";
-    Object *const *items = (void *)((uint8_t *)entries + unity.array_object_header_size());
+    uint8_t *storage = (uint8_t *)entries + unity.array_object_header_size();
+    Object *const *items = (void *)storage;
     void **newItems = (void *)((uint8_t *)expanded + unity.array_object_header_size());
     int32_t insertAt = (int32_t)count;
     for (int32_t i = 0; nextSection && i < (int32_t)count; i++) {
-        if (Field(items[i], "SectionRoot") == nextSection) { insertAt = i; break; }
+        Object *old = valueEntries ? game.value_box(entryType, storage + i * entrySize) : items[i];
+        if (Field(old, "SectionRoot") == nextSection) { insertAt = i; break; }
     }
     for (int32_t i = 0; i <= (int32_t)count; i++) {
-        setReference(expanded, &newItems[i], i == insertAt ? entry : items[i - (i > insertAt)]);
+        int32_t oldIndex = i - (i > insertAt);
+        Object *value = i == insertAt ? entry : valueEntries ? game.value_box(entryType, storage + oldIndex * entrySize) : items[oldIndex];
+        if (valueEntries) {
+            void *args[] = {value, &i};
+            BOOL copied = NO;
+            Call(setValue, expanded, args, &copied);
+            if (!copied) return @"entry-array-copy";
+        } else {
+            setReference(expanded, &newItems[i], value);
+        }
     }
     bool enabled = BoxedTrue(Get(spy, "get_enabled"));
     if (enabled) {
@@ -1270,6 +1289,11 @@ static void SettingsLabels(Object *root, NSString *text) {
     SettingsMoveBefore(nav, mobileNavigation);
     SettingsMoveBefore(section, mobileSection);
     bool active = true;
+    Object *divider = SettingsClone(SettingsFindTransform(content, "Divider_3"), content);
+    if (divider) {
+        SettingsMoveBefore(divider, mobileSection);
+        SetProperty(Get(divider, "get_gameObject"), "SetActive", &active);
+    }
     SetProperty(Get(section, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(nav, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(row, "get_gameObject"), "SetActive", &active);
@@ -1339,7 +1363,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     }
     _selected = selected;
     if (_navigationBackground) {
-        float color[] = {1, .86f, .66f, selected ? 1 : 0};
+        float color[] = {1, selected ? .86f : 1, selected ? .66f : 1, 1};
         SetProperty(unity.gchandle_get_target(_navigationBackground), "set_color", color);
     }
     BOOL on = BoxedTrue(Get(toggle, "get_isOn"));
@@ -1977,16 +2001,43 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 - (void)dealloc { if (_controller) unity.gchandle_free(_controller); }
 @end
 
+@interface TooltipCanvasGate : NSObject
+@property(nonatomic) GCHandle controller;
+@property(nonatomic) NSArray<NSNumber *> *masks;
+@property(nonatomic) float alpha;
+- (void)showWithAlpha:(float)alpha;
+@end
+
+@implementation TooltipCanvasGate
+- (void)showWithAlpha:(float)alpha {
+    if (_alpha == alpha) return;
+    _alpha = alpha;
+    for (NSNumber *stored in _masks) {
+        SetProperty(unity.gchandle_get_target(stored.unsignedLongLongValue), "set_alpha", &alpha);
+    }
+}
+- (void)dealloc {
+    [self showWithAlpha:1];
+    for (NSNumber *stored in _masks) {
+        GCHandle handle = stored.unsignedLongLongValue;
+        SettingsDestroy(unity.gchandle_get_target(handle));
+        unity.gchandle_free(handle);
+    }
+    if (_controller) unity.gchandle_free(_controller);
+}
+@end
+
 @interface TooltipPresentation : NSObject
 @property(nonatomic) GCHandle controller;
 @property(nonatomic) uintptr_t subject;
+@property(nonatomic) uintptr_t request;
 @property(nonatomic) BOOL waiting;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL level;
 @property(nonatomic) BOOL passiveVisible;
 @property(nonatomic) BOOL dividerVisible;
 @property(nonatomic) NSInteger stripIndex;
-@property(nonatomic) NSArray<NSNumber *> *masks;
+@property(nonatomic) TooltipCanvasGate *gate;
 @property(nonatomic) NSTimeInterval revealAt;
 @property(nonatomic) NSString *original;
 @property(nonatomic) NSString *rendered;
@@ -1995,14 +2046,6 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @implementation TooltipPresentation
 - (void)dealloc {
     if (_controller) unity.gchandle_free(_controller);
-    for (NSNumber *stored in _masks) {
-        GCHandle handle = stored.unsignedLongLongValue;
-        Object *mask = unity.gchandle_get_target(handle);
-        float visible = 1;
-        SetProperty(mask, "set_alpha", &visible);
-        SettingsDestroy(mask);
-        unity.gchandle_free(handle);
-    }
 }
 @end
 
@@ -2025,6 +2068,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) NSDictionary *context;
 @property(nonatomic) NSMutableDictionary<NSNumber *, TooltipPresentation *> *presentations;
 @property(nonatomic) NSMutableDictionary<NSNumber *, TooltipDeferredFade *> *deferredFades;
+@property(nonatomic) NSMutableDictionary<NSNumber *, TooltipCanvasGate *> *canvasGates;
 @property(nonatomic) NSCache<NSDictionary *, NSString *> *previews;
 @property(nonatomic) NSCache<NSArray *, NSString *> *descriptions;
 @property(nonatomic) NSMutableSet<NSDictionary *> *inFlight;
@@ -2154,6 +2198,9 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *locked = Get(controller, "get_LockModeCanvasGroup");
     if (positioning) [roots addObject:[NSValue valueWithPointer:positioning]];
     if (locked) [roots addObject:[NSValue valueWithPointer:locked]];
+    for (NSValue *entry in SettingsComponents(controller, groupType)) {
+        if (BoxedTrue(Get(entry.pointerValue, "get_ignoreParentGroups"))) [roots addObject:entry];
+    }
     if (!roots.count) [roots addObject:[NSValue valueWithPointer:controller]];
     NSMutableSet<NSValue *> *objects = [NSMutableSet set];
     NSMutableArray<NSNumber *> *masks = [NSMutableArray array];
@@ -2173,18 +2220,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     return masks;
 }
 
-static void SetTooltipMaskAlpha(TooltipPresentation *state, float alpha) {
-    for (NSNumber *stored in state.masks) {
-        SetProperty(unity.gchandle_get_target(stored.unsignedLongLongValue), "set_alpha", &alpha);
-    }
-}
-
 @implementation EncounterTooltip
 
 - (instancetype)init {
     if ((self = [super init])) {
         _presentations = [NSMutableDictionary dictionary];
         _deferredFades = [NSMutableDictionary dictionary];
+        _canvasGates = [NSMutableDictionary dictionary];
         _previews = [NSCache new];
         _previews.countLimit = 64;
         _descriptions = [NSCache new];
@@ -2194,6 +2236,21 @@ static void SetTooltipMaskAlpha(TooltipPresentation *state, float alpha) {
         _previewSettings = [PreviewSettings new];
     }
     return self;
+}
+
+- (TooltipCanvasGate *)gateForController:(Object *)controller {
+    if (!self.hasCanvas || !controller) return nil;
+    NSNumber *key = @((uintptr_t)controller);
+    TooltipCanvasGate *gate = self.canvasGates[key];
+    if (gate) return gate;
+    gate = [TooltipCanvasGate new];
+    gate.controller = unity.gchandle_new(controller, false);
+    gate.masks = CreateTooltipMasks(controller);
+    gate.alpha = 1;
+    [gate showWithAlpha:0];
+    self.canvasGates[key] = gate;
+    [self record:gate.masks.count ? @"tooltip-mask-primed" : @"tooltip-mask-prime-unavailable" query:nil preview:nil];
+    return gate;
 }
 
 - (void)record:(NSString *)action query:(NSDictionary *)query preview:(NSString *)preview {
@@ -2372,22 +2429,24 @@ static void SetTooltipMaskAlpha(TooltipPresentation *state, float alpha) {
     TooltipDeferredFade *deferred = self.deferredFades[key];
     if (!ready) {
         if (!state.waiting) {
-            state.masks = CreateTooltipMasks(controller);
             [self record:deferred ? @"tooltip-native-fade-deferred" :
-                state.masks.count ? @"tooltip-render-masked" : @"tooltip-mask-unavailable" query:nil preview:nil];
+                state.gate.masks.count ? @"tooltip-waiting-behind-primed-mask" : @"tooltip-mask-unavailable" query:nil preview:nil];
         }
-        SetTooltipMaskAlpha(state, 0);
+        [state.gate showWithAlpha:0];
         state.waiting = YES;
         return;
     }
     state.ready = YES;
     if (deferred) {
         [self.deferredFades removeObjectForKey:key];
-        SetTooltipMaskAlpha(state, 1);
+        [state.gate showWithAlpha:1];
         deferred.start(controller, deferred.method);
         [self record:@"tooltip-native-fade-started" query:nil preview:nil];
-    } else if (state.waiting && state.masks.count) {
+    } else if (state.waiting && state.gate.masks.count) {
         state.revealAt = NSProcessInfo.processInfo.systemUptime;
+        [self record:@"tooltip-single-reveal" query:nil preview:nil];
+    } else {
+        [state.gate showWithAlpha:1];
     }
     state.waiting = NO;
 }
@@ -2396,7 +2455,7 @@ static void SetTooltipMaskAlpha(TooltipPresentation *state, float alpha) {
     if (!state.revealAt) return;
     float elapsed = NSProcessInfo.processInfo.systemUptime - state.revealAt;
     float progress = fminf(1, elapsed / .16f);
-    SetTooltipMaskAlpha(state, 1 - (1 - progress) * (1 - progress));
+    [state.gate showWithAlpha:1 - (1 - progress) * (1 - progress)];
     if (progress == 1) state.revealAt = 0;
 }
 
@@ -2440,6 +2499,7 @@ static void SetTooltipMaskAlpha(TooltipPresentation *state, float alpha) {
 
 - (void)presentDetails:(Object *)parent player:(Object *)player combat:(BOOL)combat {
     NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+    NSMutableSet<NSNumber *> *controllers = [NSMutableSet set];
     ClassInfo *heroType = FindClass("TheBazaar.Tooltips", "HeroLevelTooltipData");
     ClassInfo *hiddenTag = FindClass("BazaarGameShared.Domain.Core.Types", "EHiddenTag");
     ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
@@ -2451,25 +2511,31 @@ static void SetTooltipMaskAlpha(TooltipPresentation *state, float alpha) {
         Object *controller = Get(parent, getters[index]);
         if (!controller) continue;
         NSNumber *key = @((uintptr_t)controller);
+        [controllers addObject:key];
+        TooltipCanvasGate *gate = [self gateForController:controller];
         TooltipDeferredFade *deferred = self.deferredFades[key];
         Object *nativeTooltip = Get(controller, "get_CurrentTooltipData");
         if (deferred && deferred.tooltip && (uintptr_t)nativeTooltip != deferred.tooltip) {
             [self.deferredFades removeObjectForKey:key];
             deferred = nil;
         }
-        if (!deferred && index == 0 && !primaryVisible) continue;
         TooltipPresentation *state = self.presentations[key];
         Object *hider = Get(controller, "get_CanvasHiderComponent");
         Object *label = PassiveText(PassiveEffect(controller));
         BOOL labelActive = BoxedTrue(Get(label, "get_isActiveAndEnabled"));
         BOOL stripActive = BoxedTrue(Get(LevelRewardStrip(controller), "get_activeInHierarchy"));
-        if (!deferred && index != 0 && !(hider ? BoxedTrue(Get(hider, "IsVisible")) : labelActive || stripActive)) continue;
+        BOOL visible = index == 0 ? primaryVisible : hider ? BoxedTrue(Get(hider, "IsVisible")) : labelActive || stripActive;
+        if (!deferred && !visible) {
+            [gate showWithAlpha:0];
+            continue;
+        }
         void *args[] = {controller};
         Object *tooltip = Call(Method(unity.object_get_class(parent), "GetCurrentTooltipDataFromCardTooltipController", 1),
             parent, args, NULL) ?: nativeTooltip;
         if (deferred && nativeTooltip) tooltip = nativeTooltip;
         Object *card = Get(controller, "get_CurrentCard") ?: Get(tooltip, "get_CardInstance");
-        if (state.ready && (state.subject == (uintptr_t)card || state.subject == (uintptr_t)tooltip)) {
+        if (state.ready && state.request == (uintptr_t)tooltip &&
+            (state.subject == (uintptr_t)card || state.subject == (uintptr_t)tooltip)) {
             [seen addObject:key];
             [self advanceReveal:state];
             continue;
@@ -2483,15 +2549,21 @@ static void SetTooltipMaskAlpha(TooltipPresentation *state, float alpha) {
             [TagNames(Get(Get(card, "get_Template"), "get_HiddenTags"), hiddenTag) containsObject:@"Package"]);
         BOOL itemInScope = item && (index == 0 || card == primaryCard);
         BOOL itemWaiting = itemInScope && [self.itemPreviews waitingOnController:primaryController];
-        if (!(level.intValue > 0 || event || package || itemInScope)) continue;
+        if (!(level.intValue > 0 || event || package || itemInScope)) {
+            if (combat || tooltip || card) [gate showWithAlpha:1];
+            continue;
+        }
         uintptr_t subject = (uintptr_t)((levelPlayer || event) && tooltip ? tooltip : card);
         if (!subject) continue;
         [seen addObject:key];
-        if (!state || state.subject != subject) {
+        if (!state || state.subject != subject || state.request != (uintptr_t)tooltip) {
+            [gate showWithAlpha:0];
             [self restoreText:state];
             state = [TooltipPresentation new];
             state.subject = subject;
+            state.request = (uintptr_t)tooltip;
             state.controller = unity.gchandle_new(controller, false);
+            state.gate = gate;
             self.presentations[key] = state;
         }
         if (state.ready) continue;
@@ -2527,6 +2599,9 @@ static void SetTooltipMaskAlpha(TooltipPresentation *state, float alpha) {
     for (NSNumber *key in self.deferredFades.allKeys) {
         if (![seen containsObject:key]) [self.deferredFades removeObjectForKey:key];
     }
+    for (NSNumber *key in self.canvasGates.allKeys) {
+        if (![controllers containsObject:key]) [self.canvasGates removeObjectForKey:key];
+    }
 }
 
 - (void)refresh:(BOOL)background {
@@ -2555,6 +2630,7 @@ static void SetTooltipMaskAlpha(TooltipPresentation *state, float alpha) {
                 if (!candidate) continue;
                 attempted = YES;
                 if (InstallNativeTooltipFade(candidate)) installed = YES;
+                [self gateForController:candidate];
             }
             if (attempted && !self.reportedNativeFadeHook) {
                 self.reportedNativeFadeHook = YES;
