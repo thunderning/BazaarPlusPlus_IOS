@@ -179,8 +179,6 @@ async function loadCatalog() {
   }
 }
 
-$("close").addEventListener("click", () => native?.postMessage({ action: "close" }));
-document.addEventListener("keydown", event => { if (event.key === "Escape") $("close").click(); });
 $("previous").addEventListener("click", () => browse(-1));
 $("next").addEventListener("click", () => browse(1));
 $("include-tiny").addEventListener("click", event => {
