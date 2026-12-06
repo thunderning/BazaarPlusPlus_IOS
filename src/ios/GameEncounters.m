@@ -2045,7 +2045,6 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) uintptr_t request;
 @property(nonatomic) uint32_t openingMark;
 @property(nonatomic) NSString *itemIdentity;
-@property(nonatomic) BOOL sharesPrimaryItem;
 @property(nonatomic) BOOL waiting;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL level;
@@ -2469,6 +2468,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             if (isfinite(seconds)) duration = fmaxf(duration, seconds);
         }
         state.keepUntil = now + fminf(duration, .8f) + .04;
+        if (state.revealAt) [state setEntranceDisplacement:0];
         state.revealAt = 0;
         [self record:@"tooltip-keeping-content-through-exit" query:nil preview:nil];
     }
@@ -2524,7 +2524,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         deferred.start(controller, deferred.method);
         startedNativeFade = YES;
     }
-    if (concealed && !state.sharesPrimaryItem) {
+    // The mobile item panel already slides in through the game's fade animator.
+    // Once the preview is laid out, let that animation move the entire panel.
+    if (state.itemIdentity) {
+        [state.gate showWithAlpha:1];
+        if (concealed) [self record:startedNativeFade ? @"tooltip-item-native-entrance-after-layout" :
+            @"tooltip-item-unmasked-after-layout" query:nil preview:nil];
+    } else if (concealed) {
         Object *scroll = Get(controller, "get_MobileSecondaryTooltipScrollRect") ?:
             Field(controller, "_mobileSecondaryTooltipScrollRect");
         Object *rect = Get(scroll, "get_transform");
@@ -2637,7 +2643,6 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *primaryCard = Get(primaryController, "get_CurrentCard") ?:
         Get(Get(primaryController, "get_CurrentTooltipData"), "get_CardInstance");
     NSString *primaryIdentity = TooltipItemIdentity(primaryCard, itemType);
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     const char *getters[] = {"get_CardTooltipController", "get_SecondaryCardTooltipController", "get_AuxiliaryTooltipController"};
     for (size_t index = 0; parent && index < sizeof(getters) / sizeof(*getters); index++) {
         Object *controller = Get(parent, getters[index]);
@@ -2664,7 +2669,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                 continue;
             }
             [gate showWithAlpha:0];
-            if (state.itemIdentity && state.keepUntil) {
+            if (state.itemIdentity && state.keepUntil && (nativeTooltip || nativeCard)) {
                 [self restoreText:state];
                 state.rendered = nil;
                 [seen addObject:key];
@@ -2681,12 +2686,11 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         BOOL sameItem = [state.itemIdentity isEqual:itemIdentity];
         BOOL sameRequest = state.request == (uintptr_t)tooltip &&
             (state.subject == (uintptr_t)card || state.subject == (uintptr_t)tooltip);
-        BOOL closingItem = state.keepUntil && (state.itemIdentity || itemIdentity);
         BOOL previousOpen = state.keepUntil && (sameItem || sameRequest) && state.openingMark == openingMark && !deferred;
-        // Native tooltip data can survive the exit animation. Wait for an opening before reusing its controller.
-        if (previousOpen || (closingItem && now < state.keepUntil)) {
-            if (closingItem || now < state.keepUntil) [seen addObject:key];
-            if (!previousOpen || ![self keepClosingPresentation:state controller:controller]) {
+        if (previousOpen) {
+            BOOL showsExit = [self keepClosingPresentation:state controller:controller];
+            if (showsExit || state.itemIdentity) [seen addObject:key];
+            if (!showsExit) {
                 [gate showWithAlpha:0];
                 [self restoreText:state];
                 state.rendered = nil;
@@ -2730,7 +2734,6 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             state.request = (uintptr_t)tooltip;
             state.openingMark = openingMark;
             state.itemIdentity = itemIdentity;
-            state.sharesPrimaryItem = itemInScope && index != 0;
             state.controller = unity.gchandle_new(controller, false);
             state.gate = gate;
             self.presentations[key] = state;
@@ -2818,8 +2821,6 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
     NSString *primaryIdentity = TooltipItemIdentity(primaryCard, itemType);
     BOOL sameItem = [primaryState.itemIdentity isEqual:primaryIdentity];
-    BOOL queuedItem = primaryVisible && primaryState.keepUntil > now && (primaryIdentity || primaryState.itemIdentity) &&
-        (deferred || !sameItem || primaryState.openingMark != TooltipOpeningMark(primary));
     BOOL closePending = !deferred && (!primaryVisible || (!primaryData && !primaryCard));
     if (primaryState.keepUntil && !deferred && primaryState.openingMark == TooltipOpeningMark(primary) &&
         (sameItem || primaryState.subject == (uintptr_t)primaryCard || primaryState.request == (uintptr_t)primaryData)) {
@@ -2827,13 +2828,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     }
     BOOL keepsItem = closePending && [self keepClosingPresentation:primaryState controller:primary];
     if (keepsItem && !self.itemPreviews.keepingExitContent) [self.itemPreviews keepUpgradeValuesOnController:primary];
-    self.itemPreviews.keepingExitContent = keepsItem || queuedItem;
+    self.itemPreviews.keepingExitContent = keepsItem;
     if (closePending && !keepsItem) {
         [primaryState.gate showWithAlpha:0];
         primary = NULL;
         primaryCard = NULL;
     }
-    if (!keepsItem && !queuedItem && (background || self.itemController != (uintptr_t)primary || self.itemCard != (uintptr_t)primaryCard)) {
+    if (!keepsItem && (background || self.itemController != (uintptr_t)primary || self.itemCard != (uintptr_t)primaryCard)) {
         self.itemController = (uintptr_t)primary;
         self.itemCard = (uintptr_t)primaryCard;
         [self.itemPreviews updateWithData:data role:combat ? nil : role run:run player:player controller:primary
