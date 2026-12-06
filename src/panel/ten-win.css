@@ -18,7 +18,11 @@
   color: inherit;
   font-size: clamp(15px, 1.9vw, 20px);
 }
-.ten-win-controls { display: flex; align-items: stretch; gap: var(--gap); }
+.ten-win-title, .ten-win-controls, .ten-win-library { display: flex; align-items: stretch; gap: var(--gap); }
+.ten-win-title { min-width: 0; justify-content: space-between; }
+.ten-win-controls { justify-content: flex-end; }
+.ten-win-title button, .ten-win-library button { white-space: nowrap; }
+.ten-win-overview { display: grid; grid-template-rows: minmax(44px, 1fr) minmax(0, 2fr); min-width: 0; }
 #library-status {
   flex: 1;
   align-content: center;
@@ -36,7 +40,7 @@
   background: transparent;
   color: inherit;
 }
-.ten-win-plate:active { border-image-source: url("art/control-selected.png"); }
+.ten-win-plate:active, .ten-win-plate[aria-pressed="true"] { border-image-source: url("art/control-selected.png"); }
 .ten-win-plate:disabled { opacity: .49; cursor: default; }
 #close { width: clamp(44px, 29%, 68px); font-size: 28px; line-height: 1; }
 .ten-win-tray {

@@ -11,9 +11,11 @@
 </head>
 <body>
   <main id="ten-win">
-    <h1 id="title">十胜推荐</h1>
+    <div class="ten-win-title">
+      <h1 id="title">十胜推荐</h1>
+      <button class="ten-win-plate" id="include-tiny" type="button" aria-pressed="true" disabled>包含 Tiny</button>
+    </div>
     <div class="ten-win-controls">
-      <p id="library-status" role="status">正在读取阵容库</p>
       <button class="ten-win-plate" id="close" type="button" aria-label="关闭">×</button>
     </div>
     <section class="ten-win-tray" id="recommendation" aria-label="推荐阵容">
@@ -22,7 +24,13 @@
         <div id="build" class="ten-win-cards" hidden></div>
       </div>
     </section>
-    <div id="stats" aria-live="polite"></div>
+    <aside class="ten-win-overview">
+      <div class="ten-win-library">
+        <p id="library-status" role="status">正在读取阵容库</p>
+        <button class="ten-win-plate" id="refresh-library" type="button" disabled>更新</button>
+      </div>
+      <div id="stats" aria-live="polite"></div>
+    </aside>
     <section class="ten-win-tray" id="inventory" aria-label="当前区域物品">
       <div class="ten-win-scroll">
         <p id="empty-region" hidden></p>

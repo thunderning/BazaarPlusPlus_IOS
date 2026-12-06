@@ -4,6 +4,7 @@
 
 static NSString *const CatalogScheme = @"bpp-catalog";
 static NSString *const CatalogHost = @"panel";
+static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
 
 @interface CatalogServer ()
 @property(nonatomic, readonly) NSString *directory;
@@ -12,8 +13,21 @@ static NSString *const CatalogHost = @"panel";
 @end
 
 @implementation CatalogServer {
-    NSMapTable<id<WKURLSchemeTask>, NSOperation *> *_tasks;
+    NSMapTable<id<WKURLSchemeTask>, id> *_tasks;
     NSOperationQueue *_artRequests;
+}
+
+- (NSURL *)tenWinCacheURL {
+    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
+        inDomains:NSUserDomainMask].firstObject;
+    return [caches URLByAppendingPathComponent:@"BPPTenWinCorpus.json"];
+}
+
+- (void)saveTenWinCorpus:(NSString *)corpus {
+    NSData *data = [corpus dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data.length || data.length > TenWinCorpusLimit) return;
+    if (![data writeToURL:self.tenWinCacheURL atomically:YES])
+        NSLog(@"BPP ten-win corpus cache could not be written");
 }
 
 - (instancetype)initWithDirectory:(NSString *)directory {
@@ -62,6 +76,12 @@ static NSString *const CatalogHost = @"panel";
 }
 
 - (void)serve:(id<WKURLSchemeTask>)task path:(NSString *)relative {
+    if ([relative isEqual:@"cached-ten-win.json"]) {
+        NSData *body = [NSData dataWithContentsOfURL:self.tenWinCacheURL options:NSDataReadingMappedIfSafe error:nil];
+        if (body.length > TenWinCorpusLimit) body = nil;
+        [self complete:task status:body ? 200 : 404 type:@"application/json" body:body revision:nil databaseTime:nil];
+        return;
+    }
     if ([relative isEqual:@"current-encounters.json"]) {
         NSString *revision = nil;
         NSData *body = [self.catalog encountersAfterRevision:[task.request valueForHTTPHeaderField:@"X-Encounter-Revision"]
@@ -106,6 +126,20 @@ static NSString *const CatalogHost = @"panel";
 
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
     NSString *relative = [self relativePathForRequest:task.request];
+    if ([relative isEqual:@"remote-ten-win.json"]) {
+        NSURL *url = [NSURL URLWithString:@"https://cdn.bazaarplusplus.com/metrics/v6/builds/latest.json"];
+        NSURLRequest *request = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10];
+        NSURLSessionDataTask *load = [NSURLSession.sharedSession dataTaskWithRequest:request
+            completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (id)response : nil;
+                BOOL valid = !error && http.statusCode == 200 && data.length > 0 && data.length <= TenWinCorpusLimit;
+                [self complete:task status:valid ? 200 : 502 type:@"application/json"
+                    body:valid ? data : nil revision:nil databaseTime:nil];
+            }];
+        [_tasks setObject:load forKey:task];
+        [load resume];
+        return;
+    }
     NSBlockOperation *load = [NSBlockOperation blockOperationWithBlock:^{
         if (relative) [self serve:task path:relative];
         else [self complete:task status:404 type:@"text/plain" body:nil revision:nil databaseTime:nil];

@@ -13,6 +13,7 @@
        .NET browser builds omit compatibility normalization data. -->
   <ItemGroup>
     <Compile Include="$(Core)/Cards/*.cs" />
+    <Compile Include="$(Core)/Cards/ItemBoards/BppItemBoardSpan.cs" />
     <Compile Include="$(Core)/Game/CollectionPanel/**/*.cs"
              Exclude="$(Core)/Game/CollectionPanel/Data/CollectionCatalogCache*.cs;$(Core)/Game/CollectionPanel/Data/CollectionCardSearch.cs" />
     <Compile Include="$(Core)/GameState/EncounterIdsSnapshot.cs;$(Core)/GameState/TheDragonsHeroId.cs;$(Core)/GameState/GameDataDayTierTable.cs" />

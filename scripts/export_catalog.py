@@ -26,7 +26,7 @@ TOOLTIP_ICONS = {
     "Ammo", "Burn", "Charge", "Cooldown", "CritChance", "CurrencyGem", "Damage", "Destroy", "Freeze",
     "Fusion", "Haste", "Health", "Lifesteal", "Multicast", "Poison", "Regen", "Shield", "Slowness",
 }
-SHORTCUT_GLYPH = "bazaarplusplus-mod/src/BazaarPlusPlus/Resources/DockButtons/collection-panel-icon.png"
+DOCK_ART = "bazaarplusplus-mod/src/BazaarPlusPlus/Resources/DockButtons"
 TOUCH_PLATES = "bazaarplusplus-mod/src/BazaarPlusPlus/Resources/HistoryPanel"
 
 
@@ -130,11 +130,13 @@ def export_shortcut(source, upstream, output):
     for name in ("Btn_Rnd_Center_Trans_Active_TUI", "Btn_Rnd_Frame_TUI"):
         image = sprites[name].read().image.convert("RGBA").resize(button.size, Image.Resampling.LANCZOS)
         button.alpha_composite(image)
-    icon = subprocess.check_output(["git", "-C", str(upstream), "show", "HEAD:" + SHORTCUT_GLYPH])
-    glyph = Image.open(io.BytesIO(icon)).convert("RGBA")
-    glyph.thumbnail((80, 80), Image.Resampling.LANCZOS)
-    button.alpha_composite(glyph, ((button.width - glyph.width) // 2, (button.height - glyph.height) // 2))
-    button.save(output / "catalog-shortcut.png")
+    for shortcut, name in (("catalog", "collection-panel"), ("ten-win", "ten-win-builds")):
+        icon = subprocess.check_output(["git", "-C", str(upstream), "show", f"HEAD:{DOCK_ART}/{name}-icon.png"])
+        glyph = Image.open(io.BytesIO(icon)).convert("RGBA")
+        glyph.thumbnail((80, 80), Image.Resampling.LANCZOS)
+        composite = button.copy()
+        composite.alpha_composite(glyph, ((button.width - glyph.width) // 2, (button.height - glyph.height) // 2))
+        composite.save(output / f"{shortcut}-shortcut.png")
 
 
 def extract_art(ipa, rows, identities, output, upstream):

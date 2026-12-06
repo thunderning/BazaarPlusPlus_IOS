@@ -102,6 +102,28 @@ static const CGFloat CatalogShortcutArtwork = 32;
     return button;
 }
 
+- (UIButton *)shortcut:(NSString *)resource title:(NSString *)title action:(SEL)action {
+    NSString *artPath = [NSBundle.mainBundle pathForResource:resource ofType:@"png" inDirectory:@"BPPCatalog"];
+    UIImage *art = artPath ? [UIImage imageWithContentsOfFile:artPath] : nil;
+    UIButton *button = [self button:art ? @"" : title action:action];
+    button.accessibilityLabel = title;
+    button.layer.cornerRadius = 22;
+    if (art) {
+        button.backgroundColor = UIColor.clearColor;
+        button.layer.borderWidth = 0;
+        UIImageView *visual = [[UIImageView alloc] initWithImage:art];
+        visual.translatesAutoresizingMaskIntoConstraints = NO;
+        [button addSubview:visual];
+        [NSLayoutConstraint activateConstraints:@[
+            [visual.centerXAnchor constraintEqualToAnchor:button.centerXAnchor],
+            [visual.centerYAnchor constraintEqualToAnchor:button.centerYAnchor],
+            [visual.widthAnchor constraintEqualToConstant:CatalogShortcutArtwork],
+            [visual.heightAnchor constraintEqualToAnchor:visual.widthAnchor],
+        ]];
+    }
+    return button;
+}
+
 - (void)attach:(UIWindow *)window {
     if (self.window == window && self.entry.superview == window) {
         if (!self.entry.hidden) {
@@ -114,29 +136,9 @@ static const CGFloat CatalogShortcutArtwork = 32;
     [self.entry removeFromSuperview];
     [self.tenWinEntry removeFromSuperview];
     self.window = window;
-    NSString *artPath = [NSBundle.mainBundle pathForResource:@"catalog-shortcut" ofType:@"png" inDirectory:@"BPPCatalog"];
-    UIImage *art = artPath ? [UIImage imageWithContentsOfFile:artPath] : nil;
-    self.entry = [self button:art ? @"" : @"图鉴" action:@selector(open)];
-    self.entry.hidden = self.itemTooltipVisible;
-    self.entry.accessibilityLabel = @"图鉴";
-    self.entry.layer.cornerRadius = 22;
-    if (art) {
-        self.entry.backgroundColor = UIColor.clearColor;
-        self.entry.layer.borderWidth = 0;
-        UIImageView *visual = [[UIImageView alloc] initWithImage:art];
-        visual.translatesAutoresizingMaskIntoConstraints = NO;
-        [self.entry addSubview:visual];
-        [NSLayoutConstraint activateConstraints:@[
-            [visual.centerXAnchor constraintEqualToAnchor:self.entry.centerXAnchor],
-            [visual.centerYAnchor constraintEqualToAnchor:self.entry.centerYAnchor],
-            [visual.widthAnchor constraintEqualToConstant:CatalogShortcutArtwork],
-            [visual.heightAnchor constraintEqualToAnchor:visual.widthAnchor],
-        ]];
-    }
+    self.entry = [self shortcut:@"catalog-shortcut" title:@"图鉴" action:@selector(open)];
+    self.tenWinEntry = [self shortcut:@"ten-win-shortcut" title:@"十胜推荐" action:@selector(openTenWin)];
     [window addSubview:self.entry];
-    self.tenWinEntry = [self button:@"十胜" action:@selector(openTenWin)];
-    self.tenWinEntry.accessibilityLabel = @"十胜推荐";
-    self.tenWinEntry.layer.cornerRadius = 22;
     [window addSubview:self.tenWinEntry];
     [self updateShortcuts];
     UILayoutGuide *safe = window.safeAreaLayoutGuide;
@@ -207,8 +209,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.web.scrollView.bounces = NO;
     [self updateShortcuts];
     [self.window addSubview:self.web];
-    self.loadingBack = [self button:@"返回" action:@selector(close)];
-    [self.window addSubview:self.loadingBack];
+    if (!tenWin) [self showLoadingBack];
     self.loadingStatus = [UILabel new];
     self.loadingStatus.textColor = UIColor.whiteColor;
     self.loadingStatus.backgroundColor = self.web.backgroundColor;
@@ -222,15 +223,25 @@ static const CGFloat CatalogShortcutArtwork = 32;
         [self.web.bottomAnchor constraintEqualToAnchor:self.window.bottomAnchor],
         [self.web.leadingAnchor constraintEqualToAnchor:self.window.leadingAnchor],
         [self.web.trailingAnchor constraintEqualToAnchor:self.window.trailingAnchor],
-        [self.loadingBack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-        [self.loadingBack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-        [self.loadingBack.widthAnchor constraintEqualToConstant:62],
-        [self.loadingBack.heightAnchor constraintEqualToConstant:44],
         [self.loadingStatus.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
         [self.loadingStatus.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
         [self.loadingStatus.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:.8],
     ]];
     [self.web loadRequest:[NSURLRequest requestWithURL:self.page]];
+}
+
+- (void)showLoadingBack {
+    if (self.loadingBack) return;
+    self.loadingBack = [self button:self.tenWinRun ? @"×" : @"返回" action:@selector(close)];
+    self.loadingBack.accessibilityLabel = self.tenWinRun ? @"关闭" : @"返回";
+    [self.window addSubview:self.loadingBack];
+    UILayoutGuide *safe = self.window.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.loadingBack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [self.loadingBack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+        [self.loadingBack.widthAnchor constraintEqualToConstant:62],
+        [self.loadingBack.heightAnchor constraintEqualToConstant:44],
+    ]];
 }
 
 - (void)recordTenWin:(NSDictionary *)query {
@@ -296,8 +307,10 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    if (webView == self.web && error.code != NSURLErrorCancelled)
+    if (webView == self.web && error.code != NSURLErrorCancelled) {
         [self showLoadStatus:[NSString stringWithFormat:@"%@页面未能打开 (%@ %ld)", self.pageTitle, error.domain, (long)error.code]];
+        [self showLoadingBack];
+    }
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)navigation
@@ -305,7 +318,10 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     NSURLResponse *response = navigation.response;
     if (navigation.isForMainFrame && [response isKindOfClass:NSHTTPURLResponse.class] &&
         ((NSHTTPURLResponse *)response).statusCode != 200) {
-        if (webView == self.web) [self showLoadStatus:[self.pageTitle stringByAppendingString:@"页面资源无法读取"]];
+        if (webView == self.web) {
+            [self showLoadStatus:[self.pageTitle stringByAppendingString:@"页面资源无法读取"]];
+            [self showLoadingBack];
+        }
         decisionHandler(WKNavigationResponsePolicyCancel);
         return;
     }
@@ -329,9 +345,9 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     if (self.tenWinRun) {
         if ([payload[@"action"] isEqual:@"close"]) {
             [self close];
-        } else if ([payload[@"action"] isEqual:@"ready"]) {
-            [self.loadingBack removeFromSuperview];
-            self.loadingBack = nil;
+        } else if ([payload[@"action"] isEqual:@"cacheTenWin"] &&
+                   [payload[@"corpus"] isKindOfClass:NSString.class]) {
+            [self.server saveTenWinCorpus:payload[@"corpus"]];
         } else if ([payload[@"action"] isEqual:@"tenWinQuery"] &&
                    [payload[@"query"] isKindOfClass:NSDictionary.class]) {
             [self recordTenWin:payload[@"query"]];

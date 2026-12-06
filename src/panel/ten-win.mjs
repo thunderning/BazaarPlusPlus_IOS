@@ -1,4 +1,3 @@
-import { dotnet } from "./_framework/dotnet.js";
 import { cardArt } from "./card-art.mjs";
 import { catalogRevision, liveCatalog, readCurrentCatalog } from "./catalog-data.mjs";
 
@@ -19,6 +18,7 @@ let catalog, rows, core, corpus;
 let region = "board";
 let matches = [];
 let rank = 0;
+let includeTiny = true;
 
 function make(tag, className, text) {
   const element = document.createElement(tag);
@@ -131,9 +131,9 @@ function renderBuild() {
 function match() {
   rank = 0;
   const ids = [...selected];
-  matches = JSON.parse(core.MatchTenWin(JSON.stringify(ids)));
+  matches = JSON.parse(core.MatchTenWin(JSON.stringify(ids), includeTiny));
   renderBuild();
-  native?.postMessage({ action: "tenWinQuery", query: { selected: ids, matches, corpus, region } });
+  native?.postMessage({ action: "tenWinQuery", query: { selected: ids, matches, corpus, region, includeTiny } });
 }
 
 function browse(step) {
@@ -145,6 +145,26 @@ async function read(resource) {
   const response = await fetch(resource);
   if (!response.ok) throw new Error(`Unable to load ${resource} (${response.status})`);
   return response;
+}
+
+async function refreshLibrary() {
+  const button = $("refresh-library");
+  button.disabled = true;
+  $("library-status").textContent = "正在更新…";
+  try {
+    const data = await (await read("./remote-ten-win.json")).text();
+    const updated = core.RefreshTenWin(data);
+    if (updated) {
+      corpus = JSON.parse(updated);
+      match();
+      native?.postMessage({ action: "cacheTenWin", corpus: data });
+    }
+    $("library-status").textContent = updated ? "阵容库已更新" : "阵容库已是最新";
+  } catch {
+    $("library-status").textContent = "更新失败，可重试";
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function loadCatalog() {
@@ -163,6 +183,12 @@ $("close").addEventListener("click", () => native?.postMessage({ action: "close"
 document.addEventListener("keydown", event => { if (event.key === "Escape") $("close").click(); });
 $("previous").addEventListener("click", () => browse(-1));
 $("next").addEventListener("click", () => browse(1));
+$("include-tiny").addEventListener("click", event => {
+  includeTiny = !includeTiny;
+  event.currentTarget.setAttribute("aria-pressed", String(includeTiny));
+  match();
+});
+$("refresh-library").addEventListener("click", refreshLibrary);
 $("cycle-region").addEventListener("click", () => {
   region = regionOrder[(regionOrder.indexOf(region) + 1) % regionOrder.length];
   renderInventory();
@@ -170,25 +196,37 @@ $("cycle-region").addEventListener("click", () => {
 if (run.hero) $("title").textContent = `${heroes[run.hero] ?? run.hero} · 十胜推荐`;
 
 try {
-  let runtime, data;
-  [runtime, data, catalog] = await Promise.all([
-    dotnet.create(), read("./ten-win-builds.json").then(response => response.text()), loadCatalog(),
+  let runtime, data, cached;
+  [runtime, data, catalog, cached] = await Promise.all([
+    import("./_framework/dotnet.js").then(({ dotnet }) => dotnet.create()),
+    read("./ten-win-builds.json").then(response => response.text()), loadCatalog(),
+    native ? read("./cached-ten-win.json").then(response => response.text()).catch(() => null) : null,
   ]);
   rows = new Map(catalog.cards.map(card => [card.id, card]));
   runtime.setModuleImports("catalogUnicode", { normalizeNfkc: value => value.normalize("NFKC") });
   const assembly = runtime.getConfig().mainAssemblyName;
   const exports = await runtime.getAssemblyExports(assembly);
   await runtime.runMain(assembly, []);
-  corpus = JSON.parse(exports.BazaarCatalog.Program.OpenTenWin(data, JSON.stringify(run)));
   core = exports.BazaarCatalog.Program;
+  const templateSizes = Object.fromEntries(catalog.cards.filter(card => card.type === "Item")
+    .map(card => [card.id, card.size]));
+  corpus = JSON.parse(core.OpenTenWin(data, JSON.stringify(run), JSON.stringify(templateSizes)));
+  if (cached) {
+    try {
+      const updated = core.RefreshTenWin(cached);
+      if (updated) corpus = JSON.parse(updated);
+    } catch {
+      // A stale-format cache can be left behind by another build.
+    }
+  }
   $("library-status").textContent = "阵容库已就绪";
   $("cycle-region").disabled = false;
+  $("include-tiny").disabled = false;
+  $("refresh-library").disabled = false;
   renderInventory();
   match();
 } catch (error) {
   $("library-status").textContent = "阵容库未加载";
   $("guidance").textContent = "十胜推荐加载失败，请关闭后重试。";
   console.error(error);
-} finally {
-  native?.postMessage({ action: "ready" });
 }
