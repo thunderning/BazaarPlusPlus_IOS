@@ -244,6 +244,8 @@ static BOOL ToggleOn(PreviewSwitch control) {
     return content && Target(_content) == content;
 }
 
+- (BOOL)hasLayout { return _width > 0; }
+
 - (BOOL)upgradeOn { return ToggleOn(_upgrade); }
 - (BOOL)enchantOn { return ToggleOn(_enchant); }
 - (void)setUpgradeOn:(BOOL)on { bool value = on; SetValue(Target(_upgrade.control), "SetIsOnWithoutNotify", &value); }

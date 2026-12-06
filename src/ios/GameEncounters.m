@@ -458,7 +458,6 @@ static BOOL WriteText(Object *controller, NSString *text) {
     Object *rect = Get(controller, "get_PositioningRectTransform") ?: Get(controller, "get_TooltipRectTransform");
     if (rect) {
         void *rectArgs[] = {rect};
-        Call(Method(FindClass("UnityEngine", "Canvas"), "ForceUpdateCanvases", 0), NULL, NULL, NULL);
         Call(Method(FindClass("TheBazaar.Utilities", "TempoUIUtility"), "ForceRebuildRecursive", 1), NULL, rectArgs, NULL);
         Call(Method(unity.object_get_class(controller), "KeepTooltipWithinBounds", 0), controller, NULL, NULL);
     }
@@ -1045,7 +1044,7 @@ static BOOL SettingsSetObjectField(Object *target, const char *name, Object *val
     return unity.field_get_value_object(field, target) == value;
 }
 
-static BOOL SettingsAppendSection(Object *spy, Object *navigation, Object *section) {
+static BOOL SettingsInsertSection(Object *spy, Object *navigation, Object *section, Object *nextSection) {
     Object *entries = Field(spy, "_entries");
     ClassInfo *entryType = entries ? game.class_get_element_class(unity.object_get_class(entries)) : NULL;
     if (!entryType || game.class_is_valuetype(entryType)) return NO;
@@ -1058,8 +1057,12 @@ static BOOL SettingsAppendSection(Object *spy, Object *navigation, Object *secti
     if (!SettingsSetObjectField(entry, "NavButtonRoot", navigation) ||
         !SettingsSetObjectField(entry, "SectionRoot", section)) return NO;
     Object *const *items = (void *)((uint8_t *)entries + unity.array_object_header_size());
+    int32_t insertAt = (int32_t)count;
+    for (int32_t i = 0; nextSection && i < (int32_t)count; i++) {
+        if (Field(items[i], "SectionRoot") == nextSection) { insertAt = i; break; }
+    }
     for (int32_t i = 0; i <= (int32_t)count; i++) {
-        void *args[] = {i == (int32_t)count ? entry : items[i], &i};
+        void *args[] = {i == insertAt ? entry : items[i - (i > insertAt)], &i};
         BOOL success = NO;
         Call(setElement, expanded, args, &success);
         if (!success) return NO;
@@ -1088,6 +1091,37 @@ static NSString *SettingsResetToggle(Object *toggle, bool on) {
     Call(Method(unity.object_get_class(toggle), "set_group", 1), toggle, noGroup, NULL);
     SetProperty(toggle, "SetIsOnWithoutNotify", &on);
     return nil;
+}
+
+static void SettingsMoveBefore(Object *transform, Object *next) {
+    if (!transform || !next || Get(transform, "get_parent") != Get(next, "get_parent")) return;
+    int32_t index = BoxedInteger(Get(next, "GetSiblingIndex")).intValue;
+    SetProperty(transform, "SetSiblingIndex", &index);
+}
+
+static float SettingsScrollTarget(Object *scroll, Object *section) {
+    Object *content = Get(scroll, "get_content");
+    Object *contentRect = Get(content, "get_rect");
+    Object *viewRect = Get(Get(scroll, "get_viewport"), "get_rect");
+    Object *sectionRect = Get(section, "get_rect");
+    if (!contentRect || !viewRect || !sectionRect) return 0;
+    float contentBounds[4], viewBounds[4], sectionBounds[4];
+    memcpy(contentBounds, unity.object_unbox(contentRect), sizeof(contentBounds));
+    memcpy(viewBounds, unity.object_unbox(viewRect), sizeof(viewBounds));
+    memcpy(sectionBounds, unity.object_unbox(sectionRect), sizeof(sectionBounds));
+    float extent = contentBounds[3] - viewBounds[3];
+    if (extent <= 0) return 1;
+    float point[] = {0, sectionBounds[1] + sectionBounds[3], 0};
+    ClassInfo *transform = FindClass("UnityEngine", "Transform");
+    ClassInfo *vector = FindClass("UnityEngine", "Vector3");
+    void *args[] = {point};
+    Object *world = Call(Overload(transform, "TransformPoint", 1, 0, vector), section, args, NULL);
+    if (!world) return 0;
+    memcpy(point, unity.object_unbox(world), sizeof(point));
+    Object *local = Call(Overload(transform, "InverseTransformPoint", 1, 0, vector), content, args, NULL);
+    if (!local) return 0;
+    float offset = contentBounds[1] + contentBounds[3] - ((const float *)unity.object_unbox(local))[1];
+    return fminf(1, fmaxf(0, 1 - offset / extent));
 }
 
 static void SettingsLabels(Object *root, NSString *text) {
@@ -1207,13 +1241,15 @@ static void SettingsLabels(Object *root, NSString *text) {
     _navigation = unity.gchandle_new(navToggle, false);
     _setting = unity.gchandle_new(toggle, false);
     _scroll = unity.gchandle_new(scroll, false);
-    int32_t index = 1;
-    SetProperty(nav, "SetSiblingIndex", &index);
+    Object *mobileSection = SettingsFindTransform(content, "Sec_Mobile");
+    Object *mobileNavigation = SettingsFindTransform(Get(nav, "get_parent"), "Btn_Mobile");
+    SettingsMoveBefore(nav, mobileNavigation);
+    SettingsMoveBefore(section, mobileSection);
     bool active = true;
     SetProperty(Get(section, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(nav, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(row, "get_gameObject"), "SetActive", &active);
-    _nativeNavigation = SettingsAppendSection(spy, nav, section);
+    _nativeNavigation = SettingsInsertSection(spy, nav, section, mobileSection);
     [self record:_nativeNavigation ? @"settings-mounted-native-scroll-spy" : @"settings-mounted-manual-scroll"];
     void *layoutArgs[] = {content};
     Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1), NULL, layoutArgs, NULL);
@@ -1255,12 +1291,12 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *scroll = unity.gchandle_get_target(_scroll);
     BOOL selected = BoxedTrue(Get(nav, "get_isOn"));
     if (!_nativeNavigation && selected && !_selected) {
-        float end = 0;
+        float end = SettingsScrollTarget(scroll, section);
         Get(scroll, "StopMovement");
         SetProperty(scroll, "set_verticalNormalizedPosition", &end);
     } else if (!_nativeNavigation && selected) {
         Object *position = Get(scroll, "get_verticalNormalizedPosition");
-        if (position && *(const float *)unity.object_unbox(position) > .025f) {
+        if (position && fabsf(*(const float *)unity.object_unbox(position) - SettingsScrollTarget(scroll, section)) > .025f) {
             bool off = false;
             SetProperty(nav, "SetIsOnWithoutNotify", &off);
             selected = NO;
@@ -1284,6 +1320,47 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
         @"template": TemplateID(Get(card, "get_TemplateId")) ?: @""};
 }
 
+static NSArray *ItemPreviewInventoryState(Object *player) {
+    ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    ClassInfo *skillType = FindClass("BazaarGameClient.Domain.Models.Cards", "SkillCard");
+    NSArray *groups = @[
+        CardsIn(Get(Get(player, "get_Hand"), "GetItems"), itemType) ?: @[],
+        CardsIn(Get(Get(player, "get_Stash"), "GetItems"), itemType) ?: @[],
+        CardsIn(Get(player, "get_Skills"), skillType) ?: @[]
+    ];
+    NSMutableArray *inventory = [NSMutableArray array];
+    for (NSArray<NSValue *> *group in groups) {
+        NSMutableArray *cards = [NSMutableArray array];
+        for (NSValue *entry in group) {
+            Object *card = entry.pointerValue;
+            Object *socket = Get(card, "get_LeftSocketId");
+            Object *attributes = Get(card, "get_Attributes");
+            [cards addObject:@[
+                ItemInstanceID(card) ?: [NSString stringWithFormat:@"%p", card],
+                EnumName(Get(card, "get_Tier")) ?: @"",
+                EnumName(Get(card, "get_Enchantment")) ?: @"",
+                ManagedString(socket) ?: TemplateID(socket) ?: BoxedInteger(socket) ?: @"",
+                @((uintptr_t)attributes), BoxedInteger(Field(attributes, "_version")) ?: @0
+            ]];
+        }
+        [inventory addObject:cards];
+    }
+    return inventory;
+}
+
+@interface ItemUpgradeWork : NSObject
+@property(nonatomic) GCHandle card;
+@property(nonatomic) NSDictionary *key;
+@property(nonatomic) NSDictionary *context;
+@property(nonatomic) NSDictionary *input;
+@property(nonatomic) NSString *nextTier;
+@property(nonatomic, weak) WKWebView *worker;
+@end
+
+@implementation ItemUpgradeWork
+- (void)dealloc { if (_card) unity.gchandle_free(_card); }
+@end
+
 @interface ItemPreviews : NSObject
 @property(nonatomic) ItemPreviewView *view;
 @property(nonatomic, weak) WKWebView *sceneWorker;
@@ -1291,17 +1368,16 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
 @property(nonatomic) NSDictionary *scene;
 @property(nonatomic) NSTimeInterval sceneRetry;
 @property(nonatomic) NSUInteger sceneGeneration;
-@property(nonatomic) NSUInteger itemGeneration;
 @property(nonatomic) BOOL scenePending;
 @property(nonatomic) uintptr_t runIdentity;
 @property(nonatomic) GCHandle item;
 @property(nonatomic) GCHandle tooltipController;
+@property(nonatomic) uintptr_t intendedController;
 @property(nonatomic) GCHandle previewCardController;
 @property(nonatomic) BOOL ownsNativeUpgrade;
 @property(nonatomic) NSString *itemKey;
 @property(nonatomic) NSMutableDictionary<NSString *, NSNumber *> *upgradeOverrides;
 @property(nonatomic) NSMutableDictionary<NSString *, NSNumber *> *enchantOverrides;
-@property(nonatomic) BOOL upgradePending;
 @property(nonatomic) BOOL upgradeShown;
 @property(nonatomic) BOOL enchantShown;
 @property(nonatomic) BOOL ownItem;
@@ -1322,10 +1398,14 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
 @property(nonatomic) NSUInteger enchantmentIndex;
 @property(nonatomic) dispatch_queue_t enchantmentQueue;
 @property(nonatomic) NSMutableSet<NSString *> *prewarmedItems;
+@property(nonatomic) NSMutableSet<NSString *> *prewarmedUpgrades;
+@property(nonatomic) NSCache<NSDictionary *, NSDictionary *> *upgradeCache;
+@property(nonatomic) NSMutableDictionary<NSDictionary *, ItemUpgradeWork *> *upgradeWork;
 @property(nonatomic) NSArray *enchantmentInventory;
 @property(nonatomic) NSTimeInterval inventoryCheckedAt;
 - (void)updateWithData:(ClassInfo *)data role:(NSString *)role run:(Object *)run
                player:(Object *)player parent:(Object *)parent worker:(WKWebView *)worker;
+- (BOOL)waitingOnController:(Object *)controller;
 - (void)hide;
 @end
 
@@ -1336,6 +1416,10 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
         _enchantmentCache = [NSCache new];
         _enchantmentCache.countLimit = 48;
         _prewarmedItems = [NSMutableSet set];
+        _prewarmedUpgrades = [NSMutableSet set];
+        _upgradeCache = [NSCache new];
+        _upgradeCache.countLimit = 40;
+        _upgradeWork = [NSMutableDictionary dictionary];
         _enchantmentQueue = dispatch_queue_create("bpp.enchantment.presentation", DISPATCH_QUEUE_SERIAL);
     }
     return self;
@@ -1433,6 +1517,7 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
 - (void)prepareInventoryEnchantments:(Object *)player data:(ClassInfo *)data {
     if (self.enchantmentJob) return;
     ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    if (!itemType) return;
     for (NSString *getter in @[@"get_Hand", @"get_Stash"]) {
         for (NSValue *entry in CardsIn(Get(Get(player, getter.UTF8String), "GetItems"), itemType)) {
             Object *card = entry.pointerValue;
@@ -1444,6 +1529,25 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
             [self prepareEnchantment:key card:card template:ItemTemplate(data, card)];
             if (self.enchantmentJob) return;
         }
+    }
+    ClassInfo *stringType = FindClass("System", "String");
+    const MethodInfo *lookup = Overload(data, "GetCard", 1, 0, stringType);
+    if (!lookup || !(game.method_get_flags(lookup, NULL) & 0x10)) return;
+    Object *selection = Get(StaticProperty(data, "CurrentState"), "get_SelectionSet");
+    NSUInteger remaining = 12;
+    for (NSValue *entry in CardsIn(selection, stringType)) {
+        if (!remaining) break;
+        remaining--;
+        void *args[] = {entry.pointerValue};
+        Object *card = Call(lookup, NULL, args, NULL);
+        if (!card || !unity.class_is_assignable_from(itemType, unity.object_get_class(card)) || Get(card, "get_Owner")) continue;
+        NSString *instance = ItemInstanceID(card) ?: [NSString stringWithFormat:@"%p", card];
+        if ([self.prewarmedItems containsObject:instance]) continue;
+        [self.prewarmedItems addObject:instance];
+        NSDictionary *key = [self enchantmentKeyFor:card ownItem:NO];
+        if ([self.enchantmentCache objectForKey:key]) continue;
+        [self prepareEnchantment:key card:card template:ItemTemplate(data, card)];
+        if (self.enchantmentJob) return;
     }
 }
 
@@ -1514,8 +1618,6 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
     self.tooltipController = 0;
     self.item = 0;
     self.itemKey = nil;
-    self.itemGeneration++;
-    self.upgradePending = NO;
     self.upgradeText = nil;
     self.upgradeComparison = nil;
     self.upgradeLines = nil;
@@ -1524,9 +1626,16 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
 }
 
 - (void)present {
-    NSString *upgrade = self.upgradeText ?: (self.upgradePending ? @"正在计算升级效果…" : nil);
-    [self.view showUpgrade:self.upgradeShown ? upgrade : nil
+    [self.view showUpgrade:self.upgradeShown ? self.upgradeText : nil
         enchantment:self.enchantShown ? self.enchantmentText : nil];
+}
+
+- (BOOL)waitingOnController:(Object *)controller {
+    if (self.intendedController != (uintptr_t)controller) return NO;
+    if (!self.view.hasLayout || !self.tooltipController) return YES;
+    return (self.ownItem && self.sceneInput.count && !self.scene) ||
+        (self.enchantShown && !self.enchantmentText) ||
+        (self.upgradeShown && !self.upgradeText && !self.previewCardController);
 }
 
 - (void)applySceneDefaults {
@@ -1558,8 +1667,6 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
         self.sceneWorker = worker;
         self.sceneGeneration++;
         self.scenePending = NO;
-        self.itemGeneration++;
-        self.upgradePending = NO;
         self.upgradeText = nil;
         self.upgradeComparison = nil;
     }
@@ -1583,46 +1690,31 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
         }];
 }
 
-- (void)finishUpgrade:(NSDictionary *)values comparisonFor:(Object *)source template:(Object *)template
-                 next:(Object *)next snapshot:(NSDictionary *)snapshot worker:(WKWebView *)worker
-           generation:(NSUInteger)generation {
-    NSDictionary *comparison = values ? UpgradeComparison(source, template, next, values) : nil;
-    if (!comparison) {
-        self.upgradePending = NO;
-        self.upgradeText = @"暂时无法读取升级效果";
-        [self present];
-        return;
-    }
-    [worker callAsyncJavaScript:@"return await globalThis.formatInlineItemUpgrade(comparison);"
-        arguments:@{@"comparison": comparison} inFrame:nil inContentWorld:WKContentWorld.pageWorld
-        completionHandler:^(id lines, NSError *error) {
-            if (generation != self.itemGeneration || !self.item) return;
-            self.upgradePending = NO;
-            Object *card = unity.gchandle_get_target(self.item);
-            Object *liveTemplate = ItemTemplate(FindClass("TheBazaar", "Data"), card);
-            if (!UpgradeSnapshotMatches(snapshot, comparison[@"to"], card, liveTemplate, Get(card, "GetNextTier")))
-                return;
-            self.upgradeComparison = comparison;
-            self.upgradeLines = !error && [lines isKindOfClass:NSArray.class] ? lines : @[];
-        }];
+- (BOOL)upgradeWorkIsCurrent:(ItemUpgradeWork *)job {
+    return self.upgradeWork[job.key] == job && [self.enchantmentContext isEqual:job.context] &&
+        job.worker && job.worker == self.sceneWorker;
 }
 
-- (void)projectUpgrade:(NSDictionary *)input original:(NSDictionary *)original nextName:(NSString *)nextName
-                worker:(WKWebView *)worker generation:(NSUInteger)generation {
-    [worker callAsyncJavaScript:@"return await globalThis.projectItemUpgrade(values);"
+- (void)finishUpgrade:(ItemUpgradeWork *)job result:(NSDictionary *)result {
+    if ([self upgradeWorkIsCurrent:job] && result) [self.upgradeCache setObject:result forKey:job.key];
+    if (self.upgradeWork[job.key] == job) [self.upgradeWork removeObjectForKey:job.key];
+}
+
+- (void)projectUpgrade:(ItemUpgradeWork *)job input:(NSDictionary *)input {
+    [job.worker callAsyncJavaScript:@"return await globalThis.projectItemUpgrade(values);"
         arguments:@{@"values": input} inFrame:nil inContentWorld:WKContentWorld.pageWorld
         completionHandler:^(id result, NSError *error) {
-            if (generation != self.itemGeneration || !self.item) return;
+            if (![self upgradeWorkIsCurrent:job]) { [self finishUpgrade:job result:nil]; return; }
             ClassInfo *data = FindClass("TheBazaar", "Data");
-            Object *source = unity.gchandle_get_target(self.item);
+            Object *source = unity.gchandle_get_target(job.card);
             Object *base = ItemTemplate(data, source);
             Object *next = Get(source, "GetNextTier");
-            if (!UpgradeSnapshotMatches(original, nextName, source, base, next)) {
-                self.upgradePending = NO;
+            if (!UpgradeSnapshotMatches(job.input, job.nextTier, source, base, next)) {
+                [self finishUpgrade:job result:nil];
                 return;
             }
             NSDictionary *values = !error && [result isKindOfClass:NSDictionary.class] ? result : nil;
-            if (values && input == original) {
+            if (values && input == job.input) {
                 Object *run = StaticProperty(data, "Run");
                 Object *projected = ProjectedItem(source, next, values);
                 NSDictionary *multipliers = projected && run ? AuraMultipliers(source, projected, run, data) : nil;
@@ -1633,35 +1725,83 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
                     [attribute addEntriesFromDictionary:multipliers[name]];
                     revised[name] = attribute;
                 }
-                if (![revised isEqual:input]) {
-                    [self projectUpgrade:revised original:original nextName:nextName worker:worker generation:generation];
-                    return;
-                }
+                if (![revised isEqual:input]) { [self projectUpgrade:job input:revised]; return; }
             }
-            [self finishUpgrade:values comparisonFor:source template:base next:next snapshot:original
-                worker:worker generation:generation];
+            NSDictionary *comparison = values ? UpgradeComparison(source, base, next, values) : nil;
+            if (!comparison) {
+                [self finishUpgrade:job result:(!error ? @{@"text": @"暂时无法读取升级效果"} : nil)];
+                return;
+            }
+            [job.worker callAsyncJavaScript:@"return await globalThis.formatInlineItemUpgrade(comparison);"
+                arguments:@{@"comparison": comparison} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+                completionHandler:^(id lines, NSError *failure) {
+                    if (![self upgradeWorkIsCurrent:job]) { [self finishUpgrade:job result:nil]; return; }
+                    Object *live = unity.gchandle_get_target(job.card);
+                    if (!UpgradeSnapshotMatches(job.input, job.nextTier, live, ItemTemplate(data, live), Get(live, "GetNextTier"))) {
+                        [self finishUpgrade:job result:nil];
+                        return;
+                    }
+                    [self finishUpgrade:job result:failure ? nil :
+                        @{@"comparison": comparison, @"lines": [lines isKindOfClass:NSArray.class] ? lines : @[]}];
+                }];
         }];
 }
 
-- (void)requestUpgrade:(Object *)card template:(Object *)template worker:(WKWebView *)worker {
-    if (!worker || self.upgradeText || self.upgradePending || self.upgradeComparison) return;
+- (void)prepareUpgrade:(Object *)card template:(Object *)template worker:(WKWebView *)worker visible:(BOOL)visible {
+    if (!worker || !card || !template || !self.enchantmentContext || (visible && (self.upgradeText || self.upgradeComparison)))
+        return;
+    NSDictionary *key = EnchantmentSnapshot(card);
+    NSDictionary *result = [self.upgradeCache objectForKey:key];
+    if (result) {
+        if (visible) {
+            self.upgradeText = result[@"text"];
+            self.upgradeComparison = result[@"comparison"];
+            self.upgradeLines = result[@"lines"];
+        }
+        return;
+    }
+    if (self.upgradeWork[key] || self.upgradeWork.count >= (visible ? 2 : 1)) return;
     Object *tier = Get(card, "get_Tier"), *next = Get(card, "GetNextTier");
     NSString *currentName = EnumName(tier), *nextName = EnumName(next);
-    if ([currentName isEqual:@"Diamond"] || [currentName isEqual:@"Legendary"] || [currentName isEqual:nextName]) {
-        self.upgradeText = @"无下一品阶";
+    BOOL maxTier = [currentName isEqual:@"Diamond"] || [currentName isEqual:@"Legendary"] ||
+        (currentName && [currentName isEqual:nextName]);
+    NSDictionary *query = tier && next && !maxTier ? ItemUpgradeQuery(card, template, tier, next) : nil;
+    if (!query || !nextName) {
+        NSString *text = maxTier ? @"无下一品阶" : @"暂时无法读取升级效果";
+        [self.upgradeCache setObject:@{@"text": text} forKey:key];
+        if (visible) self.upgradeText = text;
         return;
     }
-    NSDictionary *query = tier && next ? ItemUpgradeQuery(card, template, tier, next) : nil;
-    if (!query) {
-        self.upgradeText = @"暂时无法读取升级效果";
-        return;
+    ItemUpgradeWork *job = [ItemUpgradeWork new];
+    job.card = unity.gchandle_new(card, false);
+    if (!job.card) return;
+    job.key = key;
+    job.context = self.enchantmentContext;
+    job.input = query;
+    job.nextTier = nextName;
+    job.worker = worker;
+    self.upgradeWork[key] = job;
+    [self projectUpgrade:job input:query];
+}
+
+- (void)prepareInventoryUpgrades:(Object *)player data:(ClassInfo *)data worker:(WKWebView *)worker {
+    if (!worker || ![self.scene[@"upgradeDefault"] boolValue] || self.upgradeWork.count) return;
+    ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    for (NSString *getter in @[@"get_Hand", @"get_Stash"]) {
+        for (NSValue *entry in CardsIn(Get(Get(player, getter.UTF8String), "GetItems"), itemType)) {
+            Object *card = entry.pointerValue;
+            NSString *identity = ItemInstanceID(card) ?: [NSString stringWithFormat:@"%p", card];
+            if ([self.prewarmedUpgrades containsObject:identity]) continue;
+            [self.prewarmedUpgrades addObject:identity];
+            [self prepareUpgrade:card template:ItemTemplate(data, card) worker:worker visible:NO];
+            if (self.upgradeWork.count) return;
+        }
     }
-    self.upgradePending = YES;
-    [self projectUpgrade:query original:query nextName:nextName worker:worker generation:self.itemGeneration];
 }
 
 - (void)updateWithData:(ClassInfo *)data role:(NSString *)role run:(Object *)run
                player:(Object *)player parent:(Object *)parent worker:(WKWebView *)worker {
+    self.intendedController = 0;
     [self resolveScene:ItemPedestalInput(data, role) worker:worker run:run];
     BOOL always = EnchantAlways();
     if (self.enchantAlways != always) {
@@ -1673,7 +1813,7 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (!ready) self.enchantmentInventory = nil;
     if (ready && (!self.enchantmentInventory || now - self.inventoryCheckedAt >= .5)) {
-        self.enchantmentInventory = EncounterInventory(player) ?: @[];
+        self.enchantmentInventory = ItemPreviewInventoryState(player);
         self.inventoryCheckedAt = now;
     }
     NSDictionary *context = ready ? @{@"run": @((uintptr_t)run),
@@ -1685,6 +1825,9 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
         self.enchantmentContext = context;
         [self cancelEnchantmentJob];
         [self.enchantmentCache removeAllObjects];
+        [self.upgradeCache removeAllObjects];
+        [self.upgradeWork removeAllObjects];
+        [self.prewarmedUpgrades removeAllObjects];
         [self.prewarmedItems removeAllObjects];
         self.enchantmentText = nil;
         self.visibleEnchantmentKey = nil;
@@ -1695,7 +1838,10 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
     ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
     if (!ready || !card || !itemType || !unity.class_is_assignable_from(itemType, unity.object_get_class(card))) {
         [self hide];
-        if (ready && (self.scene || !self.sceneInput.count)) [self prepareInventoryEnchantments:player data:data];
+        if (ready && (self.scene || !self.sceneInput.count)) {
+            [self prepareInventoryEnchantments:player data:data];
+            [self prepareInventoryUpgrades:player data:data worker:worker];
+        }
         return;
     }
     Object *owner = Get(card, "get_Owner");
@@ -1706,6 +1852,7 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
         [self hide];
         return;
     }
+    self.intendedController = (uintptr_t)controller;
     Object *scroll = Get(controller, "get_MobileSecondaryTooltipScrollRect") ?:
         Field(controller, "_mobileSecondaryTooltipScrollRect");
     Object *content = Get(scroll, "get_content");
@@ -1728,7 +1875,7 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
         [self applySceneDefaults];
     }
     [self storeSwitches];
-    if (self.upgradeShown) [self requestUpgrade:card template:template worker:worker];
+    if (self.upgradeShown) [self prepareUpgrade:card template:template worker:worker visible:YES];
     [self updateNativeUpgradeWithData:data content:content];
     if (self.scene || !self.sceneInput.count) {
         NSDictionary *key = [self enchantmentKeyFor:card ownItem:ownItem];
@@ -1741,7 +1888,61 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
             [self prepareEnchantment:key card:card template:template];
     }
     if (!self.enchantShown || self.enchantmentText) [self prepareInventoryEnchantments:player data:data];
+    [self prepareInventoryUpgrades:player data:data worker:worker];
     [self present];
+}
+@end
+
+static BOOL IsEventCard(Object *card) {
+    if (!card) return NO;
+    const char *name = game.class_get_name(unity.object_get_class(card)) ?: "";
+    NSString *type = EnumName(Get(card, "get_Type"));
+    return !strcmp(name, "EventEncounterCard") || !strcmp(name, "EncounterStepCard") ||
+        [type isEqual:@"EventEncounter"] || [type isEqual:@"EncounterStep"];
+}
+
+static NSArray<NSString *> *EventCandidates(ClassInfo *data) {
+    Object *state = StaticProperty(data, "CurrentState");
+    ClassInfo *stringType = FindClass("System", "String");
+    NSArray *entries = CardsIn(Get(state, "get_SelectionSet"), stringType);
+    const MethodInfo *lookup = Overload(data, "GetCard", 1, 0, stringType);
+    if (lookup && !(game.method_get_flags(lookup, NULL) & 0x10)) lookup = NULL;
+    Object *entities = StaticProperty(data, "Entities");
+    const MethodInfo *entityLookup = entities
+        ? Overload(unity.object_get_class(entities), "get_Item", 1, 0, stringType) : NULL;
+    NSMutableOrderedSet<NSString *> *result = [NSMutableOrderedSet orderedSet];
+    NSString *current = TemplateID(Get(state, "get_CurrentEncounterId"));
+    if (current) [result addObject:current];
+    for (NSValue *entry in entries) {
+        Object *selection = entry.pointerValue;
+        NSString *identifier = TemplateID(selection);
+        if (!identifier) {
+            void *args[] = {selection};
+            Object *card = Call(lookup, NULL, args, NULL) ?: Call(entityLookup, entities, args, NULL);
+            if (IsEventCard(card)) identifier = TemplateID(Get(card, "get_TemplateId"));
+        }
+        if (identifier) [result addObject:identifier];
+        if (result.count >= 12) break;
+    }
+    return result.array;
+}
+
+@interface TooltipPresentation : NSObject
+@property(nonatomic) GCHandle controller;
+@property(nonatomic) uintptr_t subject;
+@property(nonatomic) BOOL waiting;
+@property(nonatomic) BOOL ready;
+@property(nonatomic) BOOL level;
+@property(nonatomic) BOOL passiveVisible;
+@property(nonatomic) BOOL dividerVisible;
+@property(nonatomic) NSInteger stripIndex;
+@property(nonatomic) NSString *original;
+@property(nonatomic) NSString *rendered;
+@end
+
+@implementation TooltipPresentation
+- (void)dealloc {
+    if (_controller) unity.gchandle_free(_controller);
 }
 @end
 
@@ -1751,35 +1952,29 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
 @property(nonatomic) BOOL loaded;
 @property(nonatomic) PreviewSettings *previewSettings;
 @property(nonatomic) ItemPreviews *itemPreviews;
-@property(nonatomic) BOOL pending;
+@property(nonatomic) BOOL attemptedCanvas;
+@property(nonatomic) BOOL hasCanvas;
+@property(nonatomic) BOOL presenting;
+@property(nonatomic) uintptr_t itemController;
+@property(nonatomic) uintptr_t itemCard;
 @property(nonatomic) NSTimeInterval retryAt;
-@property(nonatomic) NSTimeInterval resolvedAt;
-@property(nonatomic) NSDictionary *query;
-@property(nonatomic) NSString *preview;
-@property(nonatomic) GCHandle controller;
-@property(nonatomic) NSString *original;
-@property(nonatomic) NSString *rendered;
-@property(nonatomic) NSString *composed;
-@property(nonatomic) BOOL levelPreview;
-@property(nonatomic) BOOL previousPassiveVisible;
-@property(nonatomic) BOOL previousDividerVisible;
-@property(nonatomic) NSInteger previousStripIndex;
-@property(nonatomic) NSArray<NSDictionary *> *inventory;
-@property(nonatomic) NSTimeInterval inventoryAt;
-@property(nonatomic) uintptr_t inventoryPlayer;
+@property(nonatomic) NSTimeInterval contextAt;
+@property(nonatomic) uintptr_t contextRun;
+@property(nonatomic) uintptr_t contextState;
+@property(nonatomic) NSDictionary *context;
+@property(nonatomic) NSMutableDictionary<NSNumber *, TooltipPresentation *> *presentations;
+@property(nonatomic) NSCache<NSDictionary *, NSString *> *previews;
+@property(nonatomic) NSCache<NSArray *, NSString *> *descriptions;
+@property(nonatomic) NSMutableSet<NSDictionary *> *inFlight;
+@property(nonatomic) NSDictionary *warmQuery;
 @property(nonatomic) NSMutableArray<NSDictionary *> *samples;
-@property(nonatomic) NSString *status;
-@property(nonatomic) BOOL attemptedItemCanvas;
-@property(nonatomic) BOOL presentingItemCanvas;
-@property(nonatomic) uintptr_t canvasCard;
-@property(nonatomic) uintptr_t canvasController;
-- (void)beforeItemCanvas;
+- (void)beforeCanvas;
 @end
 
 static EncounterTooltip *encounterTooltip;
 
 static void BeforeItemCanvas(void *target, const MethodInfo *method) {
-    @autoreleasepool { [encounterTooltip beforeItemCanvas]; }
+    @autoreleasepool { [encounterTooltip beforeCanvas]; }
 }
 
 static BOOL InstallItemCanvasCallback(void) {
@@ -1823,6 +2018,20 @@ static BOOL InstallItemCanvasCallback(void) {
 
 @implementation EncounterTooltip
 
+- (instancetype)init {
+    if ((self = [super init])) {
+        _presentations = [NSMutableDictionary dictionary];
+        _previews = [NSCache new];
+        _previews.countLimit = 64;
+        _descriptions = [NSCache new];
+        _descriptions.countLimit = 64;
+        _inFlight = [NSMutableSet set];
+        _itemPreviews = [ItemPreviews new];
+        _previewSettings = [PreviewSettings new];
+    }
+    return self;
+}
+
 - (void)record:(NSString *)action query:(NSDictionary *)query preview:(NSString *)preview {
     if (!self.samples) self.samples = [NSMutableArray array];
     if (self.samples.count >= 32) [self.samples removeObjectAtIndex:0];
@@ -1832,12 +2041,6 @@ static BOOL InstallItemCanvasCallback(void) {
     NSData *record = [NSJSONSerialization dataWithJSONObject:@{@"build": @BPP_BUILD_MARKER, @"samples": self.samples}
         options:NSJSONWritingPrettyPrinted error:nil];
     [record writeToURL:[caches URLByAppendingPathComponent:@"BPPEncounterTooltips.json"] atomically:YES];
-}
-
-- (void)observe:(NSString *)status {
-    if ([self.status isEqual:status]) return;
-    self.status = status;
-    [self record:status query:nil preview:nil];
 }
 
 - (void)startWorker {
@@ -1861,8 +2064,9 @@ static BOOL InstallItemCanvasCallback(void) {
     self.worker = nil;
     self.server = nil;
     self.loaded = NO;
-    self.pending = NO;
-    self.retryAt = NSProcessInfo.processInfo.systemUptime + 2;
+    [self.inFlight removeAllObjects];
+    self.warmQuery = nil;
+    self.retryAt = NSProcessInfo.processInfo.systemUptime + 1;
 }
 
 - (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -1879,235 +2083,265 @@ static BOOL InstallItemCanvasCallback(void) {
     [self resetWorker:view];
 }
 
-- (void)resolve:(NSDictionary *)query via:(WKWebView *)worker {
-    if (worker != self.worker) return;
-    [worker callAsyncJavaScript:@"return await globalThis.describeEncounterTooltip(payload);"
-        arguments:@{@"payload": query} inFrame:nil inContentWorld:WKContentWorld.pageWorld
-        completionHandler:^(id result, NSError *error) {
-            if (worker != self.worker) return;
-            self.pending = NO;
-            NSTimeInterval finished = NSProcessInfo.processInfo.systemUptime;
-            NSMutableDictionary *originalQuery = [query mutableCopy];
-            [originalQuery removeObjectForKey:@"nativeDescriptions"];
-            if (error || ![result isKindOfClass:NSString.class]) {
-                self.retryAt = finished + 2;
-                if ([self.query isEqual:originalQuery]) self.query = nil;
-                if (error) [self resetWorker:worker];
-                [self record:error ? @"core-error" : @"data-unavailable" query:originalQuery preview:error.localizedDescription];
-                return;
-            }
-            self.query = originalQuery;
-            self.preview = result;
-            self.resolvedAt = finished;
-        }];
-}
-
-- (void)request:(NSDictionary *)query at:(NSTimeInterval)now {
-    if (self.pending || now < self.retryAt) return;
-    if (!self.worker) [self startWorker];
-    if (!self.loaded) return;
-    self.pending = YES;
+- (void)request:(NSDictionary *)query warm:(BOOL)warm {
+    if (!self.loaded || [self.inFlight containsObject:query] || [self.previews objectForKey:query] ||
+        (warm && (self.warmQuery || self.inFlight.count)) || self.inFlight.count >= 4 ||
+        NSProcessInfo.processInfo.systemUptime < self.retryAt) return;
+    [self.inFlight addObject:query];
+    if (warm) self.warmQuery = query;
     WKWebView *worker = self.worker;
     [worker callAsyncJavaScript:@"return await globalThis.encounterTooltipTemplates(query);"
         arguments:@{@"query": query} inFrame:nil inContentWorld:WKContentWorld.pageWorld
         completionHandler:^(id ids, NSError *error) {
             if (worker != self.worker) return;
+            if (error) { [self resetWorker:worker]; return; }
             NSMutableDictionary *payload = [query mutableCopy];
-            if ([ids isKindOfClass:NSArray.class] && [ids count] > 0 && [ids count] <= 96)
+            if ([ids isKindOfClass:NSArray.class] && [ids count] && [ids count] <= 96)
                 payload[@"nativeDescriptions"] = NativeDescriptions(ids);
-            [self resolve:payload via:worker];
+            [worker callAsyncJavaScript:@"return await globalThis.describeEncounterTooltip(payload);"
+                arguments:@{@"payload": payload} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+                completionHandler:^(id text, NSError *failure) {
+                    if (worker != self.worker) return;
+                    [self.inFlight removeObject:query];
+                    if ([self.warmQuery isEqual:query]) self.warmQuery = nil;
+                    if ([text isKindOfClass:NSString.class]) {
+                        [self.previews setObject:text forKey:query];
+                    } else if (failure) {
+                        [self resetWorker:worker];
+                    } else {
+                        self.retryAt = NSProcessInfo.processInfo.systemUptime + .8;
+                        [self record:@"data-unavailable" query:query preview:nil];
+                    }
+                }];
         }];
 }
 
-- (void)clear {
-    if (!self.controller) return;
-    Object *controller = unity.gchandle_get_target(self.controller);
-    Object *label = PassiveText(PassiveEffect(controller));
-    BOOL ownsText = [ManagedString(Get(label, "get_text")) isEqual:self.rendered];
-    if (self.levelPreview) {
-        RestoreLevelRewardStrip(controller, self.previousStripIndex);
-        if (ownsText) SetLevelVisibility(controller, self.previousPassiveVisible, self.previousDividerVisible);
-    }
-    if (ownsText)
-        WriteText(controller, self.original);
-    unity.gchandle_free(self.controller);
-    self.controller = 0;
-    self.original = nil;
-    self.rendered = nil;
-    self.composed = nil;
-    self.levelPreview = NO;
-    [self record:@"clear" query:nil preview:nil];
-}
-
-- (void)beforeItemCanvas {
-    if (self.presentingItemCanvas || !self.itemPreviews ||
-        UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
-    ClassInfo *data = FindClass("TheBazaar", "Data");
-    Object *parent = StaticProperty(data, "TooltipParentComponent");
-    Object *controller = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"))
-        ? Get(parent, "get_CardTooltipController") : NULL;
-    Object *card = Get(controller, "get_CurrentCard");
-    if (self.canvasCard == (uintptr_t)card && self.canvasController == (uintptr_t)controller) return;
-    self.canvasCard = (uintptr_t)card;
-    self.canvasController = (uintptr_t)controller;
-    ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
-    if (!card || !itemType || !unity.class_is_assignable_from(itemType, unity.object_get_class(card))) {
-        [self.itemPreviews hide];
-        return;
-    }
-    NSString *role = EncounterRole();
-    if ([role isEqual:@"combat"] || BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL))) {
-        [self.itemPreviews hide];
-        return;
-    }
-    Object *run = StaticProperty(data, "Run");
-    self.presentingItemCanvas = YES;
-    [self.itemPreviews updateWithData:data role:role run:run player:Get(run, "get_Player") parent:parent
-        worker:self.loaded ? self.worker : nil];
-    self.presentingItemCanvas = NO;
-}
-
-- (void)update {
-    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
-    if (!BindEncounterAPI()) {
-        [self observe:@"unity-unavailable"];
-        return;
-    }
-    NSString *role = EncounterRole();
-    if (role && !self.attemptedItemCanvas) {
-        self.attemptedItemCanvas = YES;
-        if (!InstallItemCanvasCallback()) [self record:@"item-canvas-callback-unavailable" query:nil preview:nil];
-    }
-    if (!self.previewSettings) self.previewSettings = [PreviewSettings new];
-    [self.previewSettings update];
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    ClassInfo *data = FindClass("TheBazaar", "Data");
-    BOOL combat = [role isEqual:@"combat"] || BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL));
-    BOOL supportsEvents = !combat;
-    if (role && supportsEvents && !self.worker && now >= self.retryAt) [self startWorker];
-    if (!supportsEvents) self.inventoryAt = 0;
-    Object *parent = StaticProperty(data, "TooltipParentComponent");
-    Object *run = StaticProperty(data, "Run");
-    Object *player = Get(run, "get_Player");
-    if (!self.itemPreviews) self.itemPreviews = [ItemPreviews new];
-    [self.itemPreviews updateWithData:data role:combat ? nil : role run:run player:player parent:parent
-        worker:self.loaded ? self.worker : nil];
-    Object *controller = NULL;
-    Object *label = NULL;
-    NSString *idString = nil;
-    NSString *text = nil;
-    NSNumber *level = nil;
-    Object *shownPlayer = player;
-    BOOL eventCard = NO;
-    BOOL hasCard = NO;
-    BOOL hasEvent = NO;
-    ClassInfo *behaviour = FindClass("UnityEngine", "Behaviour");
-    ClassInfo *tmpText = FindClass("TMPro", "TMP_Text");
-    ClassInfo *heroTooltip = FindClass("TheBazaar.Tooltips", "HeroLevelTooltipData");
-    ClassInfo *hiddenTag = FindClass("BazaarGameShared.Domain.Core.Types", "EHiddenTag");
-    ClassInfo *controllerType = FindClass("TheBazaar.UI.Tooltips", "CardTooltipController");
-    const char *getters[] = {"get_CardTooltipController", "get_SecondaryCardTooltipController", "get_AuxiliaryTooltipController"};
-    for (size_t index = 0; parent && index < sizeof(getters) / sizeof(*getters); index++) {
-        Object *candidate = Get(parent, getters[index]);
-        if (!candidate || !controllerType || !unity.class_is_assignable_from(controllerType, unity.object_get_class(candidate)))
-            continue;
-        Object *textLabel = PassiveText(PassiveEffect(candidate));
-        if (!textLabel || !tmpText || !unity.class_is_assignable_from(tmpText, unity.object_get_class(textLabel))) continue;
-        void *controllerArgs[] = {candidate};
-        Object *tooltip = Call(Method(unity.object_get_class(parent), "GetCurrentTooltipDataFromCardTooltipController", 1),
-            parent, controllerArgs, NULL) ?: Get(candidate, "get_CurrentTooltipData");
-        Object *levelPlayer = tooltip && heroTooltip && unity.class_is_assignable_from(heroTooltip, unity.object_get_class(tooltip))
-            ? Field(tooltip, "_player") : NULL;
-        NSNumber *candidateLevel = !combat && levelPlayer &&
-            BoxedTrue(Get(LevelRewardStrip(candidate), "get_activeInHierarchy")) &&
-            (index != 0 || BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"))) ? PlayerLevel(levelPlayer) : nil;
-        NSString *visible = ManagedString(Call(Method(tmpText, "get_text", 0), textLabel, NULL, NULL));
-        NSString *templateID = @"00000000-0000-0000-0000-000000000000";
-        BOOL isEvent = NO;
-        if (candidateLevel.intValue <= 0) {
-            candidateLevel = nil;
-            Object *active = Call(Method(behaviour, "get_isActiveAndEnabled", 0), textLabel, NULL, NULL);
-            if (!BoxedTrue(active) || !visible.length) continue;
-            Object *card = Get(candidate, "get_CurrentCard") ?: Get(tooltip, "get_CardInstance");
-            if (!card) continue;
-            hasCard = YES;
-            const char *className = game.class_get_name(unity.object_get_class(card)) ?: "";
-            NSString *kind = EnumName(Get(card, "get_Type"));
-            isEvent = !strcmp(className, "EventEncounterCard") || !strcmp(className, "EncounterStepCard") ||
-                [kind isEqual:@"EventEncounter"] || [kind isEqual:@"EncounterStep"];
-            BOOL isPackage = !isEvent && ([kind isEqual:@"Item"] || !strcmp(className, "ItemCard")) &&
-                ([TagNames(Get(card, "get_HiddenTags"), hiddenTag) containsObject:@"Package"] ||
-                 [TagNames(Get(Get(card, "get_Template"), "get_HiddenTags"), hiddenTag) containsObject:@"Package"]);
-            if (!(isEvent ? supportsEvents : isPackage)) continue;
-            templateID = TemplateID(Get(card, "get_TemplateId"));
-            if (!templateID) continue;
-        }
-        hasEvent = YES;
-        controller = candidate;
-        label = textLabel;
-        text = visible ?: @"";
-        idString = templateID;
-        level = candidateLevel;
-        if (level) shownPlayer = levelPlayer;
-        eventCard = isEvent;
-        break;
-    }
-    if (!label) {
-        [self clear];
-        [self observe:!parent ? @"tooltip-parent-unavailable" : !hasCard ? @"no-active-card" : !hasEvent ? @"other-card" : @"event-text-unavailable"];
-        return;
-    }
-    [self observe:@"event-tooltip-found"];
-    BOOL hasPreview = self.controller && unity.gchandle_get_target(self.controller) == controller && [text isEqual:self.rendered];
-    NSString *nativeText = hasPreview ? self.original : text;
-
-    NSNumber *day = BoxedInteger(Get(run, "get_Day"));
-    if (eventCard && (self.inventoryPlayer != (uintptr_t)player || now - self.inventoryAt >= .6)) {
-        self.inventory = EncounterInventory(player);
-        self.inventoryAt = now;
-        self.inventoryPlayer = (uintptr_t)player;
-    }
-    NSDictionary *query = @{@"id": idString, @"nativeText": nativeText,
-        @"day": day.intValue > 0 ? day : NSNull.null,
-        @"hero": EnumName(Get(shownPlayer, "get_Hero")) ?: NSNull.null,
+- (void)refreshContext:(ClassInfo *)data run:(Object *)run player:(Object *)player now:(NSTimeInterval)now {
+    uintptr_t state = (uintptr_t)StaticProperty(data, "CurrentState");
+    if (self.contextRun == (uintptr_t)run && self.contextState == state &&
+        now - self.contextAt < .35) return;
+    self.contextAt = now;
+    self.contextRun = (uintptr_t)run;
+    self.contextState = state;
+    self.context = run && player ? @{
+        @"day": BoxedInteger(Get(run, "get_Day")) ?: NSNull.null,
+        @"hero": EnumName(Get(player, "get_Hero")) ?: NSNull.null,
         @"mode": TemplateID(Get(run, "get_GameModeId")) ?: NSNull.null,
-        @"level": level ?: NSNull.null,
-        @"inventory": eventCard ? self.inventory ?: NSNull.null : NSNull.null};
+        @"inventory": EncounterInventory(player) ?: NSNull.null,
+        @"language": PreviewLanguage()
+    } : nil;
+}
 
-    BOOL resolved = [self.query isEqual:query];
-    if (!resolved || now - self.resolvedAt >= 5) [self request:query at:now];
-    NSString *preview = [[self.preview stringByReplacingOccurrencesOfString:@"<line-height=1.4em>" withString:@"<line-height=1.2em>"]
+- (NSDictionary *)queryFor:(NSString *)identifier nativeText:(NSString *)text level:(NSNumber *)level
+                    player:(Object *)player includeInventory:(BOOL)includeInventory {
+    return @{@"id": identifier ?: @"00000000-0000-0000-0000-000000000000",
+        @"nativeText": level ? @"" : text ?: @"",
+        @"day": self.context[@"day"] ?: NSNull.null,
+        @"hero": level ? EnumName(Get(player, "get_Hero")) ?: NSNull.null : self.context[@"hero"] ?: NSNull.null,
+        @"mode": self.context[@"mode"] ?: NSNull.null, @"level": level ?: NSNull.null,
+        @"inventory": includeInventory ? self.context[@"inventory"] ?: NSNull.null : NSNull.null,
+        @"language": self.context[@"language"] ?: @""};
+}
+
+- (void)prepareDetails:(ClassInfo *)data player:(Object *)player role:(NSString *)role {
+    if (!self.loaded || !self.context || self.inFlight.count || self.warmQuery) return;
+    NSNumber *level = PlayerLevel(player);
+    if (level.intValue > 0) {
+        NSDictionary *query = [self queryFor:nil nativeText:nil level:level player:player includeInventory:NO];
+        if (![self.previews objectForKey:query]) { [self request:query warm:YES]; return; }
+    }
+    if (![role isEqual:@"choice"] && ![role isEqual:@"current"]) return;
+    for (NSString *identifier in EventCandidates(data)) {
+        NSArray *key = @[self.context[@"language"] ?: @"", identifier];
+        NSString *description = [self.descriptions objectForKey:key];
+        if (!description) {
+            description = NativeDescription(data, identifier);
+            if (description.length) [self.descriptions setObject:description forKey:key];
+        }
+        if (!description.length) continue;
+        NSDictionary *query = [self queryFor:identifier nativeText:description level:nil player:player includeInventory:YES];
+        if (![self.previews objectForKey:query]) { [self request:query warm:YES]; return; }
+    }
+}
+
+- (void)restoreText:(TooltipPresentation *)state {
+    if (!state.rendered) return;
+    Object *controller = unity.gchandle_get_target(state.controller);
+    Object *label = PassiveText(PassiveEffect(controller));
+    BOOL ownsText = [ManagedString(Get(label, "get_text")) isEqual:state.rendered];
+    if (state.level) {
+        RestoreLevelRewardStrip(controller, state.stripIndex);
+        if (ownsText) SetLevelVisibility(controller, state.passiveVisible, state.dividerVisible);
+    }
+    if (ownsText) WriteText(controller, state.original);
+}
+
+- (BOOL)composePreview:(NSString *)preview on:(Object *)controller state:(TooltipPresentation *)state
+                  text:(NSString *)original level:(BOOL)level {
+    if (!preview.length || preview.length > 8192) return YES;
+    NSString *formatted = [[preview stringByReplacingOccurrencesOfString:@"<line-height=1.4em>" withString:@"<line-height=1.2em>"]
         stringByReplacingOccurrencesOfString:@"<line-height=1.9em>" withString:@"<line-height=1.35em>"];
-    NSString *combined = resolved && preview.length && preview.length <= 8192 ?
-        [NSString stringWithFormat:@"%@<size=85%%>%@</size>", level ? @"" : [nativeText stringByAppendingString:@"\n"], preview] : nil;
-    if (hasPreview && [combined isEqual:self.composed]) return;
-    [self clear];
-    if (!combined) return;
+    NSString *combined = [NSString stringWithFormat:@"%@<size=85%%>%@</size>",
+        level ? @"" : [original stringByAppendingString:@"\n"], formatted];
     if (level) {
-        self.previousPassiveVisible = BoxedTrue(Get(Field(controller, "passiveEffectParentVisibilityControl"), "IsVisible"));
-        self.previousDividerVisible = BoxedTrue(Get(Field(controller, "dividerParent"), "get_activeSelf"));
+        state.passiveVisible = BoxedTrue(Get(Field(controller, "passiveEffectParentVisibilityControl"), "IsVisible"));
+        state.dividerVisible = BoxedTrue(Get(Field(controller, "dividerParent"), "get_activeSelf"));
         ClearLevelQuestRows(controller);
-        self.previousStripIndex = PlaceLevelRewardStrip(controller);
+        state.stripIndex = PlaceLevelRewardStrip(controller);
         SetLevelVisibility(controller, YES, YES);
     }
     if (!WriteText(controller, combined)) {
         if (level) {
-            SetLevelVisibility(controller, self.previousPassiveVisible, self.previousDividerVisible);
-            RestoreLevelRewardStrip(controller, self.previousStripIndex);
+            SetLevelVisibility(controller, state.passiveVisible, state.dividerVisible);
+            RestoreLevelRewardStrip(controller, state.stripIndex);
         }
+        return NO;
+    }
+    state.level = level;
+    state.original = original;
+    state.rendered = ManagedString(Get(PassiveText(PassiveEffect(controller)), "get_text")) ?: combined;
+    return YES;
+}
+
+- (void)presentController:(Object *)controller state:(TooltipPresentation *)state ready:(BOOL)ready {
+    Object *group = Get(controller, "get_PositioningCanvasGroup");
+    if (!ready) {
+        if (!group) return;
+        if (!state.waiting) [self record:@"tooltip-waiting-for-content" query:nil preview:nil];
+        float hidden = 0;
+        SetProperty(group, "set_alpha", &hidden);
+        state.waiting = YES;
         return;
     }
-
-    self.controller = unity.gchandle_new(controller, false);
-    self.original = nativeText;
-    self.composed = combined;
-    self.levelPreview = level != nil;
-    self.rendered = ManagedString(Get(label, "get_text")) ?: combined;
-    [self record:@"append" query:query preview:self.preview];
+    state.ready = YES;
+    if (!state.waiting) return;
+    state.waiting = NO;
+    // The native transition may have advanced while its CanvasGroup was hidden.
+    // Start the native fade again after the full tooltip has been laid out.
+    BOOL started = NO;
+    Call(Method(unity.object_get_class(controller), "StartTooltipFadeInInternal", 0), controller, NULL, &started);
+    if (!started) {
+        float shown = 1;
+        SetProperty(group, "set_alpha", &shown);
+    }
+    [self record:started ? @"tooltip-restarted-native-fade" : @"tooltip-reveal-fallback" query:nil preview:nil];
 }
+
+- (void)presentDetails:(Object *)parent player:(Object *)player combat:(BOOL)combat {
+    NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+    ClassInfo *heroType = FindClass("TheBazaar.Tooltips", "HeroLevelTooltipData");
+    ClassInfo *hiddenTag = FindClass("BazaarGameShared.Domain.Core.Types", "EHiddenTag");
+    ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    BOOL primaryVisible = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"));
+    const char *getters[] = {"get_CardTooltipController", "get_SecondaryCardTooltipController", "get_AuxiliaryTooltipController"};
+    for (size_t index = 0; parent && index < sizeof(getters) / sizeof(*getters); index++) {
+        Object *controller = Get(parent, getters[index]);
+        if (!controller || (index == 0 && !primaryVisible)) continue;
+        NSNumber *key = @((uintptr_t)controller);
+        TooltipPresentation *state = self.presentations[key];
+        Object *hider = Get(controller, "get_CanvasHiderComponent");
+        Object *label = PassiveText(PassiveEffect(controller));
+        BOOL labelActive = BoxedTrue(Get(label, "get_isActiveAndEnabled"));
+        BOOL stripActive = BoxedTrue(Get(LevelRewardStrip(controller), "get_activeInHierarchy"));
+        if (index != 0 && !(hider ? BoxedTrue(Get(hider, "IsVisible")) : labelActive || stripActive)) continue;
+        void *args[] = {controller};
+        Object *tooltip = Call(Method(unity.object_get_class(parent), "GetCurrentTooltipDataFromCardTooltipController", 1),
+            parent, args, NULL) ?: Get(controller, "get_CurrentTooltipData");
+        Object *card = Get(controller, "get_CurrentCard") ?: Get(tooltip, "get_CardInstance");
+        if (state.ready && (state.subject == (uintptr_t)card || state.subject == (uintptr_t)tooltip)) {
+            [seen addObject:key];
+            continue;
+        }
+        Object *levelPlayer = !combat && tooltip && heroType &&
+            unity.class_is_assignable_from(heroType, unity.object_get_class(tooltip)) ? Field(tooltip, "_player") : NULL;
+        NSNumber *level = levelPlayer ? PlayerLevel(levelPlayer) : nil;
+        BOOL event = !combat && IsEventCard(card);
+        BOOL item = card && itemType && unity.class_is_assignable_from(itemType, unity.object_get_class(card));
+        BOOL package = item && ([TagNames(Get(card, "get_HiddenTags"), hiddenTag) containsObject:@"Package"] ||
+            [TagNames(Get(Get(card, "get_Template"), "get_HiddenTags"), hiddenTag) containsObject:@"Package"]);
+        BOOL itemWaiting = item && index == 0 && [self.itemPreviews waitingOnController:controller];
+        if (!(level.intValue > 0 || event || package || (item && index == 0))) continue;
+        uintptr_t subject = (uintptr_t)((levelPlayer || event) && tooltip ? tooltip : card);
+        if (!subject) continue;
+        [seen addObject:key];
+        if (!state || state.subject != subject) {
+            BOOL wasWaiting = state.waiting;
+            [self restoreText:state];
+            state = [TooltipPresentation new];
+            state.subject = subject;
+            state.controller = unity.gchandle_new(controller, false);
+            state.waiting = wasWaiting;
+            self.presentations[key] = state;
+        }
+        if (state.ready) continue;
+        if (itemWaiting) {
+            [self presentController:controller state:state ready:NO];
+            continue;
+        }
+        if (!level && !event && !package) {
+            [self presentController:controller state:state ready:YES];
+            continue;
+        }
+        NSString *identifier = level ? nil : TemplateID(Get(card, "get_TemplateId"));
+        NSString *native = level ? @"" : ManagedString(Get(label, "get_text"));
+        if ((!level && (!identifier || !native.length || !labelActive)) || (level && !stripActive)) {
+            [self presentController:controller state:state ready:NO];
+            continue;
+        }
+        NSDictionary *query = [self queryFor:identifier nativeText:native level:level
+            player:levelPlayer ?: player includeInventory:event];
+        NSString *preview = [self.previews objectForKey:query];
+        if (!preview) [self request:query warm:NO];
+        BOOL ready = preview && [self composePreview:preview on:controller state:state text:native level:level != nil];
+        if (ready && preview.length) [self record:@"ready-before-fade" query:nil preview:nil];
+        [self presentController:controller state:state ready:ready];
+    }
+    for (NSNumber *key in self.presentations.allKeys) {
+        if ([seen containsObject:key]) continue;
+        TooltipPresentation *state = self.presentations[key];
+        [self restoreText:state];
+        [self.presentations removeObjectForKey:key];
+    }
+}
+
+- (void)refresh:(BOOL)background {
+    if (self.presenting || UIApplication.sharedApplication.applicationState != UIApplicationStateActive || !BindEncounterAPI()) return;
+    self.presenting = YES;
+    ClassInfo *data = FindClass("TheBazaar", "Data");
+    NSString *role = EncounterRole();
+    Object *parent = StaticProperty(data, "TooltipParentComponent");
+    Object *run = StaticProperty(data, "Run");
+    Object *player = Get(run, "get_Player");
+    BOOL combat = [role isEqual:@"combat"] || BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL));
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (background) {
+        [self.previewSettings update];
+        if (role && !combat && !self.worker && now >= self.retryAt) [self startWorker];
+        if (role && !self.attemptedCanvas) {
+            self.attemptedCanvas = YES;
+            self.hasCanvas = InstallItemCanvasCallback();
+            [self record:self.hasCanvas ? @"canvas-callback-ready" : @"canvas-callback-unavailable" query:nil preview:nil];
+        }
+    }
+    [self refreshContext:data run:run player:player now:now];
+    Object *primary = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible")) ? Get(parent, "get_CardTooltipController") : NULL;
+    Object *primaryCard = Get(primary, "get_CurrentCard");
+    if (background || self.itemController != (uintptr_t)primary || self.itemCard != (uintptr_t)primaryCard) {
+        self.itemController = (uintptr_t)primary;
+        self.itemCard = (uintptr_t)primaryCard;
+        [self.itemPreviews updateWithData:data role:combat ? nil : role run:run player:player parent:parent
+            worker:self.loaded ? self.worker : nil];
+    }
+    if (!background || !self.hasCanvas) [self presentDetails:parent player:player combat:combat];
+    if (background && !combat) [self prepareDetails:data player:player role:role];
+    self.presenting = NO;
+}
+
+- (void)beforeCanvas { [self refresh:NO]; }
 @end
 
 void InstallEncounterTooltips(void) {
-    EncounterTooltip *tooltip = [EncounterTooltip new];
-    [NSTimer scheduledTimerWithTimeInterval:.18 repeats:YES block:^(NSTimer *timer) { [tooltip update]; }];
+    if (encounterTooltip) return;
+    encounterTooltip = [EncounterTooltip new];
+    [NSTimer scheduledTimerWithTimeInterval:.18 repeats:YES block:^(NSTimer *timer) { [encounterTooltip refresh:YES]; }];
 }
