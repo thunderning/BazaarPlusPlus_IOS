@@ -2044,6 +2044,8 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) uintptr_t subject;
 @property(nonatomic) uintptr_t request;
 @property(nonatomic) uint32_t openingMark;
+@property(nonatomic) NSString *itemIdentity;
+@property(nonatomic) BOOL sharesPrimaryItem;
 @property(nonatomic) BOOL waiting;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL level;
@@ -2091,6 +2093,11 @@ static uint32_t TooltipOpeningMark(Object *controller) {
     uint32_t bits = 0;
     if (IsClass(lastShown, "Single")) memcpy(&bits, unity.object_unbox(lastShown), sizeof(bits));
     return bits;
+}
+
+static NSString *TooltipItemIdentity(Object *card, ClassInfo *itemType) {
+    if (!card || !itemType || !unity.class_is_assignable_from(itemType, unity.object_get_class(card))) return nil;
+    return ItemInstanceID(card) ?: [NSString stringWithFormat:@"%p", card];
 }
 
 @interface EncounterTooltip : NSObject <WKNavigationDelegate>
@@ -2517,7 +2524,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         deferred.start(controller, deferred.method);
         startedNativeFade = YES;
     }
-    if (concealed) {
+    if (concealed && !state.sharesPrimaryItem) {
         Object *scroll = Get(controller, "get_MobileSecondaryTooltipScrollRect") ?:
             Field(controller, "_mobileSecondaryTooltipScrollRect");
         Object *rect = Get(scroll, "get_transform");
@@ -2590,17 +2597,23 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *card = Get(controller, "get_CurrentCard") ?: Get(tooltip, "get_CardInstance");
     ClassInfo *hero = FindClass("TheBazaar.Tooltips", "HeroLevelTooltipData");
     ClassInfo *item = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    NSString *itemIdentity = TooltipItemIdentity(card, item);
     BOOL level = tooltip && hero && unity.class_is_assignable_from(hero, unity.object_get_class(tooltip));
     BOOL eligible = level || IsEventCard(card);
-    if (!eligible && card && item && unity.class_is_assignable_from(item, unity.object_get_class(card))) {
+    if (!eligible && itemIdentity) {
         Object *owner = Get(card, "get_Owner");
         Object *player = Get(StaticProperty(data, "Run"), "get_Player");
-        eligible = (primary || card == Get(primaryController, "get_CurrentCard")) && (!owner || owner == player);
+        Object *primaryCard = Get(primaryController, "get_CurrentCard") ?:
+            Get(Get(primaryController, "get_CurrentTooltipData"), "get_CardInstance");
+        eligible = (primary || [itemIdentity isEqual:TooltipItemIdentity(primaryCard, item)]) && (!owner || owner == player);
     }
     if (!eligible) return NO;
     NSNumber *key = @((uintptr_t)controller);
     TooltipPresentation *state = self.presentations[key];
-    if (state.ready && (state.subject == (uintptr_t)tooltip || state.subject == (uintptr_t)card)) return NO;
+    if (state.ready && !state.keepUntil) {
+        if ([state.itemIdentity isEqual:itemIdentity]) return YES;
+        if (state.subject == (uintptr_t)tooltip || state.subject == (uintptr_t)card) return NO;
+    }
     TooltipDeferredFade *pending = self.deferredFades[key];
     if (pending && pending.tooltip == (uintptr_t)tooltip) return YES;
     pending = [TooltipDeferredFade new];
@@ -2621,7 +2634,10 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
     BOOL primaryVisible = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"));
     Object *primaryController = Get(parent, "get_CardTooltipController");
-    Object *primaryCard = Get(primaryController, "get_CurrentCard");
+    Object *primaryCard = Get(primaryController, "get_CurrentCard") ?:
+        Get(Get(primaryController, "get_CurrentTooltipData"), "get_CardInstance");
+    NSString *primaryIdentity = TooltipItemIdentity(primaryCard, itemType);
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     const char *getters[] = {"get_CardTooltipController", "get_SecondaryCardTooltipController", "get_AuxiliaryTooltipController"};
     for (size_t index = 0; parent && index < sizeof(getters) / sizeof(*getters); index++) {
         Object *controller = Get(parent, getters[index]);
@@ -2648,6 +2664,11 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                 continue;
             }
             [gate showWithAlpha:0];
+            if (state.itemIdentity && state.keepUntil) {
+                [self restoreText:state];
+                state.rendered = nil;
+                [seen addObject:key];
+            }
             continue;
         }
         void *args[] = {controller};
@@ -2656,18 +2677,29 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         if (deferred && nativeTooltip) tooltip = nativeTooltip;
         Object *card = nativeCard ?: Get(tooltip, "get_CardInstance");
         uint32_t openingMark = TooltipOpeningMark(controller);
-        if (state.ready && state.request == (uintptr_t)tooltip && (!state.keepUntil || state.openingMark == openingMark) &&
-            (state.subject == (uintptr_t)card || state.subject == (uintptr_t)tooltip)) {
-            if (state.keepUntil && !deferred) {
-                [seen addObject:key];
-                if (![self keepClosingPresentation:state controller:controller]) {
-                    [gate showWithAlpha:0];
-                    [self restoreText:state];
-                    state.rendered = nil;
-                }
-                continue;
+        NSString *itemIdentity = TooltipItemIdentity(card, itemType);
+        BOOL sameItem = [state.itemIdentity isEqual:itemIdentity];
+        BOOL sameRequest = state.request == (uintptr_t)tooltip &&
+            (state.subject == (uintptr_t)card || state.subject == (uintptr_t)tooltip);
+        BOOL closingItem = state.keepUntil && (state.itemIdentity || itemIdentity);
+        BOOL previousOpen = state.keepUntil && (sameItem || sameRequest) && state.openingMark == openingMark && !deferred;
+        // Native tooltip data can survive the exit animation. Wait for an opening before reusing its controller.
+        if (previousOpen || (closingItem && now < state.keepUntil)) {
+            if (closingItem || now < state.keepUntil) [seen addObject:key];
+            if (!previousOpen || ![self keepClosingPresentation:state controller:controller]) {
+                [gate showWithAlpha:0];
+                [self restoreText:state];
+                state.rendered = nil;
             }
+            continue;
+        }
+        if (state.ready && (sameRequest || sameItem) && !state.keepUntil) {
             [seen addObject:key];
+            if (sameItem && state.request != (uintptr_t)tooltip) {
+                state.request = (uintptr_t)tooltip;
+                state.subject = (uintptr_t)card;
+                [self record:@"tooltip-item-refresh-kept-entrance" query:nil preview:nil];
+            }
             state.openingMark = openingMark;
             [self keepRenderedText:state on:controller];
             [self advanceReveal:state];
@@ -2677,10 +2709,10 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             unity.class_is_assignable_from(heroType, unity.object_get_class(tooltip)) ? Field(tooltip, "_player") : NULL;
         NSNumber *level = levelPlayer ? PlayerLevel(levelPlayer) : nil;
         BOOL event = !combat && IsEventCard(card);
-        BOOL item = card && itemType && unity.class_is_assignable_from(itemType, unity.object_get_class(card));
+        BOOL item = itemIdentity != nil;
         BOOL package = item && ([TagNames(Get(card, "get_HiddenTags"), hiddenTag) containsObject:@"Package"] ||
             [TagNames(Get(Get(card, "get_Template"), "get_HiddenTags"), hiddenTag) containsObject:@"Package"]);
-        BOOL itemInScope = item && (index == 0 || card == primaryCard);
+        BOOL itemInScope = item && (index == 0 || [itemIdentity isEqual:primaryIdentity]);
         BOOL itemWaiting = itemInScope && [self.itemPreviews waitingOnController:primaryController];
         if (!(level.intValue > 0 || event || package || itemInScope)) {
             if (combat || tooltip || card) [gate showWithAlpha:1];
@@ -2689,14 +2721,16 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         uintptr_t subject = (uintptr_t)((levelPlayer || event) && tooltip ? tooltip : card);
         if (!subject) continue;
         [seen addObject:key];
-        if (!state || state.subject != subject || state.request != (uintptr_t)tooltip ||
-            (state.keepUntil && state.openingMark != openingMark)) {
+        if (!state || (!sameItem && (state.subject != subject || state.request != (uintptr_t)tooltip)) ||
+            (state.keepUntil && (deferred || state.openingMark != openingMark))) {
             [gate showWithAlpha:0];
             [self restoreText:state];
             state = [TooltipPresentation new];
             state.subject = subject;
             state.request = (uintptr_t)tooltip;
             state.openingMark = openingMark;
+            state.itemIdentity = itemIdentity;
+            state.sharesPrimaryItem = itemInScope && index != 0;
             state.controller = unity.gchandle_new(controller, false);
             state.gate = gate;
             self.presentations[key] = state;
@@ -2781,20 +2815,25 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *primaryData = Get(primary, "get_CurrentTooltipData");
     Object *primaryCard = Get(primary, "get_CurrentCard") ?: Get(primaryData, "get_CardInstance");
     TooltipPresentation *primaryState = self.presentations[primaryKey];
+    ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    NSString *primaryIdentity = TooltipItemIdentity(primaryCard, itemType);
+    BOOL sameItem = [primaryState.itemIdentity isEqual:primaryIdentity];
+    BOOL queuedItem = primaryVisible && primaryState.keepUntil > now && (primaryIdentity || primaryState.itemIdentity) &&
+        (deferred || !sameItem || primaryState.openingMark != TooltipOpeningMark(primary));
     BOOL closePending = !deferred && (!primaryVisible || (!primaryData && !primaryCard));
     if (primaryState.keepUntil && !deferred && primaryState.openingMark == TooltipOpeningMark(primary) &&
-        (primaryState.subject == (uintptr_t)primaryCard || primaryState.request == (uintptr_t)primaryData)) {
+        (sameItem || primaryState.subject == (uintptr_t)primaryCard || primaryState.request == (uintptr_t)primaryData)) {
         closePending = YES;
     }
     BOOL keepsItem = closePending && [self keepClosingPresentation:primaryState controller:primary];
     if (keepsItem && !self.itemPreviews.keepingExitContent) [self.itemPreviews keepUpgradeValuesOnController:primary];
-    self.itemPreviews.keepingExitContent = keepsItem;
+    self.itemPreviews.keepingExitContent = keepsItem || queuedItem;
     if (closePending && !keepsItem) {
         [primaryState.gate showWithAlpha:0];
         primary = NULL;
         primaryCard = NULL;
     }
-    if (!keepsItem && (background || self.itemController != (uintptr_t)primary || self.itemCard != (uintptr_t)primaryCard)) {
+    if (!keepsItem && !queuedItem && (background || self.itemController != (uintptr_t)primary || self.itemCard != (uintptr_t)primaryCard)) {
         self.itemController = (uintptr_t)primary;
         self.itemCard = (uintptr_t)primaryCard;
         [self.itemPreviews updateWithData:data role:combat ? nil : role run:run player:player controller:primary
