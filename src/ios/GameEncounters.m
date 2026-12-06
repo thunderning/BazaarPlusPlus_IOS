@@ -18,6 +18,7 @@ NSNotificationName const BPPItemTooltipVisibilityChanged = @"BPPItemTooltipVisib
     X(array_new, Object *, (ClassInfo *, uintptr_t)) \
     X(value_box, Object *, (ClassInfo *, void *)) \
     X(field_get_flags, int, (FieldInfo *)) \
+    X(field_get_offset, size_t, (FieldInfo *)) \
     X(field_get_type, const Type *, (FieldInfo *)) \
     X(field_static_get_value, void, (FieldInfo *, void *)) \
     X(method_get_flags, uint32_t, (const MethodInfo *, uint32_t *)) \
@@ -843,29 +844,29 @@ static NSString *EnchantmentLabel(Object *key, NSString *name) {
         ?: EnumName(key) ?: name;
 }
 
-static NSString *EnchantmentList(Object *card, Object *template, Object *run, NSDictionary *scene) {
+static NSArray<NSString *> *EnchantmentCandidates(Object *card, Object *template) {
     Object *enchantments = Get(template, "get_Enchantments");
     ClassInfo *type = FindClass("BazaarGameShared.Domain.Core.Types", "EEnchantmentType");
     Object *keys = EnumArray(Get(enchantments, "get_Keys"), type);
-    NSArray *allowed = scene[@"enchantments"];
+    if (!keys) return nil;
     NSString *current = EnumName(Get(card, "get_Enchantment"));
     NSMutableArray<NSString *> *list = [NSMutableArray array];
-    for (uint32_t i = 0; keys && i < unity.array_length(keys); i++) {
-        Object *key = ArrayEnumAt(keys, type, i);
-        NSString *name = EnumName(key);
+    for (uint32_t i = 0; i < unity.array_length(keys); i++) {
+        NSString *name = EnumName(ArrayEnumAt(keys, type, i));
         if (!name || [name isEqual:current]) continue;
-        if (allowed.count && [allowed indexOfObjectPassingTest:^BOOL(NSString *candidate, NSUInteger index, BOOL *stop) {
-            return [candidate caseInsensitiveCompare:name] == NSOrderedSame;
-        }] == NSNotFound) continue;
-        Object *enchantment = EnumDictionaryValue(enchantments, key);
-        if (!enchantment) continue;
-        NSString *effect = RenderEnchantment(card, template, run, key, enchantment) ?: @"效果暂不可用";
-        NSString *label = EnchantmentLabel(key, name);
-        NSString *hex = scene[@"colors"][name] ?: @"FFFFFF";
-        [list addObject:[NSString stringWithFormat:@"<color=#%@>%@</color>：%@", hex, label, effect]];
+        [list addObject:name];
     }
-    return list.count ? [list componentsJoinedByString:@"\n"] : keys
-        ? @"此物品没有可预览的附魔" : @"暂时无法读取附魔效果";
+    return list;
+}
+
+static NSString *FormatEnchantmentRows(NSArray<NSDictionary *> *rows, NSDictionary *scene) {
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSDictionary *row in rows) {
+        NSString *name = row[@"name"];
+        NSString *hex = scene[@"colors"][name] ?: @"FFFFFF";
+        [lines addObject:[NSString stringWithFormat:@"<color=#%@>%@</color>：%@", hex, row[@"label"], row[@"effect"]]];
+    }
+    return lines.count ? [lines componentsJoinedByString:@"\n"] : @"此物品没有可预览的附魔";
 }
 
 static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role) {
@@ -969,6 +970,242 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
     }
 }
 
+static NSString *const EnchantAlwaysPreference = @"BPPEnchantPreviewAlways";
+
+static BOOL EnchantAlways(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:EnchantAlwaysPreference];
+}
+
+static NSString *PreviewLanguage(void) {
+    Object *preferences = StaticProperty(FindClass("", "PlayerPreferences") ?:
+        FindClass("TheBazaar", "PlayerPreferences"), "Data");
+    return ManagedString(Get(preferences, "get_LanguageCode")) ?: @"";
+}
+
+static NSArray<NSValue *> *SettingsComponents(Object *component, ClassInfo *type) {
+    if (!component || !type) return @[];
+    Object *root = Get(component, "get_gameObject");
+    if (!root) return @[];
+    bool includeInactive = true;
+    void *args[] = {unity.type_get_object(unity.class_get_type(type)), &includeInactive};
+    return CardsIn(Call(Overload(unity.object_get_class(root), "GetComponentsInChildren", 2, 0,
+        FindClass("System", "Type")), root, args, NULL), FindClass("UnityEngine", "Component")) ?: @[];
+}
+
+static Object *SettingsClone(Object *transform, Object *parent) {
+    Object *source = Get(transform, "get_gameObject");
+    if (!source || !parent) return NULL;
+    bool keepWorld = false;
+    void *args[] = {source, parent, &keepWorld};
+    Object *clone = Call(Overload(FindClass("UnityEngine", "Object"), "Instantiate", 3, 1,
+        FindClass("UnityEngine", "Transform")), NULL, args, NULL);
+    bool active = false;
+    SetProperty(clone, "SetActive", &active);
+    return Get(clone, "get_transform");
+}
+
+static void SettingsDestroy(Object *object) {
+    if (!object) return;
+    void *args[] = {object};
+    Call(Overload(FindClass("UnityEngine", "Object"), "DestroyImmediate", 1, 0,
+        FindClass("UnityEngine", "Object")), NULL, args, NULL);
+}
+
+static Object *SettingsChildOf(Object *parent, Object *child) {
+    if (!parent) return NULL;
+    for (Object *next; child && child != parent; child = next) {
+        next = Get(child, "get_parent");
+        if (next == parent) return child;
+    }
+    return NULL;
+}
+
+static BOOL SettingsResetToggle(Object *toggle, bool on) {
+    Object *old = Get(toggle, "get_onValueChanged");
+    ClassInfo *type = old ? unity.object_get_class(old) : NULL;
+    Object *event = type ? unity.object_new(type) : NULL;
+    BOOL ready = NO;
+    if (event) Call(Method(type, ".ctor", 0), event, NULL, &ready);
+    if (!ready) return NO;
+    SetProperty(toggle, "set_onValueChanged", event);
+    SetProperty(toggle, "set_group", NULL);
+    SetProperty(toggle, "SetIsOnWithoutNotify", &on);
+    return YES;
+}
+
+static void SettingsLabels(Object *root, NSString *text) {
+    ClassInfo *localizable = FindClass("TheBazaar.UIScripts", "LocalizableTextComponent") ?:
+        FindClass("TheBazaar.Utilities", "LocalizableTextComponent") ?: FindClass("", "LocalizableTextComponent");
+    for (NSValue *entry in SettingsComponents(root, localizable)) SettingsDestroy(entry.pointerValue);
+    for (NSValue *entry in SettingsComponents(root, FindClass("TMPro", "TextMeshProUGUI"))) {
+        Object *label = entry.pointerValue;
+        SetProperty(label, "set_text", unity.string_new(text.UTF8String));
+        Object *fontStyle = Get(label, "get_fontStyle");
+        uint32_t style = fontStyle ? *(const uint32_t *)unity.object_unbox(fontStyle) : 0;
+        style &= ~16u; // TMP UpperCase
+        SetProperty(label, "set_fontStyle", &style);
+    }
+}
+
+@interface PreviewSettings : NSObject
+- (void)update;
+@end
+
+@implementation PreviewSettings {
+    GCHandle _section;
+    GCHandle _navigation;
+    GCHandle _setting;
+    GCHandle _scroll;
+    BOOL _selected;
+    BOOL _previousSetting;
+    NSTimeInterval _nextSearch;
+}
+
+- (void)clearHandles {
+    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_scroll};
+    for (size_t i = 0; i < 4; i++) {
+        if (*handles[i]) unity.gchandle_free(*handles[i]);
+        *handles[i] = 0;
+    }
+    _selected = NO;
+}
+
+- (void)installInDialog:(Object *)dialog {
+    ClassInfo *toggleType = FindClass("UnityEngine.UI", "Toggle");
+    ClassInfo *spyType = FindClass("TheBazaar.UI.Components", "ScrollSpyController");
+    Object *spy = [SettingsComponents(dialog, spyType) firstObject].pointerValue;
+    Object *scroll = Field(spy, "_scrollRect");
+    Object *content = Get(scroll, "get_content");
+    Object *support = Get(dialog, "get_ContactSupportButton") ?: Field(dialog, "ContactSupportButton") ?:
+        Field(dialog, "_contactSupportButton") ?: Field(dialog, "<ContactSupportButton>k__BackingField");
+    Object *supportSection = SettingsChildOf(content, Get(support, "get_transform"));
+    Object *entries = Field(spy, "_entries");
+    ClassInfo *entryType = entries ? game.class_get_element_class(unity.object_get_class(entries)) : NULL;
+    Object *navigation = NULL;
+    for (NSValue *entry in CardsIn(entries, entryType)) {
+        Object *candidate = entry.pointerValue;
+        if (supportSection && (Get(candidate, "get_SectionRoot") ?: Field(candidate, "SectionRoot")) == supportSection) {
+            navigation = Get(candidate, "get_NavButtonRoot") ?: Field(candidate, "NavButtonRoot");
+            break;
+        }
+    }
+    Object *donor = NULL;
+    const char *fields[] = {"_keywordLegend", "_socketEffectLegend", "_fastForwardFirstFight", "_hideOpponentNamesToggle", "_anonymousModeToggle"};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+        Object *candidate = Field(dialog, fields[i]);
+        if (candidate && BoxedTrue(Get(Get(candidate, "get_gameObject"), "get_activeInHierarchy"))) {
+            donor = candidate;
+            break;
+        }
+    }
+    Object *donorRoot = Get(donor, "get_transform");
+    Object *donorSection = SettingsChildOf(content, donorRoot);
+    if (!navigation || !donorSection || donorSection == donorRoot) return;
+    while (Get(donorRoot, "get_parent") != donorSection) {
+        Object *parent = Get(donorRoot, "get_parent");
+        if (SettingsComponents(parent, FindClass("UnityEngine.UI", "Selectable")).count != 1) break;
+        donorRoot = parent;
+    }
+    Object *section = SettingsClone(supportSection, content);
+    Object *nav = SettingsClone(navigation, Get(navigation, "get_parent"));
+    Object *navToggle = [SettingsComponents(nav, toggleType) firstObject].pointerValue;
+    ClassInfo *tmpType = FindClass("TMPro", "TextMeshProUGUI");
+    Object *header = NULL;
+    for (NSValue *entry in SettingsComponents(section, tmpType)) {
+        Object *label = entry.pointerValue;
+        Object *child = SettingsChildOf(section, Get(label, "get_transform"));
+        if (child && !SettingsComponents(child, FindClass("UnityEngine.UI", "Selectable")).count) {
+            header = child;
+            break;
+        }
+    }
+    if (section && header) {
+        int32_t count = BoxedInteger(Get(section, "get_childCount")).intValue;
+        for (int32_t i = count - 1; i >= 0; i--) {
+            void *args[] = {&i};
+            Object *child = Call(Method(unity.object_get_class(section), "GetChild", 1), section, args, NULL);
+            if (child != header) SettingsDestroy(Get(child, "get_gameObject"));
+        }
+    }
+    Object *row = header && navToggle ? SettingsClone(donorRoot, section) : NULL;
+    Object *toggle = [SettingsComponents(row, toggleType) firstObject].pointerValue;
+    _previousSetting = EnchantAlways();
+    if (!SettingsResetToggle(navToggle, false) || !SettingsResetToggle(toggle, _previousSetting)) {
+        SettingsDestroy(Get(nav, "get_gameObject"));
+        SettingsDestroy(Get(section, "get_gameObject"));
+        return;
+    }
+    SettingsLabels(header, @"BazaarPlusPlus");
+    SettingsLabels(nav, @"BazaarPlusPlus");
+    NSString *language = PreviewLanguage().lowercaseString;
+    SettingsLabels(row, [language hasPrefix:@"zh-t"] ? @"預設開啟附魔預覽" :
+        !language.length || [language hasPrefix:@"zh"] ? @"附魔预览默认开启" : @"Show enchant previews by default");
+    _section = unity.gchandle_new(section, false);
+    _navigation = unity.gchandle_new(navToggle, false);
+    _setting = unity.gchandle_new(toggle, false);
+    _scroll = unity.gchandle_new(scroll, false);
+    bool active = true;
+    SetProperty(Get(section, "get_gameObject"), "SetActive", &active);
+    SetProperty(Get(nav, "get_gameObject"), "SetActive", &active);
+    SetProperty(Get(row, "get_gameObject"), "SetActive", &active);
+    void *layoutArgs[] = {content};
+    Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1), NULL, layoutArgs, NULL);
+}
+
+- (void)update {
+    Object *section = _section ? unity.gchandle_get_target(_section) : NULL;
+    Object *sectionObject = Get(section, "get_gameObject");
+    if (!sectionObject) {
+        [self clearHandles];
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (now < _nextSearch) return;
+        _nextSearch = now + .75;
+        ClassInfo *dialogType = FindClass("", "OptionsDialogController") ?:
+            FindClass("TheBazaar", "OptionsDialogController") ?: FindClass("TheBazaar.UIScripts", "OptionsDialogController");
+        if (!dialogType) return;
+        void *args[] = {unity.type_get_object(unity.class_get_type(dialogType))};
+        ClassInfo *unityObject = FindClass("UnityEngine", "Object"), *systemType = FindClass("System", "Type");
+        const MethodInfo *find = Overload(unityObject, "FindFirstObjectByType", 1, 0, systemType) ?:
+            Overload(unityObject, "FindObjectOfType", 1, 0, systemType);
+        Object *dialog = Call(find, NULL, args, NULL);
+        if (dialog && BoxedTrue(Get(dialog, "get_isActiveAndEnabled"))) [self installInDialog:dialog];
+        return;
+    }
+    if (!BoxedTrue(Get(sectionObject, "get_activeInHierarchy"))) return;
+    Object *nav = unity.gchandle_get_target(_navigation);
+    Object *toggle = unity.gchandle_get_target(_setting);
+    Object *scroll = unity.gchandle_get_target(_scroll);
+    BOOL selected = BoxedTrue(Get(nav, "get_isOn"));
+    if (selected && !_selected) {
+        float end = 0;
+        Get(scroll, "StopMovement");
+        SetProperty(scroll, "set_verticalNormalizedPosition", &end);
+    } else if (selected) {
+        Object *position = Get(scroll, "get_verticalNormalizedPosition");
+        if (position && *(const float *)unity.object_unbox(position) > .025f) {
+            bool off = false;
+            SetProperty(nav, "SetIsOnWithoutNotify", &off);
+            selected = NO;
+        }
+    }
+    _selected = selected;
+    BOOL on = BoxedTrue(Get(toggle, "get_isOn"));
+    if (on != _previousSetting) {
+        _previousSetting = on;
+        [NSUserDefaults.standardUserDefaults setBool:on forKey:EnchantAlwaysPreference];
+    }
+}
+@end
+
+static NSDictionary *EnchantmentSnapshot(Object *card) {
+    return @{@"item": ItemInstanceID(card) ?: [NSString stringWithFormat:@"%p", card],
+        @"tier": EnumName(Get(card, "get_Tier")) ?: @"",
+        @"section": EnumName(Get(card, "get_Section")) ?: @"",
+        @"enchantment": EnumName(Get(card, "get_Enchantment")) ?: @"",
+        @"attributes": ReadItemAttributes(Get(card, "get_Attributes")) ?: @{},
+        @"template": TemplateID(Get(card, "get_TemplateId")) ?: @""};
+}
+
 @interface ItemPreviews : NSObject
 @property(nonatomic) ItemPreviewView *view;
 @property(nonatomic, weak) WKWebView *sceneWorker;
@@ -994,12 +1231,145 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
 @property(nonatomic) NSDictionary *upgradeComparison;
 @property(nonatomic) NSArray<NSDictionary *> *upgradeLines;
 @property(nonatomic) NSString *enchantmentText;
+@property(nonatomic) BOOL enchantAlways;
+@property(nonatomic) NSUInteger enchantmentGeneration;
+@property(nonatomic) NSCache<NSDictionary *, NSDictionary *> *enchantmentCache;
+@property(nonatomic) NSDictionary *enchantmentContext;
+@property(nonatomic) NSDictionary *enchantmentJob;
+@property(nonatomic) NSDictionary *visibleEnchantmentKey;
+@property(nonatomic) GCHandle enchantmentCard;
+@property(nonatomic) NSTimer *enchantmentTimer;
+@property(nonatomic) NSArray<NSString *> *enchantmentNames;
+@property(nonatomic) NSMutableArray<NSDictionary *> *enchantmentRows;
+@property(nonatomic) NSUInteger enchantmentIndex;
+@property(nonatomic) dispatch_queue_t enchantmentQueue;
+@property(nonatomic) NSMutableSet<NSString *> *prewarmedItems;
+@property(nonatomic) NSArray *enchantmentInventory;
+@property(nonatomic) NSTimeInterval inventoryCheckedAt;
 - (void)updateWithData:(ClassInfo *)data role:(NSString *)role run:(Object *)run
                player:(Object *)player parent:(Object *)parent worker:(WKWebView *)worker;
 - (void)hide;
 @end
 
 @implementation ItemPreviews
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _enchantmentCache = [NSCache new];
+        _enchantmentCache.countLimit = 48;
+        _prewarmedItems = [NSMutableSet set];
+        _enchantmentQueue = dispatch_queue_create("bpp.enchantment.presentation", DISPATCH_QUEUE_SERIAL);
+    }
+    return self;
+}
+
+- (void)cancelEnchantmentJob {
+    [self.enchantmentTimer invalidate];
+    self.enchantmentTimer = nil;
+    if (self.enchantmentCard) unity.gchandle_free(self.enchantmentCard);
+    self.enchantmentCard = 0;
+    self.enchantmentJob = nil;
+    self.enchantmentGeneration++;
+}
+
+- (void)advanceEnchantmentJob {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        [self cancelEnchantmentJob];
+        return;
+    }
+    ClassInfo *data = FindClass("TheBazaar", "Data");
+    Object *run = StaticProperty(data, "Run");
+    Object *card = unity.gchandle_get_target(self.enchantmentCard);
+    if (!card || !run || [(NSNumber *)self.enchantmentContext[@"run"] unsignedLongLongValue] != (uintptr_t)run ||
+        [self.enchantmentContext[@"state"] unsignedLongLongValue] != (uintptr_t)StaticProperty(data, "CurrentState") ||
+        BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL))) {
+        [self cancelEnchantmentJob];
+        return;
+    }
+    Object *template = ItemTemplate(data, card);
+    if (self.enchantmentIndex < self.enchantmentNames.count && template) {
+        NSString *name = self.enchantmentNames[self.enchantmentIndex++];
+        ClassInfo *type = FindClass("BazaarGameShared.Domain.Core.Types", "EEnchantmentType");
+        Object *key = NamedEnum(type, name.UTF8String);
+        Object *enchantment = EnumDictionaryValue(Get(template, "get_Enchantments"), key);
+        if (enchantment) {
+            NSString *effect = RenderEnchantment(card, template, run, key, enchantment) ?: @"效果暂不可用";
+            [self.enchantmentRows addObject:@{@"name": name, @"label": EnchantmentLabel(key, name), @"effect": effect}];
+        }
+        return;
+    }
+    NSDictionary *job = self.enchantmentJob;
+    if (![job[@"card"] isEqual:EnchantmentSnapshot(card)]) {
+        [self cancelEnchantmentJob];
+        return;
+    }
+    NSArray<NSDictionary *> *rows = [self.enchantmentRows copy];
+    BOOL hasCandidates = self.enchantmentNames != nil;
+    NSUInteger generation = self.enchantmentGeneration;
+    [self.enchantmentTimer invalidate];
+    self.enchantmentTimer = nil;
+    dispatch_async(self.enchantmentQueue, ^{
+        NSString *text = hasCandidates ? FormatEnchantmentRows(rows, job[@"scene"]) : @"暂时无法读取附魔效果";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation != self.enchantmentGeneration) return;
+            [self.enchantmentCache setObject:@{@"text": text, @"time": @(NSProcessInfo.processInfo.systemUptime)} forKey:job];
+            [self cancelEnchantmentJob];
+        });
+    });
+}
+
+- (NSDictionary *)enchantmentKeyFor:(Object *)card ownItem:(BOOL)ownItem {
+    return @{@"card": EnchantmentSnapshot(card), @"scene": ownItem ? self.scene ?: @{} : @{}};
+}
+
+- (NSString *)cachedEnchantment:(NSDictionary *)key {
+    NSDictionary *cached = [self.enchantmentCache objectForKey:key];
+    if (NSProcessInfo.processInfo.systemUptime - [cached[@"time"] doubleValue] > 12) return nil;
+    return cached[@"text"];
+}
+
+- (void)prepareEnchantment:(NSDictionary *)key card:(Object *)card template:(Object *)template {
+    if (!card || !template || [self.enchantmentJob isEqual:key]) return;
+    [self cancelEnchantmentJob];
+    self.enchantmentCard = unity.gchandle_new(card, false);
+    if (!self.enchantmentCard) return;
+    self.enchantmentJob = key;
+    self.enchantmentNames = EnchantmentCandidates(card, template);
+    NSArray<NSString *> *allowed = key[@"scene"][@"enchantments"];
+    if (allowed.count && self.enchantmentNames) {
+        NSMutableArray<NSString *> *eligible = [NSMutableArray array];
+        NSSet *names = [NSSet setWithArray:[allowed valueForKey:@"lowercaseString"]];
+        for (NSString *name in self.enchantmentNames) {
+            if ([names containsObject:name.lowercaseString]) [eligible addObject:name];
+        }
+        self.enchantmentNames = eligible;
+    }
+    self.enchantmentRows = [NSMutableArray array];
+    self.enchantmentIndex = 0;
+    __weak ItemPreviews *previews = self;
+    // Native tooltip evaluation uses the game context. Spread it over timer turns;
+    // the worker queue receives only copied strings and never touches Unity.
+    self.enchantmentTimer = [NSTimer scheduledTimerWithTimeInterval:1. / 30 repeats:YES block:^(NSTimer *timer) {
+        [previews advanceEnchantmentJob];
+    }];
+}
+
+- (void)prepareInventoryEnchantments:(Object *)player data:(ClassInfo *)data {
+    if (self.enchantmentJob || !(self.enchantAlways || [self.scene[@"enchantDefault"] boolValue])) return;
+    ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    for (NSString *getter in @[@"get_Hand", @"get_Stash"]) {
+        for (NSValue *entry in CardsIn(Get(Get(player, getter.UTF8String), "GetItems"), itemType)) {
+            Object *card = entry.pointerValue;
+            NSString *instance = ItemInstanceID(card) ?: [NSString stringWithFormat:@"%p", card];
+            if ([self.prewarmedItems containsObject:instance]) continue;
+            NSDictionary *key = [self enchantmentKeyFor:card ownItem:YES];
+            [self.prewarmedItems addObject:instance];
+            if ([self.enchantmentCache objectForKey:key]) continue;
+            [self prepareEnchantment:key card:card template:ItemTemplate(data, card)];
+            if (self.enchantmentJob) return;
+        }
+    }
+}
 
 - (void)endNativeUpgrade:(BOOL)refresh {
     if (!self.previewCardController) return;
@@ -1074,6 +1444,7 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
     self.upgradeComparison = nil;
     self.upgradeLines = nil;
     self.enchantmentText = nil;
+    self.visibleEnchantmentKey = nil;
 }
 
 - (void)present {
@@ -1085,7 +1456,7 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
 - (void)applySceneDefaults {
     if (!self.itemKey || !self.view) return;
     BOOL upgradeDefault = self.ownItem && [self.scene[@"upgradeDefault"] boolValue];
-    BOOL enchantDefault = self.ownItem && [self.scene[@"enchantDefault"] boolValue];
+    BOOL enchantDefault = self.enchantAlways || (self.ownItem && [self.scene[@"enchantDefault"] boolValue]);
     self.upgradeShown = self.upgradeOverrides[self.itemKey] ?
         self.upgradeOverrides[self.itemKey].boolValue : upgradeDefault;
     self.enchantShown = self.enchantOverrides[self.itemKey] ?
@@ -1103,6 +1474,7 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
         self.scene = nil;
         self.scenePending = NO;
         self.sceneRetry = 0;
+        [self.prewarmedItems removeAllObjects];
         self.upgradeOverrides = [NSMutableDictionary dictionary];
         self.enchantOverrides = [NSMutableDictionary dictionary];
     }
@@ -1128,6 +1500,7 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
             if (!error && [snapshot isKindOfClass:NSDictionary.class]) {
                 [self storeSwitches];
                 self.scene = snapshot;
+                [self.prewarmedItems removeAllObjects];
                 self.enchantmentText = nil;
                 [self applySceneDefaults];
                 [self present];
@@ -1215,12 +1588,40 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
 - (void)updateWithData:(ClassInfo *)data role:(NSString *)role run:(Object *)run
                player:(Object *)player parent:(Object *)parent worker:(WKWebView *)worker {
     [self resolveScene:ItemPedestalInput(data, role) worker:worker run:run];
+    BOOL always = EnchantAlways();
+    if (self.enchantAlways != always) {
+        [self storeSwitches];
+        self.enchantAlways = always;
+        [self applySceneDefaults];
+    }
+    BOOL ready = role && run && player;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    BOOL prepare = ready && (always || self.enchantShown || self.enchantmentInventory || [self.scene[@"enchantDefault"] boolValue]);
+    if (!prepare) self.enchantmentInventory = nil;
+    if (prepare && (!self.enchantmentInventory || now - self.inventoryCheckedAt >= .5)) {
+        self.enchantmentInventory = EncounterInventory(player) ?: @[];
+        self.inventoryCheckedAt = now;
+    }
+    NSDictionary *context = ready ? @{@"run": @((uintptr_t)run),
+        @"state": @((uintptr_t)StaticProperty(data, "CurrentState")), @"role": role,
+        @"day": BoxedInteger(Get(run, "get_Day")) ?: @0,
+        @"language": PreviewLanguage(),
+        @"inventory": self.enchantmentInventory ?: @[]} : nil;
+    if (self.enchantmentContext != context && ![self.enchantmentContext isEqual:context]) {
+        self.enchantmentContext = context;
+        [self cancelEnchantmentJob];
+        [self.enchantmentCache removeAllObjects];
+        [self.prewarmedItems removeAllObjects];
+        self.enchantmentText = nil;
+        self.visibleEnchantmentKey = nil;
+    }
     Object *controller = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"))
         ? Get(parent, "get_CardTooltipController") : NULL;
     Object *card = Get(controller, "get_CurrentCard");
     ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
-    if (!role || !run || !player || !card || !itemType || !unity.class_is_assignable_from(itemType, unity.object_get_class(card))) {
+    if (!ready || !card || !itemType || !unity.class_is_assignable_from(itemType, unity.object_get_class(card))) {
         [self hide];
+        if (ready && (self.scene || !self.sceneInput.count)) [self prepareInventoryEnchantments:player data:data];
         return;
     }
     Object *owner = Get(card, "get_Owner");
@@ -1255,8 +1656,18 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
     [self storeSwitches];
     if (self.upgradeShown) [self requestUpgrade:card template:template worker:worker];
     [self updateNativeUpgradeWithData:data content:content];
-    if (self.enchantShown && !self.enchantmentText && (self.scene || !self.sceneInput.count))
-        self.enchantmentText = EnchantmentList(card, template, run, ownItem ? self.scene : nil);
+    if (self.enchantShown && (self.scene || !self.sceneInput.count)) {
+        NSDictionary *key = [self enchantmentKeyFor:card ownItem:ownItem];
+        if (![self.visibleEnchantmentKey isEqual:key]) {
+            self.visibleEnchantmentKey = key;
+            self.enchantmentText = nil;
+        }
+        if (!self.enchantmentText) {
+            self.enchantmentText = [self cachedEnchantment:key];
+            if (!self.enchantmentText) [self prepareEnchantment:key card:card template:template];
+        }
+    }
+    if (!self.enchantShown || self.enchantmentText) [self prepareInventoryEnchantments:player data:data];
     [self present];
 }
 @end
@@ -1265,6 +1676,7 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
 @property(nonatomic) CatalogServer *server;
 @property(nonatomic) WKWebView *worker;
 @property(nonatomic) BOOL loaded;
+@property(nonatomic) PreviewSettings *previewSettings;
 @property(nonatomic) ItemPreviews *itemPreviews;
 @property(nonatomic) BOOL pending;
 @property(nonatomic) NSTimeInterval retryAt;
@@ -1284,7 +1696,57 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
 @property(nonatomic) uintptr_t inventoryPlayer;
 @property(nonatomic) NSMutableArray<NSDictionary *> *samples;
 @property(nonatomic) NSString *status;
+@property(nonatomic) BOOL attemptedItemCanvas;
+@property(nonatomic) BOOL presentingItemCanvas;
+@property(nonatomic) uintptr_t canvasCard;
+@property(nonatomic) uintptr_t canvasController;
+- (void)beforeItemCanvas;
 @end
+
+static EncounterTooltip *encounterTooltip;
+
+static void BeforeItemCanvas(void *target, const MethodInfo *method) {
+    @autoreleasepool { [encounterTooltip beforeItemCanvas]; }
+}
+
+static BOOL InstallItemCanvasCallback(void) {
+    ClassInfo *canvas = FindClass("UnityEngine", "Canvas");
+    const MethodInfo *add = Method(canvas, "add_preWillRenderCanvases", 1);
+    const MethodInfo *placeholder = Method(FindClass("System.Threading", "Thread"), "MemoryBarrier", 0);
+    if (!add || !placeholder || !(game.method_get_flags(placeholder, NULL) & 0x10)) return NO;
+    ClassInfo *delegateType = unity.class_from_type(unity.method_get_param(add, 0));
+    const MethodInfo *invoke = Method(delegateType, "Invoke", 0);
+    const MethodInfo *init = Method(delegateType, ".ctor", 2);
+    if (!invoke || !init) return NO;
+
+    // The pinned arm64 IL2CPP delegate passes method_code and method to invoke_impl.
+    // Verify that ABI before changing the dispatch slots of our own delegate.
+    const uint32_t *instructions = NULL;
+    memcpy(&instructions, invoke, sizeof(instructions));
+    const uint32_t expected[] = {0xf9400c02, 0xf9402008, 0xf9401401, 0xaa0803e0, 0xd61f0040};
+    Dl_info image;
+    if (!instructions || !dladdr(instructions, &image) || !strstr(image.dli_fname ?: "", "UnityFramework") ||
+        memcmp(instructions, expected, sizeof(expected))) return NO;
+    ClassInfo *base = FindClass("System", "Delegate");
+    FieldInfo *methodPtr = base ? unity.class_get_field_from_name(base, "method_ptr") : NULL;
+    FieldInfo *invokeImpl = base ? unity.class_get_field_from_name(base, "invoke_impl") : NULL;
+    if (!methodPtr || !invokeImpl || game.field_get_offset(methodPtr) != 0x10 ||
+        game.field_get_offset(invokeImpl) != 0x18) return NO;
+
+    Object *delegate = unity.object_new(delegateType);
+    if (!delegate) return NO;
+    void *args[] = {NULL, &placeholder};
+    BOOL constructed = NO;
+    Call(init, delegate, args, &constructed);
+    if (!constructed) return NO;
+    void (*callback)(void *, const MethodInfo *) = BeforeItemCanvas;
+    memcpy((uint8_t *)delegate + 0x10, &callback, sizeof(callback));
+    memcpy((uint8_t *)delegate + 0x18, &callback, sizeof(callback));
+    void *addArgs[] = {delegate};
+    BOOL registered = NO;
+    Call(add, NULL, addArgs, &registered);
+    return registered;
+}
 
 @implementation EncounterTooltip
 
@@ -1404,6 +1866,34 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
     [self record:@"clear" query:nil preview:nil];
 }
 
+- (void)beforeItemCanvas {
+    if (self.presentingItemCanvas || !self.itemPreviews ||
+        UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    ClassInfo *data = FindClass("TheBazaar", "Data");
+    Object *parent = StaticProperty(data, "TooltipParentComponent");
+    Object *controller = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"))
+        ? Get(parent, "get_CardTooltipController") : NULL;
+    Object *card = Get(controller, "get_CurrentCard");
+    if (self.canvasCard == (uintptr_t)card && self.canvasController == (uintptr_t)controller) return;
+    self.canvasCard = (uintptr_t)card;
+    self.canvasController = (uintptr_t)controller;
+    ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    if (!card || !itemType || !unity.class_is_assignable_from(itemType, unity.object_get_class(card))) {
+        [self.itemPreviews hide];
+        return;
+    }
+    NSString *role = EncounterRole();
+    if ([role isEqual:@"combat"] || BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL))) {
+        [self.itemPreviews hide];
+        return;
+    }
+    Object *run = StaticProperty(data, "Run");
+    self.presentingItemCanvas = YES;
+    [self.itemPreviews updateWithData:data role:role run:run player:Get(run, "get_Player") parent:parent
+        worker:self.loaded ? self.worker : nil];
+    self.presentingItemCanvas = NO;
+}
+
 - (void)update {
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (!BindEncounterAPI()) {
@@ -1411,6 +1901,12 @@ static void CompareItemEffectLines(Object *content, NSArray<NSDictionary *> *lin
         return;
     }
     NSString *role = EncounterRole();
+    if (role && !self.attemptedItemCanvas) {
+        self.attemptedItemCanvas = YES;
+        if (!InstallItemCanvasCallback()) [self record:@"item-canvas-callback-unavailable" query:nil preview:nil];
+    }
+    if (!self.previewSettings) self.previewSettings = [PreviewSettings new];
+    [self.previewSettings update];
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     ClassInfo *data = FindClass("TheBazaar", "Data");
     BOOL combat = [role isEqual:@"combat"] || BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL));
