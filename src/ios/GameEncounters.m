@@ -1030,12 +1030,10 @@ static Object *SettingsChildOf(Object *parent, Object *child) {
     return NULL;
 }
 
-static Object *SettingsNamedTransform(Object *root, NSString *name) {
-    for (NSValue *entry in SettingsComponents(root, FindClass("UnityEngine", "Transform"))) {
-        Object *candidate = entry.pointerValue;
-        if ([ManagedString(Get(candidate, "get_name")) isEqual:name]) return candidate;
-    }
-    return NULL;
+static Object *SettingsFindTransform(Object *root, const char *path) {
+    if (!root) return NULL;
+    void *args[] = {unity.string_new(path)};
+    return Call(Method(FindClass("UnityEngine", "Transform"), "Find", 1), root, args, NULL);
 }
 
 static BOOL SettingsAppendSection(Object *spy, Object *navigation, Object *section) {
@@ -1148,8 +1146,9 @@ static void SettingsLabels(Object *root, NSString *text) {
         [self record:spy ? @"settings-scroll-content-missing" : @"settings-scroll-spy-missing"];
         return;
     }
-    Object *supportSection = SettingsNamedTransform(content, @"Sec_Support");
-    Object *navigation = SettingsNamedTransform(dialog, @"Btn_Support");
+    Object *supportSection = SettingsFindTransform(content, "Sec_Support");
+    Object *navigation = SettingsFindTransform(Get(dialog, "get_transform"),
+        "ScalerOffset/SplitContainer/LeftPanel/Scroll View - Navigation/Viewport/Content/Btn_Support");
     Object *donor = NULL;
     const char *fields[] = {"_keywordLegend", "_socketEffectLegend", "_fastForwardFirstFight", "_hideOpponentNamesToggle", "_anonymousModeToggle"};
     for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
@@ -1160,7 +1159,7 @@ static void SettingsLabels(Object *root, NSString *text) {
         }
     }
     Object *donorRoot = Get(donor, "get_transform");
-    if (!donorRoot) donorRoot = SettingsNamedTransform(content, @"Checkbox_SocketEffectLegend");
+    if (!donorRoot) donorRoot = SettingsFindTransform(content, "Sec_Gameplay/Checkbox_SocketEffectLegend");
     Object *donorSection = SettingsChildOf(content, donorRoot);
     if (!supportSection || !navigation || !donorSection || donorSection == donorRoot) {
         [self record:[NSString stringWithFormat:@"settings-donor-missing section=%d nav=%d row=%d",
@@ -1175,7 +1174,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *section = SettingsClone(supportSection, content);
     Object *nav = SettingsClone(navigation, Get(navigation, "get_parent"));
     Object *navToggle = [SettingsComponents(nav, toggleType) firstObject].pointerValue;
-    Object *header = SettingsNamedTransform(section, @"Label_Support");
+    Object *header = SettingsFindTransform(section, "Label_Support");
     if (section && header) {
         int32_t count = BoxedInteger(Get(section, "get_childCount")).intValue;
         for (int32_t i = count - 1; i >= 0; i--) {
@@ -1713,7 +1712,7 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
         [self hide];
         Object *frame = Field(controller, "bronzeFrameSettings");
         Object *switchSprite = Get(frame, "get_TagFrame") ?: Field(frame, "tagFrame");
-        self.view = [[ItemPreviewView alloc] initWithContent:content
+        self.view = [[ItemPreviewView alloc] initWithScroll:scroll
             fontSource:PassiveText(PassiveEffect(controller)) switchSprite:switchSprite];
         if (!self.view) return;
         [NSNotificationCenter.defaultCenter postNotificationName:BPPItemTooltipVisibilityChanged object:@YES];
