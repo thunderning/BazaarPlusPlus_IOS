@@ -2017,6 +2017,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) GCHandle controller;
 @property(nonatomic) NSArray<NSNumber *> *masks;
 @property(nonatomic) float alpha;
+@property(nonatomic) NSTimeInterval retryMasksAt;
 - (void)showWithAlpha:(float)alpha;
 @end
 
@@ -2059,6 +2060,8 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) float entranceDistance;
 @property(nonatomic) float entranceOffset;
 @property(nonatomic) float lastEntranceX;
+@property(nonatomic) BOOL usesMobileItemPosition;
+@property(nonatomic) BOOL reportedPositionReset;
 @property(nonatomic) NSString *original;
 @property(nonatomic) NSString *rendered;
 - (void)setEntranceDisplacement:(float)offset;
@@ -2072,16 +2075,24 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
     float point[2];
     memcpy(point, unity.object_unbox(position), sizeof(point));
     if (!isfinite(point[0]) || !isfinite(point[1])) return;
-    // Preserve any native layout update made since the last frame we wrote.
-    if (_entranceOffset && fabsf(point[0] - _lastEntranceX) < .25f) point[0] -= _entranceOffset;
-    point[0] += offset;
-    SetProperty(rect, "set_anchoredPosition", point);
+    float currentX = point[0];
+    if (_usesMobileItemPosition) {
+        Object *bounds = Get(rect, "get_rect");
+        float width = bounds ? ((const float *)unity.object_unbox(bounds))[2] : 0;
+        if (!isfinite(width) || width <= 0) return;
+        point[0] = -width + offset;
+    } else {
+        // Preserve any native layout update made since the last frame we wrote.
+        if (_entranceOffset && fabsf(point[0] - _lastEntranceX) < .25f) point[0] -= _entranceOffset;
+        point[0] += offset;
+    }
+    if (fabsf(point[0] - currentX) >= .01f) SetProperty(rect, "set_anchoredPosition", point);
     _entranceOffset = offset;
     _lastEntranceX = point[0];
 }
 - (void)dealloc {
     if (_entranceRect) {
-        if (_entranceOffset) [self setEntranceDisplacement:0];
+        if (_entranceOffset && !_usesMobileItemPosition) [self setEntranceDisplacement:0];
         unity.gchandle_free(_entranceRect);
     }
     if (_controller) unity.gchandle_free(_controller);
@@ -2264,8 +2275,10 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     [roots addObjectsFromArray:SettingsComponents(controller, canvas)];
     Object *positioning = Get(controller, "get_PositioningCanvasGroup");
     Object *locked = Get(controller, "get_LockModeCanvasGroup");
+    Object *mobileScroll = Get(controller, "get_MobileSecondaryTooltipScrollRect");
     if (positioning) [roots addObject:[NSValue valueWithPointer:positioning]];
     if (locked) [roots addObject:[NSValue valueWithPointer:locked]];
+    if (mobileScroll) [roots addObject:[NSValue valueWithPointer:mobileScroll]];
     for (NSValue *entry in SettingsComponents(controller, groupType)) {
         if (BoxedTrue(Get(entry.pointerValue, "get_ignoreParentGroups"))) [roots addObject:entry];
     }
@@ -2310,20 +2323,28 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     if (!self.hasCanvas || !controller) return nil;
     NSNumber *key = @((uintptr_t)controller);
     TooltipCanvasGate *gate = self.canvasGates[key];
-    if (gate) return gate;
-    gate = [TooltipCanvasGate new];
-    gate.controller = unity.gchandle_new(controller, false);
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (gate && (gate.masks.count || now < gate.retryMasksAt)) return gate;
+    BOOL initial = gate == nil;
+    if (initial) {
+        gate = [TooltipCanvasGate new];
+        gate.controller = unity.gchandle_new(controller, false);
+        self.canvasGates[key] = gate;
+    }
+    float alpha = gate.alpha;
     gate.masks = CreateTooltipMasks(controller);
     gate.alpha = 1;
-    [gate showWithAlpha:0];
-    self.canvasGates[key] = gate;
-    [self record:gate.masks.count ? @"tooltip-mask-primed" : @"tooltip-mask-prime-unavailable" query:nil preview:nil];
+    [gate showWithAlpha:alpha];
+    gate.retryMasksAt = now + .18;
+    if (initial || gate.masks.count) {
+        [self record:gate.masks.count ? @"tooltip-mask-primed" : @"tooltip-mask-prime-unavailable" query:nil preview:nil];
+    }
     return gate;
 }
 
 - (void)record:(NSString *)action query:(NSDictionary *)query preview:(NSString *)preview {
     if (!self.samples) self.samples = [NSMutableArray array];
-    if (self.samples.count >= 32) [self.samples removeObjectAtIndex:0];
+    if (self.samples.count >= 96) [self.samples removeObjectAtIndex:0];
     [self.samples addObject:@{@"action": action, @"query": query ?: @{}, @"preview": preview ?: @"",
         @"unixTime": @(NSDate.date.timeIntervalSince1970)}];
     NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
@@ -2485,7 +2506,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             if (isfinite(seconds)) duration = fmaxf(duration, seconds);
         }
         state.keepUntil = now + fminf(duration, .8f) + .04;
-        if (state.revealAt) [state setEntranceDisplacement:0];
+        if (state.revealAt && !state.usesMobileItemPosition) [state setEntranceDisplacement:0];
         state.revealAt = 0;
         [self record:@"tooltip-keeping-content-through-exit" query:nil preview:nil];
     }
@@ -2548,7 +2569,8 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         Object *scroll = Get(controller, "get_MobileSecondaryTooltipScrollRect") ?:
             Field(controller, "_mobileSecondaryTooltipScrollRect");
         Object *rect = Get(scroll, "get_transform");
-        if (!BoxedTrue(Get(Get(rect, "get_gameObject"), "get_activeInHierarchy"))) {
+        BOOL mobileScrollActive = BoxedTrue(Get(Get(rect, "get_gameObject"), "get_activeInHierarchy"));
+        if (!mobileScrollActive) {
             rect = Get(controller, "get_PositioningRectTransform") ?: Get(controller, "get_TooltipRectTransform");
         }
         if (rect) {
@@ -2564,15 +2586,18 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                 float width = bounds ? ((const float *)unity.object_unbox(bounds))[2] : 0;
                 state.entranceRect = unity.gchandle_new(rect, false);
                 state.entranceDistance = isfinite(width) && width > 0 ? fminf(1200, fmaxf(280, width)) : 700;
+                // MobileTooltipFadeAnimator.GetShowXPosition anchors this scroll rectangle at -width.
+                state.usesMobileItemPosition = state.itemIdentity && mobileScrollActive && isfinite(width) && width > 0;
                 [state setEntranceDisplacement:state.entranceDistance];
             }
         }
         state.revealAt = NSProcessInfo.processInfo.systemUptime;
-        if (!self.revealLink) {
+        if (!state.usesMobileItemPosition && !self.revealLink) {
             self.revealLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(stepReveals:)];
             [self.revealLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
-        [self record:state.entranceRect ? @"tooltip-right-entrance-after-layout" :
+        [self record:state.usesMobileItemPosition ? @"tooltip-item-fixed-right-entrance-after-layout" :
+            state.entranceRect ? @"tooltip-right-entrance-after-layout" :
             startedNativeFade ? @"tooltip-native-entrance-after-layout" : @"tooltip-fade-after-layout" query:nil preview:nil];
     } else {
         [state.gate showWithAlpha:1];
@@ -2593,8 +2618,10 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 - (void)stepReveals:(CADisplayLink *)link {
     BOOL active = NO;
     for (TooltipPresentation *state in self.presentations.allValues) {
-        [self advanceReveal:state];
-        if (state.revealAt) active = YES;
+        if (!state.usesMobileItemPosition) {
+            [self advanceReveal:state];
+            if (state.revealAt) active = YES;
+        }
     }
     if (!active) {
         [link invalidate];
@@ -2723,7 +2750,18 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                 [self record:@"tooltip-item-native-fade-completed-after-reveal" query:nil preview:nil];
             }
             [self keepRenderedText:state on:controller];
-            [self advanceReveal:state];
+            if (state.usesMobileItemPosition && !state.revealAt) {
+                Object *rect = unity.gchandle_get_target(state.entranceRect);
+                Object *position = Get(rect, "get_anchoredPosition");
+                if (!state.reportedPositionReset && position &&
+                    fabsf(*(const float *)unity.object_unbox(position) - state.lastEntranceX) >= 2) {
+                    state.reportedPositionReset = YES;
+                    [self record:@"tooltip-item-native-position-reset-while-visible" query:nil preview:nil];
+                }
+                [state setEntranceDisplacement:0];
+            } else {
+                [self advanceReveal:state];
+            }
             continue;
         }
         Object *levelPlayer = !combat && tooltip && heroType &&
