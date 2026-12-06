@@ -2030,12 +2030,17 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) uintptr_t suppressedRequest;
 @property(nonatomic) uint32_t suppressedOpeningMark;
 - (BOOL)rejectsItem:(NSString *)identity;
+- (BOOL)rejectsReplay:(NSString *)identity request:(uintptr_t)request openingMark:(uint32_t)mark deferred:(BOOL)deferred;
 - (void)showWithAlpha:(float)alpha;
 @end
 
 @implementation TooltipCanvasGate
 - (BOOL)rejectsItem:(NSString *)identity {
     return _dismissalTouch && _dismissalTouch == itemTouchNumber && [_dismissedItem isEqual:identity];
+}
+- (BOOL)rejectsReplay:(NSString *)identity request:(uintptr_t)request openingMark:(uint32_t)mark deferred:(BOOL)deferred {
+    return [self rejectsItem:identity] || (!deferred && request && _suppressedRequest == request &&
+        _suppressedOpeningMark == mark && [_dismissedItem isEqual:identity]);
 }
 - (void)setDismissing:(BOOL)dismissing {
     if (_dismissing == dismissing) return;
@@ -2556,7 +2561,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         if (state.revealAt && !state.usesMobileItemPosition) [state setEntranceDisplacement:0];
         state.revealAt = 0;
         NSDictionary *exitState = state.itemIdentity ? @{
-            @"touch": @(itemTouchNumber),
+            @"touch": @(itemTouchNumber), @"item": state.itemIdentity,
             @"locked": @(BoxedTrue(Get(controller, "get_IsLocked"))),
             @"hasCurrentCard": @(Get(controller, "get_CurrentCard") != NULL),
             @"hasCurrentTooltip": @(Get(controller, "get_CurrentTooltipData") != NULL),
@@ -2781,10 +2786,10 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         Object *card = nativeCard ?: Get(tooltip, "get_CardInstance");
         uint32_t openingMark = TooltipOpeningMark(controller);
         NSString *itemIdentity = TooltipItemIdentity(card, itemType);
-        BOOL staleReplay = !deferred && gate.suppressedRequest && gate.suppressedRequest == (uintptr_t)tooltip &&
-            gate.suppressedOpeningMark == openingMark && [gate.dismissedItem isEqual:itemIdentity];
-        if ([gate rejectsItem:itemIdentity] || staleReplay) {
-            gate.suppressedRequest = (uintptr_t)tooltip;
+        uintptr_t request = (uintptr_t)(nativeTooltip ?: nativeCard ?: tooltip);
+        if ((nativeCard || deferred || !state.keepUntil || state.openingMark != openingMark) &&
+            [gate rejectsReplay:itemIdentity request:request openingMark:openingMark deferred:deferred != nil]) {
+            gate.suppressedRequest = request;
             gate.suppressedOpeningMark = openingMark;
             [self.deferredFades removeObjectForKey:key];
             if (!gate.reportedDismissalReplay) {
@@ -2965,7 +2970,9 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         closePending = YES;
     }
     BOOL keepsItem = closePending && [self keepClosingPresentation:primaryState controller:primary];
-    if ([self.canvasGates[primaryKey] rejectsItem:primaryIdentity] && primaryVisible) {
+    if (primaryVisible && (currentCard || deferred || !primaryState.keepUntil || primaryState.openingMark != TooltipOpeningMark(primary)) &&
+        [self.canvasGates[primaryKey] rejectsReplay:primaryIdentity
+        request:(uintptr_t)(primaryData ?: currentCard) openingMark:TooltipOpeningMark(primary) deferred:deferred]) {
         closePending = YES;
         keepsItem = NO;
     }
@@ -2990,7 +2997,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                     BoxedInteger(Call(Method(FindClass("UnityEngine", "Input"), "get_touchCount", 0), NULL, NULL, NULL));
                 // A new press can select this item again before its tooltip data arrives.
                 // Never retry a dismissal across a subsequent input gesture.
-                if (touches && touches.integerValue == 0) {
+                if (primaryState.gate.dismissalTouch == itemTouchNumber && touches && touches.integerValue == 0) {
                     Call(Method(unity.object_get_class(source), "ChangeStateAndDeselect", 0), source, NULL, &cleared);
                 }
             }
