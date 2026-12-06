@@ -997,8 +997,18 @@ static Object *SettingsClone(Object *transform, Object *parent) {
     if (!source || !parent) return NULL;
     bool keepWorld = false;
     void *args[] = {source, parent, &keepWorld};
-    Object *clone = Call(Overload(FindClass("UnityEngine", "Object"), "Instantiate", 3, 1,
-        FindClass("UnityEngine", "Transform")), NULL, args, NULL);
+    ClassInfo *objectType = FindClass("UnityEngine", "Object");
+    ClassInfo *transformType = FindClass("UnityEngine", "Transform");
+    if (!objectType || !transformType) return NULL;
+    const MethodInfo *instantiate;
+    void *iterator = NULL;
+    while ((instantiate = unity.class_get_methods(objectType, &iterator))) {
+        if (unity.method_get_param_count(instantiate) == 3 &&
+            !strcmp(unity.method_get_name(instantiate), "Instantiate") &&
+            unity.class_from_type(unity.method_get_param(instantiate, 0)) == objectType &&
+            unity.class_from_type(unity.method_get_param(instantiate, 1)) == transformType) break;
+    }
+    Object *clone = Call(instantiate, NULL, args, NULL);
     bool active = false;
     SetProperty(clone, "SetActive", &active);
     return Get(clone, "get_transform");
@@ -1020,6 +1030,51 @@ static Object *SettingsChildOf(Object *parent, Object *child) {
     return NULL;
 }
 
+static Object *SettingsNamedTransform(Object *root, NSString *name) {
+    for (NSValue *entry in SettingsComponents(root, FindClass("UnityEngine", "Transform"))) {
+        Object *candidate = entry.pointerValue;
+        if ([ManagedString(Get(candidate, "get_name")) isEqual:name]) return candidate;
+    }
+    return NULL;
+}
+
+static BOOL SettingsAppendSection(Object *spy, Object *navigation, Object *section) {
+    static void (*setFieldObject)(Object *, FieldInfo *, Object *);
+    if (!setFieldObject) setFieldObject = (__typeof__(setFieldObject))dlsym(RTLD_DEFAULT, "il2cpp_field_set_value_object");
+    if (!setFieldObject) return NO;
+    FieldInfo *field = unity.class_get_field_from_name(unity.object_get_class(spy), "_entries");
+    Object *entries = field ? unity.field_get_value_object(field, spy) : NULL;
+    ClassInfo *entryType = entries ? game.class_get_element_class(unity.object_get_class(entries)) : NULL;
+    FieldInfo *navField = entryType ? unity.class_get_field_from_name(entryType, "NavButtonRoot") : NULL;
+    FieldInfo *sectionField = entryType ? unity.class_get_field_from_name(entryType, "SectionRoot") : NULL;
+    if (!navField || !sectionField) return NO;
+    NSUInteger count = unity.array_length(entries);
+    if (!count || count > 32 || game.class_is_valuetype(entryType)) return NO;
+    Object *entry = unity.object_new(entryType);
+    Object *expanded = game.array_new(entryType, count + 1);
+    const MethodInfo *setElement = Overload(FindClass("System", "Array"), "SetValue", 2, 1, FindClass("System", "Int32"));
+    if (!entry || !expanded || !setElement) return NO;
+    setFieldObject(entry, navField, navigation);
+    setFieldObject(entry, sectionField, section);
+    if (Field(entry, "NavButtonRoot") != navigation || Field(entry, "SectionRoot") != section) return NO;
+    Object *const *items = (void *)((uint8_t *)entries + unity.array_object_header_size());
+    for (int32_t i = 0; i <= (int32_t)count; i++) {
+        void *args[] = {i == (int32_t)count ? entry : items[i], &i};
+        BOOL success = NO;
+        Call(setElement, expanded, args, &success);
+        if (!success) return NO;
+    }
+    bool enabled = BoxedTrue(Get(spy, "get_enabled"));
+    if (enabled) {
+        bool disabled = false;
+        SetProperty(spy, "set_enabled", &disabled);
+    }
+    setFieldObject(spy, field, expanded);
+    BOOL installed = Field(spy, "_entries") == expanded;
+    if (enabled) SetProperty(spy, "set_enabled", &enabled);
+    return installed;
+}
+
 static BOOL SettingsResetToggle(Object *toggle, bool on) {
     Object *old = Get(toggle, "get_onValueChanged");
     ClassInfo *type = old ? unity.object_get_class(old) : NULL;
@@ -1028,7 +1083,8 @@ static BOOL SettingsResetToggle(Object *toggle, bool on) {
     if (event) Call(Method(type, ".ctor", 0), event, NULL, &ready);
     if (!ready) return NO;
     SetProperty(toggle, "set_onValueChanged", event);
-    SetProperty(toggle, "set_group", NULL);
+    void *noGroup[] = {NULL};
+    Call(Method(unity.object_get_class(toggle), "set_group", 1), toggle, noGroup, NULL);
     SetProperty(toggle, "SetIsOnWithoutNotify", &on);
     return YES;
 }
@@ -1057,8 +1113,19 @@ static void SettingsLabels(Object *root, NSString *text) {
     GCHandle _setting;
     GCHandle _scroll;
     BOOL _selected;
+    BOOL _nativeNavigation;
     BOOL _previousSetting;
     NSTimeInterval _nextSearch;
+    NSString *_lastStatus;
+}
+
+- (void)record:(NSString *)status {
+    if ([_lastStatus isEqual:status]) return;
+    _lastStatus = status;
+    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSString *message = [NSString stringWithFormat:@"%s\n%@\n", BPP_BUILD_MARKER, status];
+    [message writeToURL:[caches URLByAppendingPathComponent:@"BPPPreviewSettings.txt"]
+        atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
 - (void)clearHandles {
@@ -1068,6 +1135,7 @@ static void SettingsLabels(Object *root, NSString *text) {
         *handles[i] = 0;
     }
     _selected = NO;
+    _nativeNavigation = NO;
 }
 
 - (void)installInDialog:(Object *)dialog {
@@ -1076,19 +1144,12 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *spy = [SettingsComponents(dialog, spyType) firstObject].pointerValue;
     Object *scroll = Field(spy, "_scrollRect");
     Object *content = Get(scroll, "get_content");
-    Object *support = Get(dialog, "get_ContactSupportButton") ?: Field(dialog, "ContactSupportButton") ?:
-        Field(dialog, "_contactSupportButton") ?: Field(dialog, "<ContactSupportButton>k__BackingField");
-    Object *supportSection = SettingsChildOf(content, Get(support, "get_transform"));
-    Object *entries = Field(spy, "_entries");
-    ClassInfo *entryType = entries ? game.class_get_element_class(unity.object_get_class(entries)) : NULL;
-    Object *navigation = NULL;
-    for (NSValue *entry in CardsIn(entries, entryType)) {
-        Object *candidate = entry.pointerValue;
-        if (supportSection && (Get(candidate, "get_SectionRoot") ?: Field(candidate, "SectionRoot")) == supportSection) {
-            navigation = Get(candidate, "get_NavButtonRoot") ?: Field(candidate, "NavButtonRoot");
-            break;
-        }
+    if (!content) {
+        [self record:spy ? @"settings-scroll-content-missing" : @"settings-scroll-spy-missing"];
+        return;
     }
+    Object *supportSection = SettingsNamedTransform(content, @"Sec_Support");
+    Object *navigation = SettingsNamedTransform(dialog, @"Btn_Support");
     Object *donor = NULL;
     const char *fields[] = {"_keywordLegend", "_socketEffectLegend", "_fastForwardFirstFight", "_hideOpponentNamesToggle", "_anonymousModeToggle"};
     for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
@@ -1099,8 +1160,13 @@ static void SettingsLabels(Object *root, NSString *text) {
         }
     }
     Object *donorRoot = Get(donor, "get_transform");
+    if (!donorRoot) donorRoot = SettingsNamedTransform(content, @"Checkbox_SocketEffectLegend");
     Object *donorSection = SettingsChildOf(content, donorRoot);
-    if (!navigation || !donorSection || donorSection == donorRoot) return;
+    if (!supportSection || !navigation || !donorSection || donorSection == donorRoot) {
+        [self record:[NSString stringWithFormat:@"settings-donor-missing section=%d nav=%d row=%d",
+            supportSection != NULL, navigation != NULL, donorSection != NULL && donorSection != donorRoot]];
+        return;
+    }
     while (Get(donorRoot, "get_parent") != donorSection) {
         Object *parent = Get(donorRoot, "get_parent");
         if (SettingsComponents(parent, FindClass("UnityEngine.UI", "Selectable")).count != 1) break;
@@ -1109,16 +1175,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *section = SettingsClone(supportSection, content);
     Object *nav = SettingsClone(navigation, Get(navigation, "get_parent"));
     Object *navToggle = [SettingsComponents(nav, toggleType) firstObject].pointerValue;
-    ClassInfo *tmpType = FindClass("TMPro", "TextMeshProUGUI");
-    Object *header = NULL;
-    for (NSValue *entry in SettingsComponents(section, tmpType)) {
-        Object *label = entry.pointerValue;
-        Object *child = SettingsChildOf(section, Get(label, "get_transform"));
-        if (child && !SettingsComponents(child, FindClass("UnityEngine.UI", "Selectable")).count) {
-            header = child;
-            break;
-        }
-    }
+    Object *header = SettingsNamedTransform(section, @"Label_Support");
     if (section && header) {
         int32_t count = BoxedInteger(Get(section, "get_childCount")).intValue;
         for (int32_t i = count - 1; i >= 0; i--) {
@@ -1131,6 +1188,8 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *toggle = [SettingsComponents(row, toggleType) firstObject].pointerValue;
     _previousSetting = EnchantAlways();
     if (!SettingsResetToggle(navToggle, false) || !SettingsResetToggle(toggle, _previousSetting)) {
+        [self record:[NSString stringWithFormat:@"settings-clone-failed section=%d nav=%d header=%d row=%d toggle=%d",
+            section != NULL, navToggle != NULL, header != NULL, row != NULL, toggle != NULL]];
         SettingsDestroy(Get(nav, "get_gameObject"));
         SettingsDestroy(Get(section, "get_gameObject"));
         return;
@@ -1144,10 +1203,14 @@ static void SettingsLabels(Object *root, NSString *text) {
     _navigation = unity.gchandle_new(navToggle, false);
     _setting = unity.gchandle_new(toggle, false);
     _scroll = unity.gchandle_new(scroll, false);
+    int32_t index = 1;
+    SetProperty(nav, "SetSiblingIndex", &index);
     bool active = true;
     SetProperty(Get(section, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(nav, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(row, "get_gameObject"), "SetActive", &active);
+    _nativeNavigation = SettingsAppendSection(spy, nav, section);
+    [self record:_nativeNavigation ? @"settings-mounted-native-scroll-spy" : @"settings-mounted-manual-scroll"];
     void *layoutArgs[] = {content};
     Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1), NULL, layoutArgs, NULL);
 }
@@ -1160,6 +1223,7 @@ static void SettingsLabels(Object *root, NSString *text) {
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
         if (now < _nextSearch) return;
         _nextSearch = now + .75;
+        if (!_lastStatus) [self record:@"waiting-for-native-settings"];
         ClassInfo *dialogType = FindClass("", "OptionsDialogController") ?:
             FindClass("TheBazaar", "OptionsDialogController") ?: FindClass("TheBazaar.UIScripts", "OptionsDialogController");
         if (!dialogType) return;
@@ -1168,7 +1232,17 @@ static void SettingsLabels(Object *root, NSString *text) {
         const MethodInfo *find = Overload(unityObject, "FindFirstObjectByType", 1, 0, systemType) ?:
             Overload(unityObject, "FindObjectOfType", 1, 0, systemType);
         Object *dialog = Call(find, NULL, args, NULL);
-        if (dialog && BoxedTrue(Get(dialog, "get_isActiveAndEnabled"))) [self installInDialog:dialog];
+        if (!BoxedTrue(Get(Get(dialog, "get_gameObject"), "get_activeInHierarchy"))) {
+            Object *all = Call(Overload(FindClass("UnityEngine", "Resources"), "FindObjectsOfTypeAll", 1, 0, systemType),
+                NULL, args, NULL);
+            for (NSValue *entry in CardsIn(all, dialogType)) {
+                Object *candidate = entry.pointerValue;
+                if (!BoxedTrue(Get(Get(candidate, "get_gameObject"), "get_activeInHierarchy"))) continue;
+                dialog = candidate;
+                break;
+            }
+        }
+        if (dialog && BoxedTrue(Get(Get(dialog, "get_gameObject"), "get_activeInHierarchy"))) [self installInDialog:dialog];
         return;
     }
     if (!BoxedTrue(Get(sectionObject, "get_activeInHierarchy"))) return;
@@ -1176,11 +1250,11 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *toggle = unity.gchandle_get_target(_setting);
     Object *scroll = unity.gchandle_get_target(_scroll);
     BOOL selected = BoxedTrue(Get(nav, "get_isOn"));
-    if (selected && !_selected) {
+    if (!_nativeNavigation && selected && !_selected) {
         float end = 0;
         Get(scroll, "StopMovement");
         SetProperty(scroll, "set_verticalNormalizedPosition", &end);
-    } else if (selected) {
+    } else if (!_nativeNavigation && selected) {
         Object *position = Get(scroll, "get_verticalNormalizedPosition");
         if (position && *(const float *)unity.object_unbox(position) > .025f) {
             bool off = false;
@@ -1233,7 +1307,7 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
 @property(nonatomic) NSString *enchantmentText;
 @property(nonatomic) BOOL enchantAlways;
 @property(nonatomic) NSUInteger enchantmentGeneration;
-@property(nonatomic) NSCache<NSDictionary *, NSDictionary *> *enchantmentCache;
+@property(nonatomic) NSCache<NSDictionary *, NSString *> *enchantmentCache;
 @property(nonatomic) NSDictionary *enchantmentContext;
 @property(nonatomic) NSDictionary *enchantmentJob;
 @property(nonatomic) NSDictionary *visibleEnchantmentKey;
@@ -1312,20 +1386,18 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
         NSString *text = hasCandidates ? FormatEnchantmentRows(rows, job[@"scene"]) : @"暂时无法读取附魔效果";
         dispatch_async(dispatch_get_main_queue(), ^{
             if (generation != self.enchantmentGeneration) return;
-            [self.enchantmentCache setObject:@{@"text": text, @"time": @(NSProcessInfo.processInfo.systemUptime)} forKey:job];
+            [self.enchantmentCache setObject:text forKey:job];
             [self cancelEnchantmentJob];
+            if (self.enchantShown && [self.visibleEnchantmentKey isEqual:job]) {
+                self.enchantmentText = text;
+                [self present];
+            }
         });
     });
 }
 
 - (NSDictionary *)enchantmentKeyFor:(Object *)card ownItem:(BOOL)ownItem {
     return @{@"card": EnchantmentSnapshot(card), @"scene": ownItem ? self.scene ?: @{} : @{}};
-}
-
-- (NSString *)cachedEnchantment:(NSDictionary *)key {
-    NSDictionary *cached = [self.enchantmentCache objectForKey:key];
-    if (NSProcessInfo.processInfo.systemUptime - [cached[@"time"] doubleValue] > 12) return nil;
-    return cached[@"text"];
 }
 
 - (void)prepareEnchantment:(NSDictionary *)key card:(Object *)card template:(Object *)template {
@@ -1355,7 +1427,7 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
 }
 
 - (void)prepareInventoryEnchantments:(Object *)player data:(ClassInfo *)data {
-    if (self.enchantmentJob || !(self.enchantAlways || [self.scene[@"enchantDefault"] boolValue])) return;
+    if (self.enchantmentJob) return;
     ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
     for (NSString *getter in @[@"get_Hand", @"get_Stash"]) {
         for (NSValue *entry in CardsIn(Get(Get(player, getter.UTF8String), "GetItems"), itemType)) {
@@ -1450,7 +1522,7 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
 - (void)present {
     NSString *upgrade = self.upgradeText ?: (self.upgradePending ? @"正在计算升级效果…" : nil);
     [self.view showUpgrade:self.upgradeShown ? upgrade : nil
-        enchantment:self.enchantShown ? self.enchantmentText ?: @"正在读取附魔效果…" : nil];
+        enchantment:self.enchantShown ? self.enchantmentText : nil];
 }
 
 - (void)applySceneDefaults {
@@ -1503,7 +1575,6 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
                 [self.prewarmedItems removeAllObjects];
                 self.enchantmentText = nil;
                 [self applySceneDefaults];
-                [self present];
             }
         }];
 }
@@ -1596,9 +1667,8 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
     }
     BOOL ready = role && run && player;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    BOOL prepare = ready && (always || self.enchantShown || self.enchantmentInventory || [self.scene[@"enchantDefault"] boolValue]);
-    if (!prepare) self.enchantmentInventory = nil;
-    if (prepare && (!self.enchantmentInventory || now - self.inventoryCheckedAt >= .5)) {
+    if (!ready) self.enchantmentInventory = nil;
+    if (ready && (!self.enchantmentInventory || now - self.inventoryCheckedAt >= .5)) {
         self.enchantmentInventory = EncounterInventory(player) ?: @[];
         self.inventoryCheckedAt = now;
     }
@@ -1656,16 +1726,15 @@ static NSDictionary *EnchantmentSnapshot(Object *card) {
     [self storeSwitches];
     if (self.upgradeShown) [self requestUpgrade:card template:template worker:worker];
     [self updateNativeUpgradeWithData:data content:content];
-    if (self.enchantShown && (self.scene || !self.sceneInput.count)) {
+    if (self.scene || !self.sceneInput.count) {
         NSDictionary *key = [self enchantmentKeyFor:card ownItem:ownItem];
         if (![self.visibleEnchantmentKey isEqual:key]) {
             self.visibleEnchantmentKey = key;
             self.enchantmentText = nil;
         }
-        if (!self.enchantmentText) {
-            self.enchantmentText = [self cachedEnchantment:key];
-            if (!self.enchantmentText) [self prepareEnchantment:key card:card template:template];
-        }
+        if (!self.enchantmentText) self.enchantmentText = [self.enchantmentCache objectForKey:key];
+        if (!self.enchantmentText && (self.enchantShown || !self.enchantmentJob))
+            [self prepareEnchantment:key card:card template:template];
     }
     if (!self.enchantShown || self.enchantmentText) [self prepareInventoryEnchantments:player data:data];
     [self present];
