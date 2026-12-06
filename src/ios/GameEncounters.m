@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 #import "UnityRuntime.h"
 #include <dlfcn.h>
+#include <mach/mach.h>
 
 NSNotificationName const BPPItemTooltipVisibilityChanged = @"BPPItemTooltipVisibilityChanged";
 
@@ -1044,28 +1045,27 @@ static BOOL SettingsSetObjectField(Object *target, const char *name, Object *val
     return unity.field_get_value_object(field, target) == value;
 }
 
-static BOOL SettingsInsertSection(Object *spy, Object *navigation, Object *section, Object *nextSection) {
+static NSString *SettingsInsertSection(Object *spy, Object *navigation, Object *section, Object *nextSection) {
     Object *entries = Field(spy, "_entries");
     ClassInfo *entryType = entries ? game.class_get_element_class(unity.object_get_class(entries)) : NULL;
-    if (!entryType || game.class_is_valuetype(entryType)) return NO;
+    if (!entryType || game.class_is_valuetype(entryType)) return @"entry-type";
     NSUInteger count = unity.array_length(entries);
-    if (!count || count > 32) return NO;
+    if (!count || count > 32) return @"entry-count";
     Object *entry = unity.object_new(entryType);
     Object *expanded = game.array_new(entryType, count + 1);
-    const MethodInfo *setElement = Overload(FindClass("System", "Array"), "SetValue", 2, 1, FindClass("System", "Int32"));
-    if (!entry || !expanded || !setElement) return NO;
+    static void (*setReference)(Object *, void **, void *);
+    if (!setReference) setReference = (__typeof__(setReference))dlsym(RTLD_DEFAULT, "il2cpp_gc_wbarrier_set_field");
+    if (!entry || !expanded || !setReference) return @"entry-allocation";
     if (!SettingsSetObjectField(entry, "NavButtonRoot", navigation) ||
-        !SettingsSetObjectField(entry, "SectionRoot", section)) return NO;
+        !SettingsSetObjectField(entry, "SectionRoot", section)) return @"entry-fields";
     Object *const *items = (void *)((uint8_t *)entries + unity.array_object_header_size());
+    void **newItems = (void *)((uint8_t *)expanded + unity.array_object_header_size());
     int32_t insertAt = (int32_t)count;
     for (int32_t i = 0; nextSection && i < (int32_t)count; i++) {
         if (Field(items[i], "SectionRoot") == nextSection) { insertAt = i; break; }
     }
     for (int32_t i = 0; i <= (int32_t)count; i++) {
-        void *args[] = {i == insertAt ? entry : items[i - (i > insertAt)], &i};
-        BOOL success = NO;
-        Call(setElement, expanded, args, &success);
-        if (!success) return NO;
+        setReference(expanded, &newItems[i], i == insertAt ? entry : items[i - (i > insertAt)]);
     }
     bool enabled = BoxedTrue(Get(spy, "get_enabled"));
     if (enabled) {
@@ -1074,7 +1074,11 @@ static BOOL SettingsInsertSection(Object *spy, Object *navigation, Object *secti
     }
     BOOL installed = SettingsSetObjectField(spy, "_entries", expanded);
     if (enabled) SetProperty(spy, "set_enabled", &enabled);
-    return installed;
+    if (installed) {
+        Get(spy, "RefreshActiveEntries");
+        Get(spy, "SyncDisplayState");
+    }
+    return installed ? nil : @"entry-list-write";
 }
 
 static NSString *SettingsResetToggle(Object *toggle, bool on) {
@@ -1147,6 +1151,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     GCHandle _navigation;
     GCHandle _setting;
     GCHandle _scroll;
+    GCHandle _navigationBackground;
     BOOL _selected;
     BOOL _nativeNavigation;
     BOOL _previousSetting;
@@ -1164,13 +1169,32 @@ static void SettingsLabels(Object *root, NSString *text) {
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_scroll};
-    for (size_t i = 0; i < 4; i++) {
+    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_scroll, &_navigationBackground};
+    for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
     }
     _selected = NO;
     _nativeNavigation = NO;
+}
+
+- (void)prepareManualNavigation:(Object *)nav toggle:(Object *)toggle {
+    Object *background = [SettingsComponents(SettingsFindTransform(nav, "Btn_Bg"), FindClass("UnityEngine.UI", "Image")) firstObject].pointerValue;
+    Object *label = [SettingsComponents(SettingsFindTransform(nav, "Btn_Label"), FindClass("TMPro", "TextMeshProUGUI")) firstObject].pointerValue;
+    if (background) _navigationBackground = unity.gchandle_new(background, false);
+    if (!label) return;
+    int32_t colorTint = 1;
+    SetProperty(toggle, "set_transition", &colorTint);
+    SetProperty(toggle, "set_targetGraphic", label);
+    Object *colors = Get(toggle, "get_colors");
+    if (!colors) return;
+    ClassInfo *type = unity.object_get_class(colors);
+    float normal[] = {1, 1, 1, 1}, pressed[] = {.9f, .68f, .43f, 1};
+    void *normalArgs[] = {normal}, *pressedArgs[] = {pressed};
+    void *block = unity.object_unbox(colors);
+    Call(Method(type, "set_normalColor", 1), block, normalArgs, NULL);
+    Call(Method(type, "set_pressedColor", 1), block, pressedArgs, NULL);
+    SetProperty(toggle, "set_colors", block);
 }
 
 - (void)installInDialog:(Object *)dialog {
@@ -1249,8 +1273,11 @@ static void SettingsLabels(Object *root, NSString *text) {
     SetProperty(Get(section, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(nav, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(row, "get_gameObject"), "SetActive", &active);
-    _nativeNavigation = SettingsInsertSection(spy, nav, section, mobileSection);
-    [self record:_nativeNavigation ? @"settings-mounted-native-scroll-spy" : @"settings-mounted-manual-scroll"];
+    NSString *navigationIssue = SettingsInsertSection(spy, nav, section, mobileSection);
+    _nativeNavigation = !navigationIssue;
+    if (navigationIssue) [self prepareManualNavigation:nav toggle:navToggle];
+    [self record:_nativeNavigation ? @"settings-mounted-native-scroll-spy" :
+        [@"settings-mounted-manual-scroll " stringByAppendingString:navigationIssue]];
     void *layoutArgs[] = {content};
     Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1), NULL, layoutArgs, NULL);
 }
@@ -1290,6 +1317,14 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *toggle = unity.gchandle_get_target(_setting);
     Object *scroll = unity.gchandle_get_target(_scroll);
     BOOL selected = BoxedTrue(Get(nav, "get_isOn"));
+    if (!_nativeNavigation && !selected && _selected) {
+        Object *position = Get(scroll, "get_verticalNormalizedPosition");
+        if (position && fabsf(*(const float *)unity.object_unbox(position) - SettingsScrollTarget(scroll, section)) <= .025f) {
+            bool on = true;
+            SetProperty(nav, "SetIsOnWithoutNotify", &on);
+            selected = YES;
+        }
+    }
     if (!_nativeNavigation && selected && !_selected) {
         float end = SettingsScrollTarget(scroll, section);
         Get(scroll, "StopMovement");
@@ -1303,6 +1338,10 @@ static void SettingsLabels(Object *root, NSString *text) {
         }
     }
     _selected = selected;
+    if (_navigationBackground) {
+        float color[] = {1, .86f, .66f, selected ? 1 : 0};
+        SetProperty(unity.gchandle_get_target(_navigationBackground), "set_color", color);
+    }
     BOOL on = BoxedTrue(Get(toggle, "get_isOn"));
     if (on != _previousSetting) {
         _previousSetting = on;
@@ -1404,7 +1443,7 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
 @property(nonatomic) NSArray *enchantmentInventory;
 @property(nonatomic) NSTimeInterval inventoryCheckedAt;
 - (void)updateWithData:(ClassInfo *)data role:(NSString *)role run:(Object *)run
-               player:(Object *)player parent:(Object *)parent worker:(WKWebView *)worker;
+               player:(Object *)player controller:(Object *)controller worker:(WKWebView *)worker;
 - (BOOL)waitingOnController:(Object *)controller;
 - (void)hide;
 @end
@@ -1800,7 +1839,7 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
 }
 
 - (void)updateWithData:(ClassInfo *)data role:(NSString *)role run:(Object *)run
-               player:(Object *)player parent:(Object *)parent worker:(WKWebView *)worker {
+               player:(Object *)player controller:(Object *)controller worker:(WKWebView *)worker {
     self.intendedController = 0;
     [self resolveScene:ItemPedestalInput(data, role) worker:worker run:run];
     BOOL always = EnchantAlways();
@@ -1832,9 +1871,7 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
         self.enchantmentText = nil;
         self.visibleEnchantmentKey = nil;
     }
-    Object *controller = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"))
-        ? Get(parent, "get_CardTooltipController") : NULL;
-    Object *card = Get(controller, "get_CurrentCard");
+    Object *card = Get(controller, "get_CurrentCard") ?: Get(Get(controller, "get_CurrentTooltipData"), "get_CardInstance");
     ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
     if (!ready || !card || !itemType || !unity.class_is_assignable_from(itemType, unity.object_get_class(card))) {
         [self hide];
@@ -1927,6 +1964,19 @@ static NSArray<NSString *> *EventCandidates(ClassInfo *data) {
     return result.array;
 }
 
+typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
+
+@interface TooltipDeferredFade : NSObject
+@property(nonatomic) GCHandle controller;
+@property(nonatomic) uintptr_t tooltip;
+@property(nonatomic) const MethodInfo *method;
+@property(nonatomic) NativeTooltipFade start;
+@end
+
+@implementation TooltipDeferredFade
+- (void)dealloc { if (_controller) unity.gchandle_free(_controller); }
+@end
+
 @interface TooltipPresentation : NSObject
 @property(nonatomic) GCHandle controller;
 @property(nonatomic) uintptr_t subject;
@@ -1936,6 +1986,8 @@ static NSArray<NSString *> *EventCandidates(ClassInfo *data) {
 @property(nonatomic) BOOL passiveVisible;
 @property(nonatomic) BOOL dividerVisible;
 @property(nonatomic) NSInteger stripIndex;
+@property(nonatomic) NSArray<NSNumber *> *masks;
+@property(nonatomic) NSTimeInterval revealAt;
 @property(nonatomic) NSString *original;
 @property(nonatomic) NSString *rendered;
 @end
@@ -1943,6 +1995,14 @@ static NSArray<NSString *> *EventCandidates(ClassInfo *data) {
 @implementation TooltipPresentation
 - (void)dealloc {
     if (_controller) unity.gchandle_free(_controller);
+    for (NSNumber *stored in _masks) {
+        GCHandle handle = stored.unsignedLongLongValue;
+        Object *mask = unity.gchandle_get_target(handle);
+        float visible = 1;
+        SetProperty(mask, "set_alpha", &visible);
+        SettingsDestroy(mask);
+        unity.gchandle_free(handle);
+    }
 }
 @end
 
@@ -1954,6 +2014,7 @@ static NSArray<NSString *> *EventCandidates(ClassInfo *data) {
 @property(nonatomic) ItemPreviews *itemPreviews;
 @property(nonatomic) BOOL attemptedCanvas;
 @property(nonatomic) BOOL hasCanvas;
+@property(nonatomic) BOOL reportedNativeFadeHook;
 @property(nonatomic) BOOL presenting;
 @property(nonatomic) uintptr_t itemController;
 @property(nonatomic) uintptr_t itemCard;
@@ -1963,18 +2024,83 @@ static NSArray<NSString *> *EventCandidates(ClassInfo *data) {
 @property(nonatomic) uintptr_t contextState;
 @property(nonatomic) NSDictionary *context;
 @property(nonatomic) NSMutableDictionary<NSNumber *, TooltipPresentation *> *presentations;
+@property(nonatomic) NSMutableDictionary<NSNumber *, TooltipDeferredFade *> *deferredFades;
 @property(nonatomic) NSCache<NSDictionary *, NSString *> *previews;
 @property(nonatomic) NSCache<NSArray *, NSString *> *descriptions;
 @property(nonatomic) NSMutableSet<NSDictionary *> *inFlight;
 @property(nonatomic) NSDictionary *warmQuery;
 @property(nonatomic) NSMutableArray<NSDictionary *> *samples;
 - (void)beforeCanvas;
+- (BOOL)deferFade:(Object *)controller method:(const MethodInfo *)method start:(NativeTooltipFade)start;
 @end
 
 static EncounterTooltip *encounterTooltip;
 
 static void BeforeItemCanvas(void *target, const MethodInfo *method) {
     @autoreleasepool { [encounterTooltip beforeCanvas]; }
+}
+
+static struct {
+    ClassInfo *type;
+    NativeTooltipFade start;
+} nativeFades[4];
+
+static void DeferTooltipFade(Object *controller, const MethodInfo *method) {
+    ClassInfo *type = unity.object_get_class(controller);
+    for (size_t i = 0; i < sizeof(nativeFades) / sizeof(nativeFades[0]); i++) {
+        if (nativeFades[i].type != type) continue;
+        NativeTooltipFade start = nativeFades[i].start;
+        @autoreleasepool {
+            if (![encounterTooltip deferFade:controller method:method start:start]) start(controller, method);
+        }
+        return;
+    }
+}
+
+static BOOL InstallNativeTooltipFade(Object *controller) {
+    ClassInfo *type = unity.object_get_class(controller);
+    size_t index = 0;
+    for (; index < sizeof(nativeFades) / sizeof(nativeFades[0]); index++) {
+        if (nativeFades[index].type == type) return YES;
+        if (!nativeFades[index].type) break;
+    }
+    if (index == sizeof(nativeFades) / sizeof(nativeFades[0])) return NO;
+    const MethodInfo *method = Method(type, "StartTooltipFadeIn", 0);
+    if (!method || !(game.method_get_flags(method, NULL) & 0x40)) return NO;
+    uint32_t branch = 0;
+    const uint8_t *lookup = (const uint8_t *)game.object_get_virtual_method;
+    memcpy(&branch, lookup, sizeof(branch));
+    if ((branch & 0xfc000000) != 0x14000000) return NO;
+    int64_t displacement = (int32_t)(branch << 6) >> 4;
+    const uint32_t expected[] = {0xf9400008, 0x7940a269, 0x8b091108, 0x91050108, 0xf9400114};
+    // Pinned 13334 object_get_virtual_method's non-interface path loads
+    // MethodInfo.slot at 0x50 and the vtable entries at Il2CppClass + 0x138.
+    if (memcmp(lookup + displacement + 0xc0, expected, sizeof(expected))) return NO;
+    uint16_t slot = 0;
+    memcpy(&slot, (const uint8_t *)method + 0x50, sizeof(slot));
+    if (slot != 12) return NO;
+    struct { NativeTooltipFade start; const MethodInfo *method; } *entry = (void *)((uint8_t *)type + 0x138 + slot * 16);
+    if (entry->method != game.object_get_virtual_method(controller, method) || !entry->start) return NO;
+    Dl_info image;
+    if (!dladdr((const void *)entry->start, &image) || !strstr(image.dli_fname ?: "", "UnityFramework")) return NO;
+    mach_vm_address_t address = (mach_vm_address_t)entry;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t region;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    typedef kern_return_t (*RegionQuery)(vm_map_t, mach_vm_address_t *, mach_vm_size_t *, vm_region_flavor_t,
+        vm_region_info_t, mach_msg_type_number_t *, mach_port_t *);
+    RegionQuery query = (RegionQuery)dlsym(RTLD_DEFAULT, "mach_vm_region");
+    if (!query) return NO;
+    kern_return_t match = query(mach_task_self(), &address, &size, VM_REGION_BASIC_INFO_64,
+        (vm_region_info_t)&region, &count, &object);
+    if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+    if (match != KERN_SUCCESS || !(region.protection & VM_PROT_WRITE) ||
+        (mach_vm_address_t)entry < address || (mach_vm_address_t)(entry + 1) > address + size) return NO;
+    nativeFades[index].type = type;
+    nativeFades[index].start = entry->start;
+    entry->start = DeferTooltipFade;
+    return YES;
 }
 
 static BOOL InstallItemCanvasCallback(void) {
@@ -2016,11 +2142,49 @@ static BOOL InstallItemCanvasCallback(void) {
     return registered;
 }
 
+static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
+    ClassInfo *canvas = FindClass("UnityEngine", "Canvas");
+    ClassInfo *groupType = FindClass("UnityEngine", "CanvasGroup");
+    if (!groupType) return @[];
+    Object *hider = Get(controller, "get_CanvasHiderComponent");
+    NSMutableOrderedSet<NSValue *> *roots = [NSMutableOrderedSet orderedSet];
+    [roots addObjectsFromArray:CardsIn(Field(hider, "_canvasReferences"), canvas) ?: @[]];
+    [roots addObjectsFromArray:SettingsComponents(controller, canvas)];
+    Object *positioning = Get(controller, "get_PositioningCanvasGroup");
+    Object *locked = Get(controller, "get_LockModeCanvasGroup");
+    if (positioning) [roots addObject:[NSValue valueWithPointer:positioning]];
+    if (locked) [roots addObject:[NSValue valueWithPointer:locked]];
+    if (!roots.count) [roots addObject:[NSValue valueWithPointer:controller]];
+    NSMutableSet<NSValue *> *objects = [NSMutableSet set];
+    NSMutableArray<NSNumber *> *masks = [NSMutableArray array];
+    for (NSValue *root in roots) {
+        Object *gameObject = Get(root.pointerValue, "get_gameObject");
+        if (!gameObject) continue;
+        NSValue *identity = [NSValue valueWithPointer:gameObject];
+        if ([objects containsObject:identity]) continue;
+        [objects addObject:identity];
+        const MethodInfo *add = Overload(unity.object_get_class(gameObject), "AddComponent", 1, 0, FindClass("System", "Type"));
+        void *args[] = {unity.type_get_object(unity.class_get_type(groupType))};
+        Object *mask = Call(add, gameObject, args, NULL);
+        GCHandle handle = mask ? unity.gchandle_new(mask, false) : 0;
+        if (handle) [masks addObject:@(handle)];
+        else SettingsDestroy(mask);
+    }
+    return masks;
+}
+
+static void SetTooltipMaskAlpha(TooltipPresentation *state, float alpha) {
+    for (NSNumber *stored in state.masks) {
+        SetProperty(unity.gchandle_get_target(stored.unsignedLongLongValue), "set_alpha", &alpha);
+    }
+}
+
 @implementation EncounterTooltip
 
 - (instancetype)init {
     if ((self = [super init])) {
         _presentations = [NSMutableDictionary dictionary];
+        _deferredFades = [NSMutableDictionary dictionary];
         _previews = [NSCache new];
         _previews.countLimit = 64;
         _descriptions = [NSCache new];
@@ -2204,27 +2368,74 @@ static BOOL InstallItemCanvasCallback(void) {
 }
 
 - (void)presentController:(Object *)controller state:(TooltipPresentation *)state ready:(BOOL)ready {
-    Object *group = Get(controller, "get_PositioningCanvasGroup");
+    NSNumber *key = @((uintptr_t)controller);
+    TooltipDeferredFade *deferred = self.deferredFades[key];
     if (!ready) {
-        if (!group) return;
-        if (!state.waiting) [self record:@"tooltip-waiting-for-content" query:nil preview:nil];
-        float hidden = 0;
-        SetProperty(group, "set_alpha", &hidden);
+        if (!state.waiting) {
+            state.masks = CreateTooltipMasks(controller);
+            [self record:deferred ? @"tooltip-native-fade-deferred" :
+                state.masks.count ? @"tooltip-render-masked" : @"tooltip-mask-unavailable" query:nil preview:nil];
+        }
+        SetTooltipMaskAlpha(state, 0);
         state.waiting = YES;
         return;
     }
     state.ready = YES;
-    if (!state.waiting) return;
-    state.waiting = NO;
-    // The native transition may have advanced while its CanvasGroup was hidden.
-    // Start the native fade again after the full tooltip has been laid out.
-    BOOL started = NO;
-    Call(Method(unity.object_get_class(controller), "StartTooltipFadeInInternal", 0), controller, NULL, &started);
-    if (!started) {
-        float shown = 1;
-        SetProperty(group, "set_alpha", &shown);
+    if (deferred) {
+        [self.deferredFades removeObjectForKey:key];
+        SetTooltipMaskAlpha(state, 1);
+        deferred.start(controller, deferred.method);
+        [self record:@"tooltip-native-fade-started" query:nil preview:nil];
+    } else if (state.waiting && state.masks.count) {
+        state.revealAt = NSProcessInfo.processInfo.systemUptime;
     }
-    [self record:started ? @"tooltip-restarted-native-fade" : @"tooltip-reveal-fallback" query:nil preview:nil];
+    state.waiting = NO;
+}
+
+- (void)advanceReveal:(TooltipPresentation *)state {
+    if (!state.revealAt) return;
+    float elapsed = NSProcessInfo.processInfo.systemUptime - state.revealAt;
+    float progress = fminf(1, elapsed / .16f);
+    SetTooltipMaskAlpha(state, 1 - (1 - progress) * (1 - progress));
+    if (progress == 1) state.revealAt = 0;
+}
+
+- (BOOL)deferFade:(Object *)controller method:(const MethodInfo *)method start:(NativeTooltipFade)start {
+    if (!self.hasCanvas || !controller || !start || UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+        return NO;
+    ClassInfo *data = FindClass("TheBazaar", "Data");
+    NSString *role = EncounterRole();
+    if (!role || [role isEqual:@"combat"] || BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL))) return NO;
+    Object *parent = StaticProperty(data, "TooltipParentComponent");
+    Object *primaryController = Get(parent, "get_CardTooltipController");
+    BOOL primary = primaryController == controller;
+    if (!primary && Get(parent, "get_SecondaryCardTooltipController") != controller &&
+        Get(parent, "get_AuxiliaryTooltipController") != controller) return NO;
+    Object *tooltip = Get(controller, "get_CurrentTooltipData");
+    Object *card = Get(controller, "get_CurrentCard") ?: Get(tooltip, "get_CardInstance");
+    ClassInfo *hero = FindClass("TheBazaar.Tooltips", "HeroLevelTooltipData");
+    ClassInfo *item = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    BOOL level = tooltip && hero && unity.class_is_assignable_from(hero, unity.object_get_class(tooltip));
+    BOOL eligible = level || IsEventCard(card);
+    if (!eligible && card && item && unity.class_is_assignable_from(item, unity.object_get_class(card))) {
+        Object *owner = Get(card, "get_Owner");
+        Object *player = Get(StaticProperty(data, "Run"), "get_Player");
+        eligible = (primary || card == Get(primaryController, "get_CurrentCard")) && (!owner || owner == player);
+    }
+    if (!eligible) return NO;
+    NSNumber *key = @((uintptr_t)controller);
+    TooltipPresentation *state = self.presentations[key];
+    if (state.ready && (state.subject == (uintptr_t)tooltip || state.subject == (uintptr_t)card)) return NO;
+    TooltipDeferredFade *pending = self.deferredFades[key];
+    if (pending && pending.tooltip == (uintptr_t)tooltip) return YES;
+    pending = [TooltipDeferredFade new];
+    pending.controller = unity.gchandle_new(controller, false);
+    if (!pending.controller) return NO;
+    pending.tooltip = (uintptr_t)tooltip;
+    pending.method = method;
+    pending.start = start;
+    self.deferredFades[key] = pending;
+    return YES;
 }
 
 - (void)presentDetails:(Object *)parent player:(Object *)player combat:(BOOL)combat {
@@ -2233,23 +2444,34 @@ static BOOL InstallItemCanvasCallback(void) {
     ClassInfo *hiddenTag = FindClass("BazaarGameShared.Domain.Core.Types", "EHiddenTag");
     ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
     BOOL primaryVisible = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"));
+    Object *primaryController = Get(parent, "get_CardTooltipController");
+    Object *primaryCard = Get(primaryController, "get_CurrentCard");
     const char *getters[] = {"get_CardTooltipController", "get_SecondaryCardTooltipController", "get_AuxiliaryTooltipController"};
     for (size_t index = 0; parent && index < sizeof(getters) / sizeof(*getters); index++) {
         Object *controller = Get(parent, getters[index]);
-        if (!controller || (index == 0 && !primaryVisible)) continue;
+        if (!controller) continue;
         NSNumber *key = @((uintptr_t)controller);
+        TooltipDeferredFade *deferred = self.deferredFades[key];
+        Object *nativeTooltip = Get(controller, "get_CurrentTooltipData");
+        if (deferred && deferred.tooltip && (uintptr_t)nativeTooltip != deferred.tooltip) {
+            [self.deferredFades removeObjectForKey:key];
+            deferred = nil;
+        }
+        if (!deferred && index == 0 && !primaryVisible) continue;
         TooltipPresentation *state = self.presentations[key];
         Object *hider = Get(controller, "get_CanvasHiderComponent");
         Object *label = PassiveText(PassiveEffect(controller));
         BOOL labelActive = BoxedTrue(Get(label, "get_isActiveAndEnabled"));
         BOOL stripActive = BoxedTrue(Get(LevelRewardStrip(controller), "get_activeInHierarchy"));
-        if (index != 0 && !(hider ? BoxedTrue(Get(hider, "IsVisible")) : labelActive || stripActive)) continue;
+        if (!deferred && index != 0 && !(hider ? BoxedTrue(Get(hider, "IsVisible")) : labelActive || stripActive)) continue;
         void *args[] = {controller};
         Object *tooltip = Call(Method(unity.object_get_class(parent), "GetCurrentTooltipDataFromCardTooltipController", 1),
-            parent, args, NULL) ?: Get(controller, "get_CurrentTooltipData");
+            parent, args, NULL) ?: nativeTooltip;
+        if (deferred && nativeTooltip) tooltip = nativeTooltip;
         Object *card = Get(controller, "get_CurrentCard") ?: Get(tooltip, "get_CardInstance");
         if (state.ready && (state.subject == (uintptr_t)card || state.subject == (uintptr_t)tooltip)) {
             [seen addObject:key];
+            [self advanceReveal:state];
             continue;
         }
         Object *levelPlayer = !combat && tooltip && heroType &&
@@ -2259,18 +2481,17 @@ static BOOL InstallItemCanvasCallback(void) {
         BOOL item = card && itemType && unity.class_is_assignable_from(itemType, unity.object_get_class(card));
         BOOL package = item && ([TagNames(Get(card, "get_HiddenTags"), hiddenTag) containsObject:@"Package"] ||
             [TagNames(Get(Get(card, "get_Template"), "get_HiddenTags"), hiddenTag) containsObject:@"Package"]);
-        BOOL itemWaiting = item && index == 0 && [self.itemPreviews waitingOnController:controller];
-        if (!(level.intValue > 0 || event || package || (item && index == 0))) continue;
+        BOOL itemInScope = item && (index == 0 || card == primaryCard);
+        BOOL itemWaiting = itemInScope && [self.itemPreviews waitingOnController:primaryController];
+        if (!(level.intValue > 0 || event || package || itemInScope)) continue;
         uintptr_t subject = (uintptr_t)((levelPlayer || event) && tooltip ? tooltip : card);
         if (!subject) continue;
         [seen addObject:key];
         if (!state || state.subject != subject) {
-            BOOL wasWaiting = state.waiting;
             [self restoreText:state];
             state = [TooltipPresentation new];
             state.subject = subject;
             state.controller = unity.gchandle_new(controller, false);
-            state.waiting = wasWaiting;
             self.presentations[key] = state;
         }
         if (state.ready) continue;
@@ -2284,7 +2505,8 @@ static BOOL InstallItemCanvasCallback(void) {
         }
         NSString *identifier = level ? nil : TemplateID(Get(card, "get_TemplateId"));
         NSString *native = level ? @"" : ManagedString(Get(label, "get_text"));
-        if ((!level && (!identifier || !native.length || !labelActive)) || (level && !stripActive)) {
+        if ((!level && (!identifier || !native.length || (!labelActive && !deferred))) ||
+            (level && !stripActive && !deferred)) {
             [self presentController:controller state:state ready:NO];
             continue;
         }
@@ -2301,6 +2523,9 @@ static BOOL InstallItemCanvasCallback(void) {
         TooltipPresentation *state = self.presentations[key];
         [self restoreText:state];
         [self.presentations removeObjectForKey:key];
+    }
+    for (NSNumber *key in self.deferredFades.allKeys) {
+        if (![seen containsObject:key]) [self.deferredFades removeObjectForKey:key];
     }
 }
 
@@ -2322,14 +2547,29 @@ static BOOL InstallItemCanvasCallback(void) {
             self.hasCanvas = InstallItemCanvasCallback();
             [self record:self.hasCanvas ? @"canvas-callback-ready" : @"canvas-callback-unavailable" query:nil preview:nil];
         }
+        if (self.hasCanvas && parent) {
+            const char *getters[] = {"get_CardTooltipController", "get_SecondaryCardTooltipController", "get_AuxiliaryTooltipController"};
+            BOOL attempted = NO, installed = NO;
+            for (size_t i = 0; i < sizeof(getters) / sizeof(getters[0]); i++) {
+                Object *candidate = Get(parent, getters[i]);
+                if (!candidate) continue;
+                attempted = YES;
+                if (InstallNativeTooltipFade(candidate)) installed = YES;
+            }
+            if (attempted && !self.reportedNativeFadeHook) {
+                self.reportedNativeFadeHook = YES;
+                [self record:installed ? @"tooltip-native-fade-hook-ready" : @"tooltip-native-fade-hook-unavailable" query:nil preview:nil];
+            }
+        }
     }
     [self refreshContext:data run:run player:player now:now];
-    Object *primary = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible")) ? Get(parent, "get_CardTooltipController") : NULL;
+    Object *primary = Get(parent, "get_CardTooltipController");
+    if (!BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible")) && !self.deferredFades[@((uintptr_t)primary)]) primary = NULL;
     Object *primaryCard = Get(primary, "get_CurrentCard");
     if (background || self.itemController != (uintptr_t)primary || self.itemCard != (uintptr_t)primaryCard) {
         self.itemController = (uintptr_t)primary;
         self.itemCard = (uintptr_t)primaryCard;
-        [self.itemPreviews updateWithData:data role:combat ? nil : role run:run player:player parent:parent
+        [self.itemPreviews updateWithData:data role:combat ? nil : role run:run player:player controller:primary
             worker:self.loaded ? self.worker : nil];
     }
     if (!background || !self.hasCanvas) [self presentDetails:parent player:player combat:combat];
