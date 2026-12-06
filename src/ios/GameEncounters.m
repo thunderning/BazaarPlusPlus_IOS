@@ -2045,6 +2045,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) uintptr_t request;
 @property(nonatomic) uint32_t openingMark;
 @property(nonatomic) NSString *itemIdentity;
+@property(nonatomic) BOOL sharesPrimaryItem;
 @property(nonatomic) BOOL waiting;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL level;
@@ -2097,6 +2098,22 @@ static uint32_t TooltipOpeningMark(Object *controller) {
 static NSString *TooltipItemIdentity(Object *card, ClassInfo *itemType) {
     if (!card || !itemType || !unity.class_is_assignable_from(itemType, unity.object_get_class(card))) return nil;
     return ItemInstanceID(card) ?: [NSString stringWithFormat:@"%p", card];
+}
+
+static BOOL FinishItemTooltipFadeIn(Object *controller) {
+    Object *sequence = Field(controller, "fadeInSequence");
+    if (!sequence) return NO;
+    ClassInfo *tweens = FindClass("DG.Tweening", "TweenExtensions");
+    void *args[] = {sequence};
+    if (!BoxedTrue(Call(Method(tweens, "IsActive", 1), NULL, args, NULL)) ||
+        BoxedTrue(Call(Method(tweens, "IsComplete", 1), NULL, args, NULL))) return NO;
+
+    // Preserve the game's show-completed callback while settling its position behind the mask.
+    bool callbacks = true;
+    void *completeArgs[] = {sequence, &callbacks};
+    BOOL completed = NO;
+    Call(Method(tweens, "Complete", 2), NULL, completeArgs, &completed);
+    return completed;
 }
 
 @interface EncounterTooltip : NSObject <WKNavigationDelegate>
@@ -2524,13 +2541,10 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         deferred.start(controller, deferred.method);
         startedNativeFade = YES;
     }
-    // The mobile item panel already slides in through the game's fade animator.
-    // Once the preview is laid out, let that animation move the entire panel.
-    if (state.itemIdentity) {
-        [state.gate showWithAlpha:1];
-        if (concealed) [self record:startedNativeFade ? @"tooltip-item-native-entrance-after-layout" :
-            @"tooltip-item-unmasked-after-layout" query:nil preview:nil];
-    } else if (concealed) {
+    if (state.itemIdentity && state.gate.masks.count && FinishItemTooltipFadeIn(controller)) {
+        [self record:@"tooltip-item-native-fade-completed-before-reveal" query:nil preview:nil];
+    }
+    if (concealed && !state.sharesPrimaryItem) {
         Object *scroll = Get(controller, "get_MobileSecondaryTooltipScrollRect") ?:
             Field(controller, "_mobileSecondaryTooltipScrollRect");
         Object *rect = Get(scroll, "get_transform");
@@ -2705,6 +2719,9 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                 [self record:@"tooltip-item-refresh-kept-entrance" query:nil preview:nil];
             }
             state.openingMark = openingMark;
+            if (itemIdentity && state.gate.masks.count && FinishItemTooltipFadeIn(controller)) {
+                [self record:@"tooltip-item-native-fade-completed-after-reveal" query:nil preview:nil];
+            }
             [self keepRenderedText:state on:controller];
             [self advanceReveal:state];
             continue;
@@ -2734,6 +2751,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             state.request = (uintptr_t)tooltip;
             state.openingMark = openingMark;
             state.itemIdentity = itemIdentity;
+            state.sharesPrimaryItem = itemInScope && index != 0;
             state.controller = unity.gchandle_new(controller, false);
             state.gate = gate;
             self.presentations[key] = state;
