@@ -2,6 +2,7 @@
 #import "CatalogServer.h"
 #import "ItemPreviewView.h"
 #import <UIKit/UIKit.h>
+#import <QuartzCore/CADisplayLink.h>
 #import "UnityRuntime.h"
 #include <dlfcn.h>
 #include <mach/mach.h>
@@ -2069,6 +2070,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) NSMutableDictionary<NSNumber *, TooltipPresentation *> *presentations;
 @property(nonatomic) NSMutableDictionary<NSNumber *, TooltipDeferredFade *> *deferredFades;
 @property(nonatomic) NSMutableDictionary<NSNumber *, TooltipCanvasGate *> *canvasGates;
+@property(nonatomic) CADisplayLink *revealLink;
 @property(nonatomic) NSCache<NSDictionary *, NSString *> *previews;
 @property(nonatomic) NSCache<NSArray *, NSString *> *descriptions;
 @property(nonatomic) NSMutableSet<NSDictionary *> *inFlight;
@@ -2437,14 +2439,25 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         return;
     }
     state.ready = YES;
+    BOOL concealed = state.gate.masks.count && state.gate.alpha == 0;
+    BOOL startedNativeFade = NO;
     if (deferred) {
         [self.deferredFades removeObjectForKey:key];
-        [state.gate showWithAlpha:1];
         deferred.start(controller, deferred.method);
-        [self record:@"tooltip-native-fade-started" query:nil preview:nil];
-    } else if (state.waiting && state.gate.masks.count) {
+        startedNativeFade = YES;
+    } else if (concealed) {
+        // The game may have consumed its original transition behind the closed mask.
+        // Start the visible transition with the final content already laid out.
+        Call(Method(unity.object_get_class(controller), "StartTooltipFadeInInternal", 0),
+            controller, NULL, &startedNativeFade);
+    }
+    if (concealed) {
         state.revealAt = NSProcessInfo.processInfo.systemUptime;
-        [self record:@"tooltip-single-reveal" query:nil preview:nil];
+        if (!self.revealLink) {
+            self.revealLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(stepReveals:)];
+            [self.revealLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        }
+        [self record:startedNativeFade ? @"tooltip-native-entrance-after-layout" : @"tooltip-fade-after-layout" query:nil preview:nil];
     } else {
         [state.gate showWithAlpha:1];
     }
@@ -2454,9 +2467,21 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 - (void)advanceReveal:(TooltipPresentation *)state {
     if (!state.revealAt) return;
     float elapsed = NSProcessInfo.processInfo.systemUptime - state.revealAt;
-    float progress = fminf(1, elapsed / .16f);
+    float progress = fminf(1, elapsed / .21f);
     [state.gate showWithAlpha:1 - (1 - progress) * (1 - progress)];
     if (progress == 1) state.revealAt = 0;
+}
+
+- (void)stepReveals:(CADisplayLink *)link {
+    BOOL active = NO;
+    for (TooltipPresentation *state in self.presentations.allValues) {
+        [self advanceReveal:state];
+        if (state.revealAt) active = YES;
+    }
+    if (!active) {
+        [link invalidate];
+        self.revealLink = nil;
+    }
 }
 
 - (BOOL)deferFade:(Object *)controller method:(const MethodInfo *)method start:(NativeTooltipFade)start {

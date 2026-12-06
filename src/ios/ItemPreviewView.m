@@ -251,7 +251,8 @@ static BOOL ToggleOn(PreviewSwitch control) {
 - (void)setUpgradeOn:(BOOL)on { bool value = on; SetValue(Target(_upgrade.control), "SetIsOnWithoutNotify", &value); }
 - (void)setEnchantOn:(BOOL)on { bool value = on; SetValue(Target(_enchant.control), "SetIsOnWithoutNotify", &value); }
 
-- (void)drawSwitch:(PreviewSwitch)control on:(BOOL)on {
+- (void)drawSwitch:(PreviewSwitch)control on:(BOOL)on top:(float)top {
+    StretchAtTop(Get(Target(control.control), "get_transform"), top, _inset, _rowHeight);
     PreviewColor color = on ? (PreviewColor){.67f, .45f, .19f, 1} : (PreviewColor){.30f, .23f, .16f, 1};
     SetValue(Target(control.track), "set_color", &color);
     float side = on ? 1 : 0;
@@ -295,12 +296,13 @@ static BOOL ToggleOn(PreviewSwitch control) {
     _drawnEnchant = enchantOn;
     _upgradeText = [upgrade copy];
     _enchantmentText = [enchantment copy];
-    [self drawSwitch:_upgrade on:upgradeOn];
-    [self drawSwitch:_enchant on:enchantOn];
-    float height = _controlsHeight;
+    float textHeight = upgrade.length || enchantment.length ? _gap : 0;
     float textWidth = fmaxf(1, width - 2 * _inset);
-    height += [self layoutText:upgrade label:_upgradeLabel top:height width:textWidth];
-    height += [self layoutText:enchantment label:_enchantmentLabel top:height width:textWidth];
+    textHeight += [self layoutText:upgrade label:_upgradeLabel top:textHeight width:textWidth];
+    textHeight += [self layoutText:enchantment label:_enchantmentLabel top:textHeight width:textWidth];
+    [self drawSwitch:_upgrade on:upgradeOn top:textHeight + _gap];
+    [self drawSwitch:_enchant on:enchantOn top:textHeight + _rowHeight + 2 * _gap];
+    float height = textHeight + _controlsHeight;
     StretchAtTop(Get(root, "get_transform"), 0, 0, height);
     SetValue(Target(_layout), "set_minHeight", &height);
     SetValue(Target(_layout), "set_preferredHeight", &height);
