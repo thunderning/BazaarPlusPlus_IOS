@@ -2040,12 +2040,35 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) NSInteger stripIndex;
 @property(nonatomic) TooltipCanvasGate *gate;
 @property(nonatomic) NSTimeInterval revealAt;
+@property(nonatomic) GCHandle entranceRect;
+@property(nonatomic) float entranceDistance;
+@property(nonatomic) float entranceOffset;
+@property(nonatomic) float lastEntranceX;
 @property(nonatomic) NSString *original;
 @property(nonatomic) NSString *rendered;
+- (void)setEntranceDisplacement:(float)offset;
 @end
 
 @implementation TooltipPresentation
+- (void)setEntranceDisplacement:(float)offset {
+    Object *rect = _entranceRect ? unity.gchandle_get_target(_entranceRect) : NULL;
+    Object *position = Get(rect, "get_anchoredPosition");
+    if (!position) return;
+    float point[2];
+    memcpy(point, unity.object_unbox(position), sizeof(point));
+    if (!isfinite(point[0]) || !isfinite(point[1])) return;
+    // Preserve any native layout update made since the last frame we wrote.
+    if (_entranceOffset && fabsf(point[0] - _lastEntranceX) < .25f) point[0] -= _entranceOffset;
+    point[0] += offset;
+    SetProperty(rect, "set_anchoredPosition", point);
+    _entranceOffset = offset;
+    _lastEntranceX = point[0];
+}
 - (void)dealloc {
+    if (_entranceRect) {
+        if (_entranceOffset) [self setEntranceDisplacement:0];
+        unity.gchandle_free(_entranceRect);
+    }
     if (_controller) unity.gchandle_free(_controller);
 }
 @end
@@ -2445,19 +2468,37 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         [self.deferredFades removeObjectForKey:key];
         deferred.start(controller, deferred.method);
         startedNativeFade = YES;
-    } else if (concealed) {
-        // The game may have consumed its original transition behind the closed mask.
-        // Start the visible transition with the final content already laid out.
-        Call(Method(unity.object_get_class(controller), "StartTooltipFadeInInternal", 0),
-            controller, NULL, &startedNativeFade);
     }
     if (concealed) {
+        Object *scroll = Get(controller, "get_MobileSecondaryTooltipScrollRect") ?:
+            Field(controller, "_mobileSecondaryTooltipScrollRect");
+        Object *rect = Get(scroll, "get_transform");
+        if (!BoxedTrue(Get(Get(rect, "get_gameObject"), "get_activeInHierarchy"))) {
+            rect = Get(controller, "get_PositioningRectTransform") ?: Get(controller, "get_TooltipRectTransform");
+        }
+        if (rect) {
+            BOOL moving = NO;
+            for (TooltipPresentation *other in self.presentations.allValues) {
+                if (other.revealAt && other.entranceRect && unity.gchandle_get_target(other.entranceRect) == rect) {
+                    moving = YES;
+                    break;
+                }
+            }
+            if (!moving) {
+                Object *bounds = Get(rect, "get_rect");
+                float width = bounds ? ((const float *)unity.object_unbox(bounds))[2] : 0;
+                state.entranceRect = unity.gchandle_new(rect, false);
+                state.entranceDistance = isfinite(width) && width > 0 ? fminf(1200, fmaxf(280, width)) : 700;
+                [state setEntranceDisplacement:state.entranceDistance];
+            }
+        }
         state.revealAt = NSProcessInfo.processInfo.systemUptime;
         if (!self.revealLink) {
             self.revealLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(stepReveals:)];
             [self.revealLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
-        [self record:startedNativeFade ? @"tooltip-native-entrance-after-layout" : @"tooltip-fade-after-layout" query:nil preview:nil];
+        [self record:state.entranceRect ? @"tooltip-right-entrance-after-layout" :
+            startedNativeFade ? @"tooltip-native-entrance-after-layout" : @"tooltip-fade-after-layout" query:nil preview:nil];
     } else {
         [state.gate showWithAlpha:1];
     }
@@ -2467,8 +2508,10 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 - (void)advanceReveal:(TooltipPresentation *)state {
     if (!state.revealAt) return;
     float elapsed = NSProcessInfo.processInfo.systemUptime - state.revealAt;
-    float progress = fminf(1, elapsed / .21f);
-    [state.gate showWithAlpha:1 - (1 - progress) * (1 - progress)];
+    float progress = fminf(1, elapsed / .26f);
+    float remaining = 1 - progress;
+    [state setEntranceDisplacement:state.entranceDistance * remaining * remaining * remaining];
+    [state.gate showWithAlpha:fminf(1, progress * 4)];
     if (progress == 1) state.revealAt = 0;
 }
 
