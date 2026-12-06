@@ -2569,6 +2569,9 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         } : nil;
         [self record:@"tooltip-keeping-content-through-exit" query:exitState preview:nil];
     }
+    // Once the game has hidden the item, or the player starts another press,
+    // the old preview must relinquish the shared panel before its next layout.
+    if (state.itemIdentity && (state.observedNativeDismissal || state.gate.dismissalTouch != itemTouchNumber)) return NO;
     if (now >= state.keepUntil) return NO;
     [self keepRenderedText:state on:controller];
     return YES;
@@ -2982,6 +2985,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         Object *displayed = Get(parent, "get_IsPrimaryTooltipDisplayed");
         if (IsClass(displayed, "Boolean") && !BoxedTrue(displayed)) {
             primaryState.observedNativeDismissal = YES;
+            keepsItem = NO;
             Object *source = primaryState.selectionSource ? unity.gchandle_get_target(primaryState.selectionSource) : NULL;
             const MethodInfo *isDragging = source ? Method(unity.object_get_class(source), "get_IsAnyCardDragging", 0) : NULL;
             Object *dragging = Call(isDragging, NULL, NULL, NULL);
