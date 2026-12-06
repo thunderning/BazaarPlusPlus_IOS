@@ -6,6 +6,7 @@ const $ = id => document.getElementById(id);
 const native = globalThis.webkit?.messageHandlers.catalog;
 const run = globalThis.tenWinRun ?? { hero: null, board: [], stash: [], shop: [] };
 const regions = { board: "棋盘", stash: "仓库", shop: "商店" };
+const regionOrder = Object.keys(regions);
 const heroes = {
   Vanessa: "瓦内莎", Pygmalien: "皮格马利翁", Dooley: "杜利", Mak: "麦克",
   Stelle: "斯黛尔", Jules: "朱尔斯", Karnok: "卡诺克", TheDragons: "双龙", Hero8: "双龙",
@@ -33,7 +34,8 @@ function itemCard(card, candidate) {
   const requestedTier = card.tier ?? definition?.tier;
   const tier = tiers.includes(requestedTier) && requestedTier ? requestedTier : "Bronze";
   const hit = selected.has(card.id);
-  const element = make(candidate ? "button" : "div", `ten-win-card ${size.toLowerCase()}`);
+  const element = make(candidate ? "button" : "div", "ten-win-card");
+  element.style.setProperty("--span", Math.max(1, sizes.indexOf(size)));
   if (candidate) {
     element.type = "button";
     element.setAttribute("aria-pressed", String(hit));
@@ -50,20 +52,24 @@ function itemCard(card, candidate) {
     if (hit) element.setAttribute("aria-label", `${name}，命中`);
   }
   const label = make("span", "card-name", name);
-  if (card.enchantment) label.append(make("small", "card-enchantment", catalog.labels[card.enchantment] ?? card.enchantment));
-  element.append(cardArt({ ...definition, badge: undefined, type: "Item", size, tier, name }, true, missingLiveArt), label);
+  if (card.enchantment) label.append(" ", make("small", "card-enchantment", catalog.labels[card.enchantment] ?? card.enchantment));
+  element.append(cardArt({ ...definition, badge: undefined, type: "Item", size, tier, name }, true, missingLiveArt),
+    label, make("span", "ten-win-tag", candidate ? "候选" : "命中"));
   return element;
 }
 
 function renderCards(target, cards, candidate, preserveSlots) {
-  let nextSlot = 0;
+  target.classList.toggle("positioned", preserveSlots);
+  const occupied = new Set();
   const elements = cards.map(card => {
     const element = itemCard(card, candidate);
-    if (preserveSlots && Number.isInteger(card.slot) && card.slot >= nextSlot && card.slot < 10) {
-      const gap = card.slot - nextSlot;
-      const size = card.size ?? rows.get(card.id)?.size;
-      element.style.setProperty("--empty-slots", gap);
-      nextSlot = card.slot + Math.max(1, sizes.indexOf(size));
+    const span = Number(element.style.getPropertyValue("--span"));
+    if (preserveSlots && Number.isInteger(card.slot) && card.slot >= 0 && card.slot + span <= 10) {
+      const slots = Array.from({ length: span }, (_, index) => card.slot + index);
+      if (!slots.some(slot => occupied.has(slot))) {
+        element.style.setProperty("--card-column", card.slot + 1);
+        for (const slot of slots) occupied.add(slot);
+      }
     }
     return element;
   });
@@ -74,18 +80,15 @@ function renderCards(target, cards, candidate, preserveSlots) {
 function renderSelection() {
   for (const button of $("candidates").querySelectorAll("button"))
     button.setAttribute("aria-pressed", String(selected.has(button.dataset.item)));
-  for (const button of document.querySelectorAll(".ten-win-tabs button")) {
-    const key = button.dataset.region;
-    const count = run[key].length;
-    const picked = run[key].filter(card => selected.has(card.id)).length;
-    button.textContent = picked ? `${regions[key]} ${picked}/${count}` : `${regions[key]} (${count})`;
-  }
+  $("region-selection").hidden = selected.size === 0;
+  $("region-selection").textContent = `共选 ${selected.size} 件`;
 }
 
 function renderInventory() {
-  for (const button of document.querySelectorAll(".ten-win-tabs button"))
-    button.setAttribute("aria-pressed", String(button.dataset.region === region));
   const entries = run[region];
+  $("region-label").textContent = `${regions[region]} (${entries.length})`;
+  $("inventory").setAttribute("aria-label", regions[region]);
+  $("candidates").hidden = entries.length === 0;
   renderCards($("candidates"), entries, true, region !== "shop");
   $("empty-region").hidden = entries.length > 0;
   $("empty-region").textContent = run.unavailable?.includes(region)
@@ -113,10 +116,10 @@ function renderBuild() {
     slot: card.slot, enchantment: card.enchantName,
   })), false, true);
   const values = {
-    "手选命中": `${current.hits} / ${selected.size}`,
     "十胜率": stats.tenWinRateBps == null ? "—" : `${stats.tenWinRateBps / 100}%`,
     "十胜 / 总局": `${stats.tenWinRunCount} / ${stats.completedRunCount}`,
     "终局天数 P75": stats.p75TenWinFinalDay == null ? "—" : `D${stats.p75TenWinFinalDay}`,
+    "命中候选": `${current.hits} / ${selected.size}`,
   };
   for (const [name, value] of Object.entries(values)) {
     const metric = make("div", "ten-win-stat", name);
@@ -160,6 +163,10 @@ $("close").addEventListener("click", () => native?.postMessage({ action: "close"
 document.addEventListener("keydown", event => { if (event.key === "Escape") $("close").click(); });
 $("previous").addEventListener("click", () => browse(-1));
 $("next").addEventListener("click", () => browse(1));
+$("cycle-region").addEventListener("click", () => {
+  region = regionOrder[(regionOrder.indexOf(region) + 1) % regionOrder.length];
+  renderInventory();
+});
 if (run.hero) $("title").textContent = `${heroes[run.hero] ?? run.hero} · 十胜推荐`;
 
 try {
@@ -174,19 +181,12 @@ try {
   await runtime.runMain(assembly, []);
   corpus = JSON.parse(exports.BazaarCatalog.Program.OpenTenWin(data, JSON.stringify(run)));
   core = exports.BazaarCatalog.Program;
-  for (const key of Object.keys(regions)) {
-    const button = make("button", "plate");
-    button.type = "button";
-    button.dataset.region = key;
-    button.addEventListener("click", () => {
-      region = key;
-      renderInventory();
-    });
-    document.querySelector(".ten-win-tabs").append(button);
-  }
+  $("library-status").textContent = "阵容库已就绪";
+  $("cycle-region").disabled = false;
   renderInventory();
   match();
 } catch (error) {
+  $("library-status").textContent = "阵容库未加载";
   $("guidance").textContent = "十胜推荐加载失败，请关闭后重试。";
   console.error(error);
 } finally {

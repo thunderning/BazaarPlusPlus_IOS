@@ -27,6 +27,7 @@ TOOLTIP_ICONS = {
     "Fusion", "Haste", "Health", "Lifesteal", "Multicast", "Poison", "Regen", "Shield", "Slowness",
 }
 SHORTCUT_GLYPH = "bazaarplusplus-mod/src/BazaarPlusPlus/Resources/DockButtons/collection-panel-icon.png"
+TOUCH_PLATES = "bazaarplusplus-mod/src/BazaarPlusPlus/Resources/HistoryPanel"
 
 
 def database(path, select):
@@ -139,6 +140,11 @@ def export_shortcut(source, upstream, output):
 def extract_art(ipa, rows, identities, output, upstream):
     art = output / "art"
     art.mkdir(exist_ok=True)
+    for plate in ("control-normal.png", "control-selected.png"):
+        # Read the blobs used by Android TouchPlates, including in sparse checkouts.
+        (art / plate).write_bytes(subprocess.check_output(
+            ["git", "-C", str(upstream), "show", f"HEAD:{TOUCH_PLATES}/{plate}"]
+        ))
     by_card_id = {row["id"]: row for row in rows if not row["never"]}
     by_icon = defaultdict(list)
     for row in by_card_id.values():
