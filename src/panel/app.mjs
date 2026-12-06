@@ -1,3 +1,4 @@
+import { cardArt } from "./card-art.mjs";
 import { dotnet } from "./_framework/dotnet.js";
 import { liveCatalog } from "./catalog-data.mjs";
 
@@ -179,51 +180,9 @@ function facetGroup(title, action, options, selected, mode) {
   return group;
 }
 
-function art(row, lazy) {
-  const art = element("span", `art ${row.type} ${row.size}`);
-  const missing = element("span", "missing", "暂无卡图");
-  const picture = (source, className) => {
-    const image = element("img", className);
-    image.alt = lazy ? "" : row.name;
-    image.loading = lazy ? "lazy" : "eager";
-    image.decoding = "async";
-    image.src = source;
-    return image;
-  };
-  const fallback = row.art ? picture(row.art, "image") : missing;
-  fallback.addEventListener("error", () => fallback.replaceWith(missing), { once: true });
-  art.append(fallback);
-  if (row.currentArt && (!lazy || !missingLiveArt.has(row.currentArt))) {
-    const current = picture(row.currentArt, "image live-image");
-    current.addEventListener("load", () => {
-      missingLiveArt.delete(row.currentArt);
-      fallback.remove();
-      missing.remove();
-      current.classList.add("loaded");
-    }, { once: true });
-    current.addEventListener("error", () => {
-      missingLiveArt.add(row.currentArt);
-      current.remove();
-    }, { once: true });
-    art.append(current);
-  }
-  if (row.type === "Item") {
-    const frame = element("img", "frame");
-    const framePath = `art/frame-${row.tier}-${row.size ?? "Small"}`;
-    frame.src = `${framePath}.webp`;
-    art.style.setProperty("--frame-opening", `url("${framePath}-opening.webp")`);
-    frame.alt = "";
-    frame.loading = lazy ? "lazy" : "eager";
-    frame.addEventListener("error", () => frame.remove(), { once: true });
-    art.append(frame);
-  }
-  if (row.badge) art.append(element("span", "badge", row.badge));
-  return art;
-}
-
 function gridCard(row) {
   const card = button("", () => inspect(row, card), "card");
-  card.append(art(row, true), element("span", "", row.name));
+  card.append(cardArt(row, true, missingLiveArt), element("span", "", row.name));
   card.dataset.cardId = row.id;
   card.dataset.span = row.type === "Skill" ? "Small" : row.size;
   return card;
@@ -319,7 +278,7 @@ function inspect(row, cell) {
   const detail = JSON.parse(core.Detail(JSON.stringify({ preview: row.preview, enchantments })));
   focusedCard = cell;
   $("#card-name").textContent = row.name;
-  const artNode = art(row, false);
+  const artNode = cardArt(row, false, missingLiveArt);
   ui.art.replaceChildren(artNode);
   const badges = element("div", "badges");
   for (const name of [...new Set([row.type === "Item" ? row.size : "技能", row.tier, ...row.tags])]) {

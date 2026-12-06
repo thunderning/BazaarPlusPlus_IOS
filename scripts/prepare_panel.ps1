@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)] [string] $Dotnet,
     [Parameter(Mandatory)] [string] $Upstream,
     [Parameter(Mandatory)] [string] $Ipa,
-    [Parameter(Mandatory)] [string] $GameCache
+    [Parameter(Mandatory)] [string] $GameCache,
+    [string] $TenWinCorpus
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +31,12 @@ $panel = Join-Path $work 'panel'
 python -B (Join-Path $PSScriptRoot 'export_catalog.py') $Ipa $GameCache $panel $Upstream
 if ($LASTEXITCODE -ne 0) { throw '图鉴资源导出失败。' }
 Copy-Item -Path (Join-Path $root 'src/panel/*') -Destination $panel
+$bundledCorpus = Join-Path $panel 'ten-win-builds.json'
+if ($TenWinCorpus) {
+    Copy-Item -LiteralPath $TenWinCorpus -Destination $bundledCorpus
+} else {
+    Invoke-WebRequest -Uri 'https://cdn.bazaarplusplus.com/metrics/v6/builds/latest.json' -OutFile $bundledCorpus
+}
 $framework = Join-Path $panel '_framework'
 New-Item -ItemType Directory -Path $framework | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $wasm 'wwwroot/_framework') -File |

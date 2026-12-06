@@ -1,0 +1,70 @@
+.ten-win-page { background: #100c08; color: #f0dfbe; }
+#ten-win {
+  display: grid;
+  height: 100dvh;
+  grid-template-rows: 44px minmax(0, 1fr) 44px minmax(0, 1fr);
+  gap: clamp(5px, 2dvh, 10px);
+  padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+    max(6px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+}
+.ten-win-heading, .ten-win-tabs { display: flex; align-items: stretch; gap: 8px; }
+.ten-win-heading { justify-content: space-between; }
+.ten-win-heading h1 { padding-inline: 4px; color: inherit; }
+.ten-win-tabs button { flex: 1; min-width: 0; }
+.recommendation { display: grid; grid-template-columns: minmax(0, 1fr) clamp(112px, 24vw, 174px); gap: 8px; }
+.ten-win-tray {
+  min-width: 0;
+  overflow: auto;
+  display: flex;
+  border: 1px solid #6e4a2e;
+  border-radius: 9px;
+  background: linear-gradient(130deg, #1f150d, #110d09 55%);
+  scrollbar-width: thin;
+}
+.ten-win-tray p { align-self: center; margin: auto; padding: 5px; color: #d7c1a0; text-align: center; font-size: 14px; }
+.ten-win-cards {
+  display: flex;
+  min-width: max-content;
+  gap: 4px;
+  margin: auto;
+  padding: 4px 6px;
+}
+.ten-win-card {
+  --art-height: clamp(44px, min(calc((100dvh - 162px) / 2), 12.5vw), 126px);
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  grid-template-rows: auto minmax(27px, auto);
+  width: calc(var(--art-height) * var(--size-ratio, .482) + 8px);
+  min-width: 44px;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+}
+.ten-win-card.medium { --size-ratio: .962; }
+.ten-win-card.large { --size-ratio: 1.444; }
+.ten-win-card[aria-pressed="true"], .ten-win-card.hit {
+  border-color: #ebbd68;
+  background: #5b3920;
+}
+.ten-win-card .card-name {
+  font-size: 11px;
+  line-height: 1.18;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.recommendation-info {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 4px;
+}
+#stats { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; align-content: center; overflow: auto; }
+.ten-win-stat { display: grid; gap: 1px; font-size: 12px; color: #dabf98; }
+.ten-win-stat strong { font-size: 15px; color: #ffedc2; }
+.browse { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; text-align: center; }
+.browse button { min-height: 44px; font-size: 24px; line-height: 1; }
+.browse button:disabled { opacity: .45; cursor: default; }
+#rank { padding-inline: 2px; font-size: 12px; font-variant-numeric: tabular-nums; }

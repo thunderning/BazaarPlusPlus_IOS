@@ -258,6 +258,80 @@ static NSString *EncounterRole(void) {
     return nil;
 }
 
+static NSDictionary *TenWinCard(Object *card, NSUInteger order) {
+    NSString *identifier = TemplateID(Get(card, "get_TemplateId"));
+    if (!identifier) return nil;
+    NSString *size = EnumName(Get(card, "get_Size"));
+    NSString *tier = EnumName(Get(card, "get_Tier"));
+    NSString *socketName = EnumName(Get(card, "get_LeftSocketId"));
+    NSNumber *socket = [socketName hasPrefix:@"Socket_"] ? @([[socketName substringFromIndex:7] intValue]) : nil;
+    NSMutableDictionary *row = [@{@"id": identifier, @"order": @(order)} mutableCopy];
+    if (size) row[@"size"] = size;
+    if (tier) row[@"tier"] = tier;
+    if (socket) row[@"slot"] = socket;
+    return row;
+}
+
+static NSArray *TenWinContainer(Object *player, Object *container, NSString *section, ClassInfo *item) {
+    NSArray<NSValue *> *entries = CardsIn(Get(container, "GetItems"), item);
+    if (!entries) return nil;
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSValue *entry in entries) {
+        Object *card = entry.pointerValue;
+        if (Get(card, "get_Owner") != player || ![EnumName(Get(card, "get_Section")) isEqual:section]) continue;
+        NSDictionary *row = TenWinCard(card, rows.count);
+        if (row) [rows addObject:row];
+    }
+    [rows sortUsingComparator:^NSComparisonResult(NSDictionary *left, NSDictionary *right) {
+        NSNumber *fallback = @(NSIntegerMax);
+        NSComparisonResult bySocket = [(left[@"slot"] ?: fallback) compare:(right[@"slot"] ?: fallback)];
+        return bySocket == NSOrderedSame ? [left[@"order"] compare:right[@"order"]] : bySocket;
+    }];
+    return rows;
+}
+
+static NSArray *TenWinShop(ClassInfo *data, ClassInfo *item) {
+    Object *state = StaticProperty(data, "CurrentState");
+    Object *selection = Get(state, "get_SelectionSet");
+    if (!selection) return @[];
+    ClassInfo *stringType = FindClass("System", "String");
+    const MethodInfo *lookup = Overload(data, "GetCard", 1, 0, stringType);
+    if (!lookup || !(game.method_get_flags(lookup, NULL) & 0x10)) return nil;
+    NSArray<NSValue *> *entries = CardsIn(selection, stringType);
+    if (!entries) return nil;
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSValue *entry in entries) {
+        void *args[] = {entry.pointerValue};
+        Object *card = Call(lookup, NULL, args, NULL);
+        if (!card || !unity.class_is_assignable_from(item, unity.object_get_class(card))) continue;
+        NSDictionary *row = TenWinCard(card, rows.count);
+        if (row) [rows addObject:row];
+    }
+    return rows;
+}
+
+NSDictionary *ReadTenWinRun(void) {
+    NSDictionary *empty = @{@"hero": NSNull.null, @"board": @[], @"stash": @[], @"shop": @[]};
+    if (!BindEncounterAPI() || !unity.thread_current()) return empty;
+    NSString *role = EncounterRole();
+    if (!role || [role isEqual:@"combat"]) return empty;
+    ClassInfo *data = FindClass("TheBazaar", "Data");
+    Object *run = StaticProperty(data, "Run");
+    Object *player = Get(run, "get_Player");
+    NSString *hero = EnumName(Get(player, "get_Hero"));
+    if (!hero || BoxedInteger(Get(run, "get_Day")).intValue <= 0) return empty;
+    ClassInfo *item = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    NSArray *board = TenWinContainer(player, Get(player, "get_Hand"), @"Hand", item);
+    NSArray *stash = TenWinContainer(player, Get(player, "get_Stash"), @"Stash", item);
+    NSArray *shop = [role isEqual:@"current"] && item ? TenWinShop(data, item) : @[];
+    return @{@"hero": hero, @"role": role, @"day": BoxedInteger(Get(run, "get_Day")),
+        @"board": board ?: @[], @"stash": stash ?: @[], @"shop": shop ?: @[],
+        @"unavailable": [@{@"board": @(!board), @"stash": @(!stash), @"shop": @(!shop)}
+            keysOfEntriesPassingTest:^BOOL(NSString *key, NSNumber *failed, BOOL *stop) {
+                return failed.boolValue;
+            }].allObjects};
+}
+
 static Object *StaticCard(ClassInfo *data, NSString *idString) {
     if (!idString.length) return NULL;
     NSUUID *idValue = [[NSUUID alloc] initWithUUIDString:idString];

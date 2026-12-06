@@ -18,6 +18,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
 @interface CatalogOverlay : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
 @property(nonatomic, weak) UIWindow *window;
 @property(nonatomic) UIButton *entry;
+@property(nonatomic) UIButton *tenWinEntry;
 @property(nonatomic) UIButton *loadingBack;
 @property(nonatomic) UILabel *loadingStatus;
 @property(nonatomic) WKWebView *web;
@@ -26,6 +27,9 @@ static const CGFloat CatalogShortcutArtwork = 32;
 @property(nonatomic) NSNumber *documentMs;
 @property(nonatomic) NSUInteger openCount;
 @property(nonatomic) BOOL itemTooltipVisible;
+@property(nonatomic) NSURL *page;
+@property(nonatomic) NSDictionary *tenWinRun;
+@property(nonatomic) NSMutableArray<NSDictionary *> *tenWinQueries;
 @end
 
 @implementation CatalogOverlay
@@ -44,7 +48,13 @@ static const CGFloat CatalogShortcutArtwork = 32;
 
 - (void)itemTooltipVisibilityChanged:(NSNotification *)notification {
     self.itemTooltipVisible = [notification.object boolValue];
-    self.entry.hidden = self.itemTooltipVisible || (self.web && !self.web.hidden);
+    [self updateShortcuts];
+}
+
+- (void)updateShortcuts {
+    BOOL hidden = self.itemTooltipVisible || (self.web && !self.web.hidden);
+    self.entry.hidden = hidden;
+    self.tenWinEntry.hidden = hidden;
 }
 
 - (BOOL)isGameWindow:(UIWindow *)window {
@@ -90,11 +100,15 @@ static const CGFloat CatalogShortcutArtwork = 32;
 
 - (void)attach:(UIWindow *)window {
     if (self.window == window && self.entry.superview == window) {
-        if (!self.entry.hidden) [window bringSubviewToFront:self.entry];
+        if (!self.entry.hidden) {
+            [window bringSubviewToFront:self.entry];
+            [window bringSubviewToFront:self.tenWinEntry];
+        }
         return;
     }
     [self close];
     [self.entry removeFromSuperview];
+    [self.tenWinEntry removeFromSuperview];
     self.window = window;
     NSString *artPath = [NSBundle.mainBundle pathForResource:@"catalog-shortcut" ofType:@"png" inDirectory:@"BPPCatalog"];
     UIImage *art = artPath ? [UIImage imageWithContentsOfFile:artPath] : nil;
@@ -116,24 +130,46 @@ static const CGFloat CatalogShortcutArtwork = 32;
         ]];
     }
     [window addSubview:self.entry];
+    self.tenWinEntry = [self button:@"十胜" action:@selector(openTenWin)];
+    self.tenWinEntry.accessibilityLabel = @"十胜推荐";
+    self.tenWinEntry.layer.cornerRadius = 22;
+    [window addSubview:self.tenWinEntry];
+    [self updateShortcuts];
     UILayoutGuide *safe = window.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [self.entry.centerXAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-38],
         [self.entry.topAnchor constraintEqualToAnchor:safe.topAnchor constant:48],
         [self.entry.widthAnchor constraintEqualToConstant:CatalogShortcutTarget],
         [self.entry.heightAnchor constraintEqualToAnchor:self.entry.widthAnchor],
+        [self.tenWinEntry.trailingAnchor constraintEqualToAnchor:self.entry.leadingAnchor constant:-4],
+        [self.tenWinEntry.topAnchor constraintEqualToAnchor:self.entry.topAnchor],
+        [self.tenWinEntry.widthAnchor constraintEqualToConstant:CatalogShortcutTarget],
+        [self.tenWinEntry.heightAnchor constraintEqualToAnchor:self.tenWinEntry.widthAnchor],
     ]];
 }
 
 - (void)open {
+    [self openPage:NO];
+}
+
+- (void)openTenWin {
+    [self openPage:YES];
+}
+
+- (void)openPage:(BOOL)tenWin {
     if (!self.window || (self.web && !self.web.hidden)) return;
+    if (tenWin) {
+        [self close];
+        self.tenWinRun = ReadTenWinRun();
+        self.tenWinQueries = [NSMutableArray array];
+    }
     self.openedAt = NSProcessInfo.processInfo.systemUptime;
     self.documentMs = nil;
     self.openCount++;
     if (self.web) {
         WKWebView *web = self.web;
-        self.entry.hidden = YES;
         web.hidden = NO;
+        [self updateShortcuts];
         [web evaluateJavaScript:@"globalThis.reopenCatalog()" completionHandler:^(id value, NSError *error) {
             if (error && self.web == web && !web.hidden) {
                 [self close];
@@ -144,15 +180,18 @@ static const CGFloat CatalogShortcutArtwork = 32;
     }
     NSString *directory = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"BPPCatalog"];
     if (!self.server) self.server = [[CatalogServer alloc] initWithDirectory:directory];
+    self.page = tenWin ? [NSURL URLWithString:@"ten-win.html" relativeToURL:self.server.pageURL].absoluteURL
+        : self.server.pageURL;
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     [config setURLSchemeHandler:self.server forURLScheme:self.server.pageURL.scheme];
     [config.userContentController addScriptMessageHandler:self name:@"catalog"];
-    NSString *hero = [NSUserDefaults.standardUserDefaults stringForKey:HeroPreference] ?: @"";
-    NSData *json = [NSJSONSerialization dataWithJSONObject:hero options:NSJSONWritingFragmentsAllowed error:nil];
+    id initial = tenWin ? self.tenWinRun : [NSUserDefaults.standardUserDefaults stringForKey:HeroPreference] ?: @"";
+    NSData *json = [NSJSONSerialization dataWithJSONObject:initial options:NSJSONWritingFragmentsAllowed error:nil];
     NSString *literal = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-    NSString *script = [NSString stringWithFormat:@"globalThis.catalogHero = %@; "
-        "webkit.messageHandlers.catalog.postMessage({ action: 'document' });", literal ?: @"\"\""];
+    NSString *script = [NSString stringWithFormat:@"globalThis.%@ = %@; "
+        "webkit.messageHandlers.catalog.postMessage({ action: 'document' });",
+        tenWin ? @"tenWinRun" : @"catalogHero", literal ?: @"null"];
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:script
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     self.web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
@@ -162,7 +201,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.web.backgroundColor = [UIColor colorWithRed:.07 green:.05 blue:.03 alpha:1];
     self.web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.web.scrollView.bounces = NO;
-    self.entry.hidden = YES;
+    [self updateShortcuts];
     [self.window addSubview:self.web];
     self.loadingBack = [self button:@"返回" action:@selector(close)];
     [self.window addSubview:self.loadingBack];
@@ -171,7 +210,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.loadingStatus.backgroundColor = self.web.backgroundColor;
     self.loadingStatus.numberOfLines = 0;
     self.loadingStatus.translatesAutoresizingMaskIntoConstraints = NO;
-    self.loadingStatus.text = @"正在打开图鉴页面…";
+    self.loadingStatus.text = tenWin ? @"正在打开十胜推荐…" : @"正在打开图鉴页面…";
     [self.window addSubview:self.loadingStatus];
     UILayoutGuide *safe = self.window.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -187,7 +226,20 @@ static const CGFloat CatalogShortcutArtwork = 32;
         [self.loadingStatus.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
         [self.loadingStatus.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:.8],
     ]];
-    [self.web loadRequest:[NSURLRequest requestWithURL:self.server.pageURL]];
+    [self.web loadRequest:[NSURLRequest requestWithURL:self.page]];
+}
+
+- (void)recordTenWin:(NSDictionary *)query {
+    if (self.tenWinQueries.count == 32) [self.tenWinQueries removeObjectAtIndex:0];
+    [self.tenWinQueries addObject:query];
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+        inDomains:NSUserDomainMask].firstObject;
+    NSURL *directory = [support URLByAppendingPathComponent:@"BazaarRecommendation" isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDictionary *record = @{@"build": @BPP_BUILD_MARKER, @"time": @([NSDate date].timeIntervalSince1970),
+        @"run": self.tenWinRun, @"queries": self.tenWinQueries};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:record options:NSJSONWritingPrettyPrinted error:nil];
+    [json writeToURL:[directory URLByAppendingPathComponent:@"BPPTenWin.json"] atomically:YES];
 }
 
 - (void)saveTiming:(NSDictionary *)timing {
@@ -221,7 +273,10 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.loadingBack = nil;
     [self.loadingStatus removeFromSuperview];
     self.loadingStatus = nil;
-    self.entry.hidden = self.itemTooltipVisible;
+    self.page = nil;
+    self.tenWinRun = nil;
+    self.tenWinQueries = nil;
+    [self updateShortcuts];
 }
 
 - (void)memoryWarning:(NSNotification *)notification {
@@ -230,7 +285,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
 decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
-    BOOL local = [action.request.URL isEqual:self.server.pageURL] && action.targetFrame.isMainFrame;
+    BOOL local = [action.request.URL isEqual:self.page] && action.targetFrame.isMainFrame;
     if (!local && webView == self.web && self.loadingStatus)
         [self showLoadStatus:@"图鉴导航被取消"];
     decisionHandler(local ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
@@ -267,6 +322,18 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     if (!message.frameInfo.isMainFrame || message.webView != self.web ||
         ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *payload = message.body;
+    if (self.tenWinRun) {
+        if ([payload[@"action"] isEqual:@"close"]) {
+            [self close];
+        } else if ([payload[@"action"] isEqual:@"ready"]) {
+            [self.loadingBack removeFromSuperview];
+            self.loadingBack = nil;
+        } else if ([payload[@"action"] isEqual:@"tenWinQuery"] &&
+                   [payload[@"query"] isKindOfClass:NSDictionary.class]) {
+            [self recordTenWin:payload[@"query"]];
+        }
+        return;
+    }
     if ([payload[@"action"] isEqual:@"document"]) {
         self.documentMs = @((NSProcessInfo.processInfo.systemUptime - self.openedAt) * 1000);
     } else if ([payload[@"action"] isEqual:@"timing"] && [payload[@"timing"] isKindOfClass:NSDictionary.class]) {
@@ -288,7 +355,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         } else {
             [self.web endEditing:YES];
             self.web.hidden = YES;
-            self.entry.hidden = self.itemTooltipVisible;
+            [self updateShortcuts];
         }
     }
 }

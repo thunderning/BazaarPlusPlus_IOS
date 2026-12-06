@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN" class="ten-win-page">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>十胜推荐 · BazaarPlusPlus</title>
+  <link rel="stylesheet" href="panel.css">
+  <link rel="stylesheet" href="ten-win.css">
+  <script type="module" src="ten-win.mjs"></script>
+</head>
+<body>
+  <main id="ten-win">
+    <div class="ten-win-heading">
+      <h1 id="title">十胜推荐</h1>
+      <button class="plate back" id="close" type="button">关闭</button>
+    </div>
+    <section class="recommendation" aria-label="推荐阵容">
+      <div class="ten-win-tray">
+        <p id="guidance" role="status">正在加载阵容库…</p>
+        <div id="build" class="ten-win-cards" hidden></div>
+      </div>
+      <aside class="recommendation-info">
+        <div id="stats" aria-live="polite"></div>
+        <div class="browse" aria-label="阵容翻页">
+          <button class="plate" type="button" id="previous" aria-label="上一套阵容" disabled>‹</button>
+          <span id="rank" aria-live="polite">0 / 0</span>
+          <button class="plate" type="button" id="next" aria-label="下一套阵容" disabled>›</button>
+        </div>
+      </aside>
+    </section>
+    <nav class="ten-win-tabs" aria-label="当局物品区域"></nav>
+    <section class="ten-win-tray" id="inventory" aria-label="当前区域物品">
+      <p id="empty-region" hidden></p>
+      <div id="candidates" class="ten-win-cards"></div>
+    </section>
+  </main>
+</body>
+</html>
