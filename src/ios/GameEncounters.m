@@ -2071,7 +2071,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) float lastEntranceX;
 @property(nonatomic) BOOL usesMobileItemPosition;
 @property(nonatomic) BOOL reportedPositionReset;
-@property(nonatomic) BOOL checkedDismissedSelection;
+@property(nonatomic) BOOL observedNativeDismissal;
 @property(nonatomic) GCHandle selectionSource;
 @property(nonatomic) NSString *original;
 @property(nonatomic) NSString *rendered;
@@ -2760,7 +2760,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         BOOL sameItem = [state.itemIdentity isEqual:itemIdentity];
         BOOL sameRequest = state.request == (uintptr_t)tooltip &&
             (state.subject == (uintptr_t)card || state.subject == (uintptr_t)tooltip);
-        BOOL reopenedAfterDismissal = state.checkedDismissedSelection && nativeCard && visible;
+        BOOL reopenedAfterDismissal = state.observedNativeDismissal && nativeCard && visible;
         BOOL previousOpen = state.keepUntil && !reopenedAfterDismissal && (sameItem || sameRequest) && state.openingMark == openingMark && !deferred;
         if (previousOpen) {
             BOOL showsExit = [self keepClosingPresentation:state controller:controller];
@@ -2921,17 +2921,18 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     NSString *primaryIdentity = TooltipItemIdentity(primaryCard, itemType);
     BOOL sameItem = [primaryState.itemIdentity isEqual:primaryIdentity];
     BOOL closePending = !deferred && (!primaryVisible || (!primaryData && !primaryCard));
-    if (primaryState.keepUntil && !deferred && !(primaryState.checkedDismissedSelection && currentCard && primaryVisible) &&
+    if (primaryState.keepUntil && !deferred && !(primaryState.observedNativeDismissal && currentCard && primaryVisible) &&
         primaryState.openingMark == TooltipOpeningMark(primary) &&
         (sameItem || primaryState.subject == (uintptr_t)primaryCard || primaryState.request == (uintptr_t)primaryData)) {
         closePending = YES;
     }
     BOOL keepsItem = closePending && [self keepClosingPresentation:primaryState controller:primary];
     if (primaryState.itemIdentity && primaryState.keepUntil && closePending && !currentCard && !deferred &&
-        !primaryState.checkedDismissedSelection && !combat) {
+        !primaryState.observedNativeDismissal && !combat && primaryState.openingMark == TooltipOpeningMark(primary) &&
+        (!primaryData || primaryState.request == (uintptr_t)primaryData)) {
         Object *displayed = Get(parent, "get_IsPrimaryTooltipDisplayed");
         if (IsClass(displayed, "Boolean") && !BoxedTrue(displayed)) {
-            primaryState.checkedDismissedSelection = YES;
+            primaryState.observedNativeDismissal = YES;
             Object *source = primaryState.selectionSource ? unity.gchandle_get_target(primaryState.selectionSource) : NULL;
             const MethodInfo *isDragging = source ? Method(unity.object_get_class(source), "get_IsAnyCardDragging", 0) : NULL;
             Object *dragging = Call(isDragging, NULL, NULL, NULL);
@@ -2941,7 +2942,15 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             if (selection.intValue == 1 && [primaryState.itemIdentity isEqual:TooltipItemIdentity(Get(source, "get_CardData"), itemType)] &&
                 IsClass(dragging, "Boolean") && !BoxedTrue(dragging) &&
                 Get(source, "get_gameObject")) {
-                Call(Method(unity.object_get_class(source), "ChangeStateAndDeselect", 0), source, NULL, &cleared);
+                Object *screen = Call(Method(FindClass("UnityEngine.InputSystem", "Touchscreen"), "get_current", 0), NULL, NULL, NULL);
+                Object *pressed = Get(Get(Get(screen, "get_primaryTouch"), "get_press"), "get_isPressed");
+                NSNumber *touches = IsClass(pressed, "Boolean") ? @(BoxedTrue(pressed)) :
+                    BoxedInteger(Call(Method(FindClass("UnityEngine", "Input"), "get_touchCount", 0), NULL, NULL, NULL));
+                // A new press can select this item again before its tooltip data arrives.
+                // Never retry a dismissal across a subsequent input gesture.
+                if (touches && touches.integerValue == 0) {
+                    Call(Method(unity.object_get_class(source), "ChangeStateAndDeselect", 0), source, NULL, &cleared);
+                }
             }
             [self record:@"tooltip-item-dismissed" query:@{@"selectionBefore": selection ?: NSNull.null,
                 @"deselected": @(cleared), @"selectionAfter": ItemSelectionState(source) ?: NSNull.null,
