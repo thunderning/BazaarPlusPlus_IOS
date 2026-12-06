@@ -1036,25 +1036,27 @@ static Object *SettingsFindTransform(Object *root, const char *path) {
     return Call(Method(FindClass("UnityEngine", "Transform"), "Find", 1), root, args, NULL);
 }
 
-static BOOL SettingsAppendSection(Object *spy, Object *navigation, Object *section) {
+static BOOL SettingsSetObjectField(Object *target, const char *name, Object *value) {
     static void (*setFieldObject)(Object *, FieldInfo *, Object *);
     if (!setFieldObject) setFieldObject = (__typeof__(setFieldObject))dlsym(RTLD_DEFAULT, "il2cpp_field_set_value_object");
-    if (!setFieldObject) return NO;
-    FieldInfo *field = unity.class_get_field_from_name(unity.object_get_class(spy), "_entries");
-    Object *entries = field ? unity.field_get_value_object(field, spy) : NULL;
+    FieldInfo *field = target ? unity.class_get_field_from_name(unity.object_get_class(target), name) : NULL;
+    if (!setFieldObject || !field) return NO;
+    setFieldObject(target, field, value);
+    return unity.field_get_value_object(field, target) == value;
+}
+
+static BOOL SettingsAppendSection(Object *spy, Object *navigation, Object *section) {
+    Object *entries = Field(spy, "_entries");
     ClassInfo *entryType = entries ? game.class_get_element_class(unity.object_get_class(entries)) : NULL;
-    FieldInfo *navField = entryType ? unity.class_get_field_from_name(entryType, "NavButtonRoot") : NULL;
-    FieldInfo *sectionField = entryType ? unity.class_get_field_from_name(entryType, "SectionRoot") : NULL;
-    if (!navField || !sectionField) return NO;
+    if (!entryType || game.class_is_valuetype(entryType)) return NO;
     NSUInteger count = unity.array_length(entries);
-    if (!count || count > 32 || game.class_is_valuetype(entryType)) return NO;
+    if (!count || count > 32) return NO;
     Object *entry = unity.object_new(entryType);
     Object *expanded = game.array_new(entryType, count + 1);
     const MethodInfo *setElement = Overload(FindClass("System", "Array"), "SetValue", 2, 1, FindClass("System", "Int32"));
     if (!entry || !expanded || !setElement) return NO;
-    setFieldObject(entry, navField, navigation);
-    setFieldObject(entry, sectionField, section);
-    if (Field(entry, "NavButtonRoot") != navigation || Field(entry, "SectionRoot") != section) return NO;
+    if (!SettingsSetObjectField(entry, "NavButtonRoot", navigation) ||
+        !SettingsSetObjectField(entry, "SectionRoot", section)) return NO;
     Object *const *items = (void *)((uint8_t *)entries + unity.array_object_header_size());
     for (int32_t i = 0; i <= (int32_t)count; i++) {
         void *args[] = {i == (int32_t)count ? entry : items[i], &i};
@@ -1067,24 +1069,25 @@ static BOOL SettingsAppendSection(Object *spy, Object *navigation, Object *secti
         bool disabled = false;
         SetProperty(spy, "set_enabled", &disabled);
     }
-    setFieldObject(spy, field, expanded);
-    BOOL installed = Field(spy, "_entries") == expanded;
+    BOOL installed = SettingsSetObjectField(spy, "_entries", expanded);
     if (enabled) SetProperty(spy, "set_enabled", &enabled);
     return installed;
 }
 
-static BOOL SettingsResetToggle(Object *toggle, bool on) {
-    Object *old = Get(toggle, "get_onValueChanged");
-    ClassInfo *type = old ? unity.object_get_class(old) : NULL;
+static NSString *SettingsResetToggle(Object *toggle, bool on) {
+    if (!toggle) return @"toggle-missing";
+    FieldInfo *field = unity.class_get_field_from_name(unity.object_get_class(toggle), "onValueChanged");
+    if (!field) return @"event-field-missing";
+    ClassInfo *type = unity.class_from_type(game.field_get_type(field));
     Object *event = type ? unity.object_new(type) : NULL;
     BOOL ready = NO;
     if (event) Call(Method(type, ".ctor", 0), event, NULL, &ready);
-    if (!ready) return NO;
-    SetProperty(toggle, "set_onValueChanged", event);
+    if (!ready) return @"event-construction-failed";
+    if (!SettingsSetObjectField(toggle, "onValueChanged", event)) return @"event-write-failed";
     void *noGroup[] = {NULL};
     Call(Method(unity.object_get_class(toggle), "set_group", 1), toggle, noGroup, NULL);
     SetProperty(toggle, "SetIsOnWithoutNotify", &on);
-    return YES;
+    return nil;
 }
 
 static void SettingsLabels(Object *root, NSString *text) {
@@ -1186,9 +1189,11 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *row = header && navToggle ? SettingsClone(donorRoot, section) : NULL;
     Object *toggle = [SettingsComponents(row, toggleType) firstObject].pointerValue;
     _previousSetting = EnchantAlways();
-    if (!SettingsResetToggle(navToggle, false) || !SettingsResetToggle(toggle, _previousSetting)) {
-        [self record:[NSString stringWithFormat:@"settings-clone-failed section=%d nav=%d header=%d row=%d toggle=%d",
-            section != NULL, navToggle != NULL, header != NULL, row != NULL, toggle != NULL]];
+    NSString *navigationFailure = SettingsResetToggle(navToggle, false);
+    NSString *settingFailure = SettingsResetToggle(toggle, _previousSetting);
+    if (navigationFailure || settingFailure) {
+        [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@",
+            navigationFailure ?: @"ready", settingFailure ?: @"ready"]];
         SettingsDestroy(Get(nav, "get_gameObject"));
         SettingsDestroy(Get(section, "get_gameObject"));
         return;
