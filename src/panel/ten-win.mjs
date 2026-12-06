@@ -1,6 +1,6 @@
 import { dotnet } from "./_framework/dotnet.js";
 import { cardArt } from "./card-art.mjs";
-import { liveCatalog } from "./catalog-data.mjs";
+import { catalogRevision, liveCatalog, readCurrentCatalog } from "./catalog-data.mjs";
 
 const $ = id => document.getElementById(id);
 const native = globalThis.webkit?.messageHandlers.catalog;
@@ -8,7 +8,7 @@ const run = globalThis.tenWinRun ?? { hero: null, board: [], stash: [], shop: []
 const regions = { board: "棋盘", stash: "仓库", shop: "商店" };
 const heroes = {
   Vanessa: "瓦内莎", Pygmalien: "皮格马利翁", Dooley: "杜利", Mak: "麦克",
-  Stelle: "斯黛尔", Jules: "朱尔斯", Karnok: "卡诺克", TheDragons: "双龙", Dragons: "双龙",
+  Stelle: "斯黛尔", Jules: "朱尔斯", Karnok: "卡诺克", TheDragons: "双龙", Hero8: "双龙",
 };
 const selected = new Set();
 const missingLiveArt = new Set();
@@ -37,7 +37,7 @@ function itemCard(card, candidate) {
   if (candidate) {
     element.type = "button";
     element.setAttribute("aria-pressed", String(hit));
-    element.setAttribute("aria-label", name);
+    element.setAttribute("aria-label", card.enchantment ? `${name}，${catalog.labels[card.enchantment] ?? card.enchantment}` : name);
     element.dataset.item = card.id;
     element.disabled = !core;
     element.addEventListener("click", () => {
@@ -49,9 +49,26 @@ function itemCard(card, candidate) {
     element.classList.toggle("hit", hit);
     if (hit) element.setAttribute("aria-label", `${name}，命中`);
   }
-  element.append(cardArt({ ...definition, type: "Item", size, tier, name }, true, missingLiveArt),
-    make("span", "card-name", name));
+  const label = make("span", "card-name", name);
+  if (card.enchantment) label.append(make("small", "card-enchantment", catalog.labels[card.enchantment] ?? card.enchantment));
+  element.append(cardArt({ ...definition, badge: undefined, type: "Item", size, tier, name }, true, missingLiveArt), label);
   return element;
+}
+
+function renderCards(target, cards, candidate, preserveSlots) {
+  let nextSlot = 0;
+  const elements = cards.map(card => {
+    const element = itemCard(card, candidate);
+    if (preserveSlots && Number.isInteger(card.slot) && card.slot >= nextSlot && card.slot < 10) {
+      const gap = card.slot - nextSlot;
+      const size = card.size ?? rows.get(card.id)?.size;
+      element.style.setProperty("--empty-slots", gap);
+      nextSlot = card.slot + Math.max(1, sizes.indexOf(size));
+    }
+    return element;
+  });
+  target.replaceChildren(...elements);
+  target.parentElement.scrollLeft = 0;
 }
 
 function renderSelection() {
@@ -69,11 +86,10 @@ function renderInventory() {
   for (const button of document.querySelectorAll(".ten-win-tabs button"))
     button.setAttribute("aria-pressed", String(button.dataset.region === region));
   const entries = run[region];
-  $("candidates").replaceChildren(...entries.map(card => itemCard(card, true)));
+  renderCards($("candidates"), entries, true, region !== "shop");
   $("empty-region").hidden = entries.length > 0;
   $("empty-region").textContent = run.unavailable?.includes(region)
     ? `暂时无法读取${regions[region]}` : `${regions[region]}没有物品`;
-  $("inventory").scrollLeft = 0;
   renderSelection();
 }
 
@@ -92,9 +108,10 @@ function renderBuild() {
     return;
   }
   const { stats, cards } = JSON.parse(core.ViewTenWin(rank));
-  $("build").append(...cards.map(card => itemCard({
+  renderCards($("build"), cards.map(card => ({
     id: card.templateId, size: sizes[card.size], tier: tiers[card.tier],
-  }, false)));
+    slot: card.slot, enchantment: card.enchantName,
+  })), false, true);
   const values = {
     "手选命中": `${current.hits} / ${selected.size}`,
     "十胜率": stats.tenWinRateBps == null ? "—" : `${stats.tenWinRateBps / 100}%`,
@@ -128,11 +145,11 @@ async function read(resource) {
 }
 
 async function loadCatalog() {
-  const current = read("./current-catalog.json").catch(() => null);
+  const current = readCurrentCatalog().catch(() => null);
   const bundled = await (await read("./catalog.json")).json();
   try {
     const response = await current;
-    const revision = response?.headers.get("ETag")?.replace(/^"|"$/g, "");
+    const revision = response?.ok && catalogRevision(response);
     return revision ? liveCatalog(bundled, await response.json(), revision) : bundled;
   } catch {
     return bundled;

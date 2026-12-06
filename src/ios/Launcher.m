@@ -38,6 +38,10 @@ static const CGFloat CatalogShortcutArtwork = 32;
     os_log_error(OS_LOG_DEFAULT, "BPP catalog load: %{public}@", message);
 }
 
+- (NSString *)pageTitle {
+    return self.tenWinRun ? @"十胜推荐" : @"图鉴";
+}
+
 - (void)install {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(keyWindowChanged:) name:UIWindowDidBecomeKeyNotification object:nil];
@@ -287,13 +291,13 @@ static const CGFloat CatalogShortcutArtwork = 32;
 decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     BOOL local = [action.request.URL isEqual:self.page] && action.targetFrame.isMainFrame;
     if (!local && webView == self.web && self.loadingStatus)
-        [self showLoadStatus:@"图鉴导航被取消"];
+        [self showLoadStatus:[self.pageTitle stringByAppendingString:@"导航被取消"]];
     decisionHandler(local ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (webView == self.web && error.code != NSURLErrorCancelled)
-        [self showLoadStatus:[NSString stringWithFormat:@"图鉴页面未能打开 (%@ %ld)", error.domain, (long)error.code]];
+        [self showLoadStatus:[NSString stringWithFormat:@"%@页面未能打开 (%@ %ld)", self.pageTitle, error.domain, (long)error.code]];
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)navigation
@@ -301,7 +305,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     NSURLResponse *response = navigation.response;
     if (navigation.isForMainFrame && [response isKindOfClass:NSHTTPURLResponse.class] &&
         ((NSHTTPURLResponse *)response).statusCode != 200) {
-        if (webView == self.web) [self showLoadStatus:@"图鉴页面资源无法读取"];
+        if (webView == self.web) [self showLoadStatus:[self.pageTitle stringByAppendingString:@"页面资源无法读取"]];
         decisionHandler(WKNavigationResponsePolicyCancel);
         return;
     }

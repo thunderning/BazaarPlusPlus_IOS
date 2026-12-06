@@ -93,12 +93,22 @@ def package(args):
             raise FileNotFoundError(card["art"])
     inputs = verify(panel)
     source_revision = inputs["sourceRevision"]
-    marker = f"ios-catalog-13334-{source_revision[:9]}-{digest(catalog_path)[:9]}"
+    corpus_path = panel / "ten-win-builds.json"
+    corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
+    if (corpus["kind"], corpus["schema_version"]) != ("ten_win_builds", 2):
+        raise ValueError("Unsupported ten-win corpus")
+    corpus_hash = inputs["files"][corpus_path.name]
+    catalog_hash = inputs["files"][catalog_path.name]
+    marker = f"ios-catalog-13334-{source_revision[:9]}-{catalog_hash[:9]}-{corpus_hash[:9]}"
     if not re.fullmatch(r"[a-z0-9-]+", marker):
         raise ValueError("Invalid build marker")
     manifest = {
         "build": marker, "game": "1.0.10 (13334)", "sourceRevision": source_revision,
-        "coreRevision": inputs["coreRevision"], "catalogSha256": digest(catalog_path),
+        "coreRevision": inputs["coreRevision"], "catalogSha256": catalog_hash,
+        "tenWinCorpus": {
+            "sha256": corpus_hash, "generatedAt": corpus["generated_at"],
+            "window": corpus["window"], "buildCount": sum(len(hero["builds"]) for hero in corpus["heroes"].values()),
+        },
         "catalogSource": "game-cache-with-bundled-fallback",
         "encounterSource": "game-cache",
         "artworkSource": "unity-addressables-with-bundled-fallback",

@@ -136,6 +136,15 @@ export function projectTemplates(templates, translations) {
   return { cards, identities };
 }
 
+export function readCurrentCatalog(revision) {
+  const headers = revision ? { "X-Catalog-Revision": revision } : {};
+  return fetch("./current-catalog.json", { headers, cache: "no-store" });
+}
+
+export function catalogRevision(response) {
+  return response.headers.get("ETag")?.replace(/^"|"$/g, "");
+}
+
 export function liveCatalog(seed, snapshot, revision) {
   const { cards, identities } = projectTemplates(snapshot.templates, snapshot.translations);
   if (!cards.some(card => !card.never && card.artKey)) throw new Error("游戏缓存没有可用卡牌");

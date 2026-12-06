@@ -263,11 +263,13 @@ static NSDictionary *TenWinCard(Object *card, NSUInteger order) {
     if (!identifier) return nil;
     NSString *size = EnumName(Get(card, "get_Size"));
     NSString *tier = EnumName(Get(card, "get_Tier"));
+    NSString *enchantment = EnumName(Get(card, "get_Enchantment"));
     NSString *socketName = EnumName(Get(card, "get_LeftSocketId"));
     NSNumber *socket = [socketName hasPrefix:@"Socket_"] ? @([[socketName substringFromIndex:7] intValue]) : nil;
     NSMutableDictionary *row = [@{@"id": identifier, @"order": @(order)} mutableCopy];
     if (size) row[@"size"] = size;
     if (tier) row[@"tier"] = tier;
+    if (enchantment.length && ![enchantment isEqual:@"None"]) row[@"enchantment"] = enchantment;
     if (socket) row[@"slot"] = socket;
     return row;
 }
@@ -312,19 +314,20 @@ static NSArray *TenWinShop(ClassInfo *data, ClassInfo *item) {
 
 NSDictionary *ReadTenWinRun(void) {
     NSDictionary *empty = @{@"hero": NSNull.null, @"board": @[], @"stash": @[], @"shop": @[]};
-    if (!BindEncounterAPI() || !unity.thread_current()) return empty;
+    if (!BindEncounterAPI()) return empty;
     NSString *role = EncounterRole();
     if (!role || [role isEqual:@"combat"]) return empty;
     ClassInfo *data = FindClass("TheBazaar", "Data");
     Object *run = StaticProperty(data, "Run");
     Object *player = Get(run, "get_Player");
     NSString *hero = EnumName(Get(player, "get_Hero"));
-    if (!hero || BoxedInteger(Get(run, "get_Day")).intValue <= 0) return empty;
+    NSNumber *day = BoxedInteger(Get(run, "get_Day"));
+    if (!hero || day.intValue <= 0) return empty;
     ClassInfo *item = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
     NSArray *board = TenWinContainer(player, Get(player, "get_Hand"), @"Hand", item);
     NSArray *stash = TenWinContainer(player, Get(player, "get_Stash"), @"Stash", item);
     NSArray *shop = [role isEqual:@"current"] && item ? TenWinShop(data, item) : @[];
-    return @{@"hero": hero, @"role": role, @"day": BoxedInteger(Get(run, "get_Day")),
+    return @{@"hero": hero, @"role": role, @"day": day,
         @"board": board ?: @[], @"stash": stash ?: @[], @"shop": shop ?: @[],
         @"unavailable": [@{@"board": @(!board), @"stash": @(!stash), @"shop": @(!shop)}
             keysOfEntriesPassingTest:^BOOL(NSString *key, NSNumber *failed, BOOL *stop) {

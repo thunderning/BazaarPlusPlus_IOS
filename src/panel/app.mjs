@@ -1,6 +1,6 @@
 import { cardArt } from "./card-art.mjs";
 import { dotnet } from "./_framework/dotnet.js";
-import { liveCatalog } from "./catalog-data.mjs";
+import { catalogRevision, liveCatalog, readCurrentCatalog } from "./catalog-data.mjs";
 
 const $ = selector => document.querySelector(selector);
 const ui = {
@@ -389,14 +389,13 @@ function sourceStatus(message) {
 
 async function readGameCatalog(initial) {
   const start = performance.now();
-  const headers = revision ? { "X-Catalog-Revision": revision } : {};
-  const response = await fetch("./current-catalog.json", { headers, cache: "no-store" });
+  const response = await readCurrentCatalog(revision);
   const database = response.headers.get("X-Catalog-Database-Ms");
   if (initial && database !== null) startupTiming.gameDatabaseMs = Number(database);
   if (response.status === 304) return { unchanged: true };
   if (response.status === 404 && !native) return { preview: true };
   if (!response.ok) throw new Error(`Game catalog unavailable (${response.status})`);
-  const version = response.headers.get("ETag")?.replace(/^"|"$/g, "");
+  const version = catalogRevision(response);
   if (!version) throw new Error("Missing game catalog revision");
   const snapshot = await response.json();
   if (initial) startupTiming.gameCatalogMs = performance.now() - start;

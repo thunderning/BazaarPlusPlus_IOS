@@ -30,13 +30,14 @@
   padding: 4px 6px;
 }
 .ten-win-card {
-  --art-height: clamp(44px, min(calc((100dvh - 162px) / 2), 12.5vw), 126px);
+  --art-height: clamp(44px, min(calc((100dvh - 191px) / 2), 11.5vw), 126px);
   display: grid;
   justify-items: center;
   align-content: start;
   grid-template-rows: auto minmax(27px, auto);
   width: calc(var(--art-height) * var(--size-ratio, .482) + 8px);
   min-width: 44px;
+  margin-inline-start: calc(var(--empty-slots, 0) * max(48px, var(--art-height) * .482 + 12px));
   padding: 2px;
   gap: 2px;
   border: 1px solid transparent;
@@ -56,6 +57,7 @@
   text-align: center;
   overflow-wrap: anywhere;
 }
+.card-enchantment { display: block; color: #e9bb74; font-size: 11px; }
 .recommendation-info {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
