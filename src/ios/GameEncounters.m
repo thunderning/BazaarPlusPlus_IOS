@@ -9,6 +9,11 @@
 
 NSNotificationName const BPPItemTooltipVisibilityChanged = @"BPPItemTooltipVisibilityChanged";
 
+static NSUInteger itemTouchNumber;
+void ItemTooltipTouchBegan(void) {
+    itemTouchNumber++;
+}
+
 #define ENCOUNTER_API(X) \
     X(class_is_inited, bool, (const ClassInfo *)) \
     X(class_get_name, const char *, (ClassInfo *)) \
@@ -2019,10 +2024,19 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) float alpha;
 @property(nonatomic) NSTimeInterval retryMasksAt;
 @property(nonatomic) BOOL dismissing;
+@property(nonatomic) NSUInteger dismissalTouch;
+@property(nonatomic) NSString *dismissedItem;
+@property(nonatomic) BOOL reportedDismissalReplay;
+@property(nonatomic) uintptr_t suppressedRequest;
+@property(nonatomic) uint32_t suppressedOpeningMark;
+- (BOOL)rejectsItem:(NSString *)identity;
 - (void)showWithAlpha:(float)alpha;
 @end
 
 @implementation TooltipCanvasGate
+- (BOOL)rejectsItem:(NSString *)identity {
+    return _dismissalTouch && _dismissalTouch == itemTouchNumber && [_dismissedItem isEqual:identity];
+}
 - (void)setDismissing:(BOOL)dismissing {
     if (_dismissing == dismissing) return;
     _dismissing = dismissing;
@@ -2524,7 +2538,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     if (!state.ready) return NO;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (!state.keepUntil) {
-        if (state.itemIdentity) state.gate.dismissing = YES;
+        if (state.itemIdentity) {
+            state.gate.dismissing = YES;
+            state.gate.dismissalTouch = itemTouchNumber;
+            state.gate.dismissedItem = state.itemIdentity;
+            state.gate.reportedDismissalReplay = NO;
+            state.gate.suppressedRequest = 0;
+        }
         float duration = .30f;
         const char *getters[] = {"get_SecondaryTooltipAnimationDuration", "get_LockAnimationTime"};
         for (size_t i = 0; i < sizeof(getters) / sizeof(getters[0]); i++) {
@@ -2536,6 +2556,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         if (state.revealAt && !state.usesMobileItemPosition) [state setEntranceDisplacement:0];
         state.revealAt = 0;
         NSDictionary *exitState = state.itemIdentity ? @{
+            @"touch": @(itemTouchNumber),
             @"locked": @(BoxedTrue(Get(controller, "get_IsLocked"))),
             @"hasCurrentCard": @(Get(controller, "get_CurrentCard") != NULL),
             @"hasCurrentTooltip": @(Get(controller, "get_CurrentTooltipData") != NULL),
@@ -2631,7 +2652,8 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         }
         [self record:state.usesMobileItemPosition ? @"tooltip-item-fixed-right-entrance-after-layout" :
             state.entranceRect ? @"tooltip-right-entrance-after-layout" :
-            startedNativeFade ? @"tooltip-native-entrance-after-layout" : @"tooltip-fade-after-layout" query:nil preview:nil];
+            startedNativeFade ? @"tooltip-native-entrance-after-layout" : @"tooltip-fade-after-layout"
+            query:state.itemIdentity ? @{@"touch": @(itemTouchNumber), @"item": state.itemIdentity} : nil preview:nil];
     } else {
         [state.gate showWithAlpha:1];
     }
@@ -2690,6 +2712,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     if (!eligible) return NO;
     NSNumber *key = @((uintptr_t)controller);
     TooltipPresentation *state = self.presentations[key];
+    if ([self.canvasGates[key] rejectsItem:itemIdentity]) return NO;
     if (state.ready && !state.keepUntil) {
         if ([state.itemIdentity isEqual:itemIdentity]) return YES;
         if (state.subject == (uintptr_t)tooltip || state.subject == (uintptr_t)card) return NO;
@@ -2738,6 +2761,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         BOOL visible = index == 0 ? primaryVisible : hider ? BoxedTrue(Get(hider, "IsVisible")) : labelActive || stripActive;
         Object *nativeCard = Get(controller, "get_CurrentCard");
         if (!deferred && (!visible || (!nativeTooltip && !nativeCard))) {
+            gate.suppressedRequest = 0;
             if ([self keepClosingPresentation:state controller:controller]) {
                 [seen addObject:key];
                 continue;
@@ -2757,6 +2781,19 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         Object *card = nativeCard ?: Get(tooltip, "get_CardInstance");
         uint32_t openingMark = TooltipOpeningMark(controller);
         NSString *itemIdentity = TooltipItemIdentity(card, itemType);
+        BOOL staleReplay = !deferred && gate.suppressedRequest && gate.suppressedRequest == (uintptr_t)tooltip &&
+            gate.suppressedOpeningMark == openingMark && [gate.dismissedItem isEqual:itemIdentity];
+        if ([gate rejectsItem:itemIdentity] || staleReplay) {
+            gate.suppressedRequest = (uintptr_t)tooltip;
+            gate.suppressedOpeningMark = openingMark;
+            [self.deferredFades removeObjectForKey:key];
+            if (!gate.reportedDismissalReplay) {
+                gate.reportedDismissalReplay = YES;
+                [self record:@"tooltip-item-reopen-from-dismissal-touch" query:@{@"touch": @(itemTouchNumber), @"item": itemIdentity} preview:nil];
+            }
+            [gate showWithAlpha:0];
+            continue;
+        }
         BOOL sameItem = [state.itemIdentity isEqual:itemIdentity];
         BOOL sameRequest = state.request == (uintptr_t)tooltip &&
             (state.subject == (uintptr_t)card || state.subject == (uintptr_t)tooltip);
@@ -2820,6 +2857,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         if (!state || (!sameItem && (state.subject != subject || state.request != (uintptr_t)tooltip)) ||
             (state.keepUntil && (deferred || reopenedAfterDismissal || state.openingMark != openingMark))) {
             gate.dismissing = NO;
+            gate.dismissedItem = nil;
             [gate showWithAlpha:0];
             [self restoreText:state];
             state = [TooltipPresentation new];
@@ -2927,6 +2965,10 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         closePending = YES;
     }
     BOOL keepsItem = closePending && [self keepClosingPresentation:primaryState controller:primary];
+    if ([self.canvasGates[primaryKey] rejectsItem:primaryIdentity] && primaryVisible) {
+        closePending = YES;
+        keepsItem = NO;
+    }
     if (primaryState.itemIdentity && primaryState.keepUntil && closePending && !currentCard && !deferred &&
         !primaryState.observedNativeDismissal && !combat && primaryState.openingMark == TooltipOpeningMark(primary) &&
         (!primaryData || primaryState.request == (uintptr_t)primaryData)) {
