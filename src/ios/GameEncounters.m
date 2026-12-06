@@ -1450,6 +1450,7 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
 @property(nonatomic) NSArray<NSDictionary *> *upgradeLines;
 @property(nonatomic) NSString *enchantmentText;
 @property(nonatomic) BOOL enchantAlways;
+@property(nonatomic) BOOL keepingExitContent;
 @property(nonatomic) NSUInteger enchantmentGeneration;
 @property(nonatomic) NSCache<NSDictionary *, NSString *> *enchantmentCache;
 @property(nonatomic) NSDictionary *enchantmentContext;
@@ -1470,6 +1471,7 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
 - (void)updateWithData:(ClassInfo *)data role:(NSString *)role run:(Object *)run
                player:(Object *)player controller:(Object *)controller worker:(WKWebView *)worker;
 - (BOOL)waitingOnController:(Object *)controller;
+- (void)keepUpgradeValuesOnController:(Object *)controller;
 - (void)hide;
 @end
 
@@ -1540,7 +1542,7 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
             if (generation != self.enchantmentGeneration) return;
             [self.enchantmentCache setObject:text forKey:job];
             [self cancelEnchantmentJob];
-            if (self.enchantShown && [self.visibleEnchantmentKey isEqual:job]) {
+            if (!self.keepingExitContent && self.enchantShown && [self.visibleEnchantmentKey isEqual:job]) {
                 self.enchantmentText = text;
                 [self present];
             }
@@ -1700,6 +1702,15 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
     return (self.ownItem && self.sceneInput.count && !self.scene) ||
         (self.enchantShown && !self.enchantmentText) ||
         (self.upgradeShown && !self.upgradeText && !self.previewCardController);
+}
+
+- (void)keepUpgradeValuesOnController:(Object *)controller {
+    if (!self.upgradeShown || !self.upgradeComparison || !self.previewCardController ||
+        !self.tooltipController || unity.gchandle_get_target(self.tooltipController) != controller) return;
+    Object *scroll = Get(controller, "get_MobileSecondaryTooltipScrollRect") ?:
+        Field(controller, "_mobileSecondaryTooltipScrollRect");
+    CompareItemEffectLines(Get(scroll, "get_content"), self.upgradeLines);
+    CompareItemCooldown(controller, self.upgradeComparison);
 }
 
 - (void)applySceneDefaults {
@@ -2032,6 +2043,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) GCHandle controller;
 @property(nonatomic) uintptr_t subject;
 @property(nonatomic) uintptr_t request;
+@property(nonatomic) uint32_t openingMark;
 @property(nonatomic) BOOL waiting;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL level;
@@ -2040,6 +2052,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) NSInteger stripIndex;
 @property(nonatomic) TooltipCanvasGate *gate;
 @property(nonatomic) NSTimeInterval revealAt;
+@property(nonatomic) NSTimeInterval keepUntil;
 @property(nonatomic) GCHandle entranceRect;
 @property(nonatomic) float entranceDistance;
 @property(nonatomic) float entranceOffset;
@@ -2072,6 +2085,13 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
     if (_controller) unity.gchandle_free(_controller);
 }
 @end
+
+static uint32_t TooltipOpeningMark(Object *controller) {
+    Object *lastShown = Field(controller, "_lastNewTooltipShownTime");
+    uint32_t bits = 0;
+    if (IsClass(lastShown, "Single")) memcpy(&bits, unity.object_unbox(lastShown), sizeof(bits));
+    return bits;
+}
 
 @interface EncounterTooltip : NSObject <WKNavigationDelegate>
 @property(nonatomic) CatalogServer *server;
@@ -2422,6 +2442,34 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     if (ownsText) WriteText(controller, state.original);
 }
 
+- (void)keepRenderedText:(TooltipPresentation *)state on:(Object *)controller {
+    if (!state.rendered.length) return;
+    Object *effect = PassiveEffect(controller);
+    NSString *text = ManagedString(Get(PassiveText(effect), "get_text"));
+    if ([text isEqual:state.rendered] || (text.length && ![text isEqual:state.original])) return;
+    SetProperty(effect, "SetText", unity.string_new(state.rendered.UTF8String));
+}
+
+- (BOOL)keepClosingPresentation:(TooltipPresentation *)state controller:(Object *)controller {
+    if (!state.ready) return NO;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!state.keepUntil) {
+        float duration = .30f;
+        const char *getters[] = {"get_SecondaryTooltipAnimationDuration", "get_LockAnimationTime"};
+        for (size_t i = 0; i < sizeof(getters) / sizeof(getters[0]); i++) {
+            Object *value = Get(controller, getters[i]);
+            float seconds = value ? *(const float *)unity.object_unbox(value) : 0;
+            if (isfinite(seconds)) duration = fmaxf(duration, seconds);
+        }
+        state.keepUntil = now + fminf(duration, .8f) + .04;
+        state.revealAt = 0;
+        [self record:@"tooltip-keeping-content-through-exit" query:nil preview:nil];
+    }
+    if (now >= state.keepUntil) return NO;
+    [self keepRenderedText:state on:controller];
+    return YES;
+}
+
 - (BOOL)composePreview:(NSString *)preview on:(Object *)controller state:(TooltipPresentation *)state
                   text:(NSString *)original level:(BOOL)level {
     if (!preview.length || preview.length > 8192) return YES;
@@ -2593,7 +2641,12 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         BOOL labelActive = BoxedTrue(Get(label, "get_isActiveAndEnabled"));
         BOOL stripActive = BoxedTrue(Get(LevelRewardStrip(controller), "get_activeInHierarchy"));
         BOOL visible = index == 0 ? primaryVisible : hider ? BoxedTrue(Get(hider, "IsVisible")) : labelActive || stripActive;
-        if (!deferred && !visible) {
+        Object *nativeCard = Get(controller, "get_CurrentCard");
+        if (!deferred && (!visible || (!nativeTooltip && !nativeCard))) {
+            if ([self keepClosingPresentation:state controller:controller]) {
+                [seen addObject:key];
+                continue;
+            }
             [gate showWithAlpha:0];
             continue;
         }
@@ -2601,10 +2654,22 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         Object *tooltip = Call(Method(unity.object_get_class(parent), "GetCurrentTooltipDataFromCardTooltipController", 1),
             parent, args, NULL) ?: nativeTooltip;
         if (deferred && nativeTooltip) tooltip = nativeTooltip;
-        Object *card = Get(controller, "get_CurrentCard") ?: Get(tooltip, "get_CardInstance");
-        if (state.ready && state.request == (uintptr_t)tooltip &&
+        Object *card = nativeCard ?: Get(tooltip, "get_CardInstance");
+        uint32_t openingMark = TooltipOpeningMark(controller);
+        if (state.ready && state.request == (uintptr_t)tooltip && (!state.keepUntil || state.openingMark == openingMark) &&
             (state.subject == (uintptr_t)card || state.subject == (uintptr_t)tooltip)) {
+            if (state.keepUntil && !deferred) {
+                [seen addObject:key];
+                if (![self keepClosingPresentation:state controller:controller]) {
+                    [gate showWithAlpha:0];
+                    [self restoreText:state];
+                    state.rendered = nil;
+                }
+                continue;
+            }
             [seen addObject:key];
+            state.openingMark = openingMark;
+            [self keepRenderedText:state on:controller];
             [self advanceReveal:state];
             continue;
         }
@@ -2624,12 +2689,14 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         uintptr_t subject = (uintptr_t)((levelPlayer || event) && tooltip ? tooltip : card);
         if (!subject) continue;
         [seen addObject:key];
-        if (!state || state.subject != subject || state.request != (uintptr_t)tooltip) {
+        if (!state || state.subject != subject || state.request != (uintptr_t)tooltip ||
+            (state.keepUntil && state.openingMark != openingMark)) {
             [gate showWithAlpha:0];
             [self restoreText:state];
             state = [TooltipPresentation new];
             state.subject = subject;
             state.request = (uintptr_t)tooltip;
+            state.openingMark = openingMark;
             state.controller = unity.gchandle_new(controller, false);
             state.gate = gate;
             self.presentations[key] = state;
@@ -2708,9 +2775,26 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     }
     [self refreshContext:data run:run player:player now:now];
     Object *primary = Get(parent, "get_CardTooltipController");
-    if (!BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible")) && !self.deferredFades[@((uintptr_t)primary)]) primary = NULL;
-    Object *primaryCard = Get(primary, "get_CurrentCard");
-    if (background || self.itemController != (uintptr_t)primary || self.itemCard != (uintptr_t)primaryCard) {
+    NSNumber *primaryKey = @((uintptr_t)primary);
+    BOOL primaryVisible = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"));
+    BOOL deferred = self.deferredFades[primaryKey] != nil;
+    Object *primaryData = Get(primary, "get_CurrentTooltipData");
+    Object *primaryCard = Get(primary, "get_CurrentCard") ?: Get(primaryData, "get_CardInstance");
+    TooltipPresentation *primaryState = self.presentations[primaryKey];
+    BOOL closePending = !deferred && (!primaryVisible || (!primaryData && !primaryCard));
+    if (primaryState.keepUntil && !deferred && primaryState.openingMark == TooltipOpeningMark(primary) &&
+        (primaryState.subject == (uintptr_t)primaryCard || primaryState.request == (uintptr_t)primaryData)) {
+        closePending = YES;
+    }
+    BOOL keepsItem = closePending && [self keepClosingPresentation:primaryState controller:primary];
+    if (keepsItem && !self.itemPreviews.keepingExitContent) [self.itemPreviews keepUpgradeValuesOnController:primary];
+    self.itemPreviews.keepingExitContent = keepsItem;
+    if (closePending && !keepsItem) {
+        [primaryState.gate showWithAlpha:0];
+        primary = NULL;
+        primaryCard = NULL;
+    }
+    if (!keepsItem && (background || self.itemController != (uintptr_t)primary || self.itemCard != (uintptr_t)primaryCard)) {
         self.itemController = (uintptr_t)primary;
         self.itemCard = (uintptr_t)primaryCard;
         [self.itemPreviews updateWithData:data role:combat ? nil : role run:run player:player controller:primary
