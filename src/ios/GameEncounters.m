@@ -2141,23 +2141,42 @@ static Object *FindSettingsButton(BOOL *outInRun) {
     return NULL;
 }
 
-static BOOL IsChangingScene(ClassInfo *data) {
-    ClassInfo *loader = FindClass("", "SceneLoader") ?: FindClass("TheBazaar", "SceneLoader");
-    if (loader && (game.class_is_inited(loader) || !Method(loader, ".cctor", 0))) {
-        const MethodInfo *isTrans = Method(loader, "get_IsTransitioning", 0);
-        if (isTrans && (game.method_get_flags(isTrans, NULL) & 0x10) &&
-            BoxedTrue(Call(isTrans, NULL, NULL, NULL))) return YES;
+static BOOL ReadFloatValue(Object *value, float *outFloat) {
+    if (!IsClass(value, "Single")) return NO;
+    float v = *(const float *)unity.object_unbox(value);
+    if (!isfinite(v)) return NO;
+    if (outFloat) *outFloat = v;
+    return YES;
+}
+
+static BOOL CanvasGroupVisible(Object *group, float threshold) {
+    if (!group) return NO;
+    float alpha = 0.0f;
+    return ReadFloatValue(Get(group, "get_alpha"), &alpha) && alpha > threshold;
+}
+
+static Object *FindSceneObject(ClassInfo *type) {
+    if (!type) return NULL;
+    Object *inst = StaticProperty(type, "Instance");
+    if (inst && Get(inst, "get_gameObject")) return inst;
+    ClassInfo *unityObj = FindClass("UnityEngine", "Object");
+    ClassInfo *sysType = FindClass("System", "Type");
+    Object *typeObj = (unityObj && sysType) ? unity.type_get_object(unity.class_get_type(type)) : NULL;
+    const MethodInfo *findFirst = (unityObj && sysType) ? Overload(unityObj, "FindFirstObjectByType", 1, 0, sysType) : NULL;
+    Object *found = (findFirst && typeObj && (game.method_get_flags(findFirst, NULL) & 0x10))
+        ? Call(findFirst, NULL, (void *[]){typeObj}, NULL) : NULL;
+    if (found && unity.class_is_assignable_from(type, unity.object_get_class(found)) && Get(found, "get_gameObject")) {
+        return found;
     }
-    Object *loading = StaticProperty(data, "LoadingScreenController");
-    if (loading && BoxedTrue(Get(loading, "get_isActiveAndEnabled"))) {
-        if (BoxedTrue(Get(loading, "get_IsFadingOut"))) return YES;
-        Object *fade = Get(loading, "get_FadeAlpha") ?: Field(loading, "FadeAlpha") ?: Field(loading, "_fadeAlpha");
-        if (IsClass(fade, "Single")) {
-            float alpha = *(const float *)unity.object_unbox(fade);
-            if (isfinite(alpha) && alpha < 1.0f) return YES;
-        }
+    for (NSValue *entry in FindAllObjects(type)) {
+        Object *candidate = entry.pointerValue;
+        if (IsActiveInHierarchy(candidate)) return candidate;
     }
-    return NO;
+    for (NSValue *entry in FindAllObjects(type)) {
+        Object *candidate = entry.pointerValue;
+        if (candidate && Get(candidate, "get_gameObject")) return candidate;
+    }
+    return NULL;
 }
 
 static BOOL IsEndOfRun(void) {
@@ -2616,6 +2635,11 @@ static BOOL FinishItemTooltipFadeIn(Object *controller) {
 @property(nonatomic) NSTimeInterval nextAnchorCheck;
 @property(nonatomic) GCHandle popupManager;
 @property(nonatomic) NSTimeInterval nextPopupCheck;
+@property(nonatomic) GCHandle sceneLoaderHandle;
+@property(nonatomic) GCHandle betweenSceneHandle;
+@property(nonatomic) GCHandle searchTransitionHandle;
+@property(nonatomic) GCHandle appLoadingHandle;
+@property(nonatomic) NSTimeInterval nextTransitionScan;
 @property(nonatomic) BOOL hudPosted;
 @property(nonatomic) BOOL lastHudVisible;
 @property(nonatomic) BOOL lastHudInRun;
@@ -3360,12 +3384,126 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     }
 }
 
+- (Object *)cachedObjectInSlot:(GCHandle *)slot
+                          type:(ClassInfo *)type
+                   allowSearch:(BOOL)allowSearch
+                       canScan:(BOOL)canScan {
+    if (!slot) return NULL;
+    Object *obj = *slot ? unity.gchandle_get_target(*slot) : NULL;
+    if (obj && Get(obj, "get_gameObject")) return obj;
+    if (*slot) {
+        unity.gchandle_free(*slot);
+        *slot = 0;
+    }
+    if (!type || !allowSearch || !canScan) return NULL;
+    Object *found = FindSceneObject(type);
+    if (found) *slot = unity.gchandle_new(found, false);
+    return found;
+}
+
+- (BOOL)isChangingOrLoadingWithData:(ClassInfo *)data
+                                now:(NSTimeInterval)now
+                        allowSearch:(BOOL)allowSearch
+                             reason:(NSString * __autoreleasing *)outReason {
+    BOOL canScan = allowSearch && now >= self.nextTransitionScan;
+    BOOL scanned = NO;
+
+    ClassInfo *loaderType = FindClass("", "SceneLoader") ?: FindClass("TheBazaar", "SceneLoader");
+    if (loaderType && (game.class_is_inited(loaderType) || !Method(loaderType, ".cctor", 0))) {
+        const MethodInfo *isTrans = Method(loaderType, "get_IsTransitioning", 0);
+        if (isTrans && (game.method_get_flags(isTrans, NULL) & 0x10) &&
+            BoxedTrue(Call(isTrans, NULL, NULL, NULL))) {
+            if (outReason) *outReason = @"scene_trans";
+            return YES;
+        }
+        if (!_sceneLoaderHandle) scanned = canScan;
+        Object *loader = [self cachedObjectInSlot:&_sceneLoaderHandle type:loaderType
+                                      allowSearch:allowSearch canScan:canScan];
+        if (loader && BoxedTrue(Get(loader, "get_IsLoading"))) {
+            if (scanned) self.nextTransitionScan = now + 0.5;
+            if (outReason) *outReason = @"scene_loading";
+            return YES;
+        }
+    }
+
+    Object *loading = StaticProperty(data, "LoadingScreenController");
+    if (loading && BoxedTrue(Get(loading, "get_isActiveAndEnabled"))) {
+        if (BoxedTrue(Get(loading, "get_IsFadingOut"))) {
+            if (scanned) self.nextTransitionScan = now + 0.5;
+            if (outReason) *outReason = @"loading_fading";
+            return YES;
+        }
+        Object *fade = Get(loading, "get_FadeAlpha") ?: Field(loading, "FadeAlpha") ?: Field(loading, "_fadeAlpha");
+        float alpha = 0.0f;
+        if (ReadFloatValue(fade, &alpha) && alpha > 0.01f) {
+            if (scanned) self.nextTransitionScan = now + 0.5;
+            if (outReason) *outReason = @"loading_alpha";
+            return YES;
+        }
+    }
+
+    Object *newDay = StaticProperty(data, "NewDayTransitionController");
+    if (newDay && IsActiveInHierarchy(newDay) && BoxedTrue(Get(newDay, "get_IsActive"))) {
+        if (scanned) self.nextTransitionScan = now + 0.5;
+        if (outReason) *outReason = @"new_day";
+        return YES;
+    }
+
+    ClassInfo *betweenType = FindClass("", "BetweenSceneController") ?: FindClass("TheBazaar", "BetweenSceneController");
+    if (betweenType) {
+        if (!_betweenSceneHandle) scanned = scanned || canScan;
+        Object *between = [self cachedObjectInSlot:&_betweenSceneHandle type:betweenType
+                                       allowSearch:allowSearch canScan:canScan];
+        if (between && IsActiveInHierarchy(between) && CanvasGroupVisible(Field(between, "_baseGroup"), 0.01f)) {
+            if (scanned) self.nextTransitionScan = now + 0.5;
+            if (outReason) *outReason = @"between_scene";
+            return YES;
+        }
+    }
+
+    ClassInfo *searchType = FindClass("", "SearchOpponentTransition") ?: FindClass("TheBazaar", "SearchOpponentTransition");
+    if (searchType) {
+        if (!_searchTransitionHandle) scanned = scanned || canScan;
+        Object *search = [self cachedObjectInSlot:&_searchTransitionHandle type:searchType
+                                      allowSearch:allowSearch canScan:canScan];
+        if (search && IsActiveInHierarchy(search)) {
+            if (BoxedTrue(Get(search, "get_IsInTransition"))) {
+                if (scanned) self.nextTransitionScan = now + 0.5;
+                if (outReason) *outReason = @"search_opp";
+                return YES;
+            }
+            if (CanvasGroupVisible(Field(search, "_canvasGroup"), 0.01f)) {
+                if (scanned) self.nextTransitionScan = now + 0.5;
+                if (outReason) *outReason = @"search_opp_alpha";
+                return YES;
+            }
+        }
+    }
+
+    ClassInfo *appLoadingType = FindClass("TheBazaar", "UIAppLoadingScreen") ?: FindClass("", "UIAppLoadingScreen");
+    if (appLoadingType) {
+        if (!_appLoadingHandle) scanned = scanned || canScan;
+        Object *appLoading = [self cachedObjectInSlot:&_appLoadingHandle type:appLoadingType
+                                          allowSearch:allowSearch canScan:canScan];
+        if (appLoading && IsActiveInHierarchy(appLoading)) {
+            if (scanned) self.nextTransitionScan = now + 0.5;
+            if (outReason) *outReason = @"app_loading";
+            return YES;
+        }
+    }
+
+    if (scanned) self.nextTransitionScan = now + 0.5;
+    if (outReason) *outReason = @"-";
+    return NO;
+}
+
 - (void)readHudGatesWithData:(ClassInfo *)data
                          now:(NSTimeInterval)now
                  allowSearch:(BOOL)allowSearch
                     hasPopup:(BOOL *)outPopup
                   inspecting:(BOOL *)outInspecting
                     changing:(BOOL *)outChanging
+                   chgReason:(NSString * __autoreleasing *)outChgReason
                     endOfRun:(BOOL *)outEndOfRun {
     Object *popup = self.popupManager ? unity.gchandle_get_target(self.popupManager) : NULL;
     if ((!popup || !Get(popup, "get_gameObject")) && allowSearch && now >= self.nextPopupCheck) {
@@ -3406,11 +3544,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *primaryCtrl = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"))
         ? Get(parent, "get_CardTooltipController") : NULL;
     BOOL inspecting = (primaryCtrl && Get(primaryCtrl, "get_CurrentCard") != NULL) || (self.itemPreviews.view != nil);
-    BOOL changing = IsChangingScene(data);
+    NSString *chgReason = @"-";
+    BOOL changing = [self isChangingOrLoadingWithData:data now:now allowSearch:allowSearch reason:&chgReason];
     BOOL endOfRun = IsEndOfRun();
     if (outPopup) *outPopup = hasPopup;
     if (outInspecting) *outInspecting = inspecting;
     if (outChanging) *outChanging = changing;
+    if (outChgReason) *outChgReason = chgReason;
     if (outEndOfRun) *outEndOfRun = endOfRun;
 }
 
@@ -3436,8 +3576,9 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     }
 
     BOOL hasPopup = NO, inspecting = NO, changing = NO, endOfRun = NO;
+    NSString *chgReason = @"-";
     [self readHudGatesWithData:data now:now allowSearch:YES
-        hasPopup:&hasPopup inspecting:&inspecting changing:&changing endOfRun:&endOfRun];
+        hasPopup:&hasPopup inspecting:&inspecting changing:&changing chgReason:&chgReason endOfRun:&endOfRun];
 
     BOOL anchorAvailable = anchor && IsActiveInHierarchy(anchor);
     NSString *rectDiag = nil;
@@ -3452,8 +3593,8 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     BPPCombatStatusTick(YES, hasPopup, inspecting, changing, endOfRun,
         clockInRunReady, isReplay, playing, now);
 
-    NSString *diag = [NSString stringWithFormat:@"%s\nvis=%d run=%d anchor=%d play=%d pop=%d insp=%d chg=%d eor=%d\nrect=%@\n",
-        BPP_BUILD_MARKER, visible, inRun, anchorAvailable, playing, hasPopup, inspecting, changing, endOfRun,
+    NSString *diag = [NSString stringWithFormat:@"%s\nvis=%d run=%d anchor=%d play=%d pop=%d insp=%d chg=%d(%@) eor=%d\nrect=%@\n",
+        BPP_BUILD_MARKER, visible, inRun, anchorAvailable, playing, hasPopup, inspecting, changing, chgReason ?: @"-", endOfRun,
         rectDiag ?: @"skipped"];
     if (![diag isEqual:self.lastHudDiag]) {
         self.lastHudDiag = diag;
@@ -3518,7 +3659,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     } else {
         BOOL hasPopup = NO, inspecting = NO, changing = NO, endOfRun = NO;
         [self readHudGatesWithData:data now:now allowSearch:NO
-            hasPopup:&hasPopup inspecting:&inspecting changing:&changing endOfRun:&endOfRun];
+            hasPopup:&hasPopup inspecting:&inspecting changing:&changing chgReason:nil endOfRun:&endOfRun];
         Object *anchor = self.settingsAnchor ? unity.gchandle_get_target(self.settingsAnchor) : NULL;
         BOOL anchorAvailable = anchor && IsActiveInHierarchy(anchor);
         BOOL clockInRun = NO, isReplay = NO;

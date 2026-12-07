@@ -172,14 +172,19 @@ static NSString *FormatElapsedMs(double ms) {
 
 @property(nonatomic) BOOL eventsSubscribed;
 @property(nonatomic) BOOL frameEventSubscribed;
+@property(nonatomic) BOOL speedEventSubscribed;
 @property(nonatomic) NSTimeInterval nextEventAttempt;
 @property(nonatomic) GCHandle startedDelegate;
 @property(nonatomic) GCHandle endedDelegate;
 @property(nonatomic) GCHandle frameAdvancedDelegate;
+@property(nonatomic) GCHandle speedChangedDelegate;
 @property(nonatomic) int32_t processedFrames;
+@property(nonatomic) int32_t speedOverrides;
 @property(nonatomic) BOOL hasFrameEvents;
 @property(nonatomic) uintptr_t lastFrameArg;
 @property(nonatomic) NSTimeInterval combatStartedAt;
+@property(nonatomic) BOOL pendingSpeedBroadcast;
+@property(nonatomic) BOOL inSpeedBroadcast;
 @property(nonatomic) NSString *eventHookDiag;
 @property(nonatomic) NSString *lastDiagWritten;
 
@@ -210,9 +215,11 @@ static NSString *FormatElapsedMs(double ms) {
 @property(nonatomic) NSString *lastUiDiag;
 
 @property(nonatomic) BOOL lastEligible;
+@property(nonatomic) BOOL lastHiddenByHud;
 - (void)onCombatStarted;
 - (void)onCombatEnded;
 - (void)onCombatFrameAdvancedWithArg:(uintptr_t)arg;
+- (void)onCombatSpeedChanged:(float)speed;
 @end
 
 static CombatStatusController *combatController;
@@ -234,6 +241,10 @@ static void OnCombatFrameAdvancedNative(void *target, uintptr_t arg, const Metho
     @autoreleasepool { [SharedController() onCombatFrameAdvancedWithArg:arg]; }
 }
 
+static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, float speed) {
+    @autoreleasepool { [SharedController() onCombatSpeedChanged:speed]; }
+}
+
 @implementation CombatStatusController
 
 - (instancetype)init {
@@ -252,11 +263,12 @@ static void OnCombatFrameAdvancedNative(void *target, uintptr_t arg, const Metho
 - (void)writeDiagnostics:(NSString *)reason {
     NSString *diag = [NSString stringWithFormat:
         @"%s\nreason=%@ enabled=%d active=%d paused=%d completed=%d elapsedMs=%.0f speed=%.2f "
-        @"frames=%d hasFrames=%d frameSub=%d lastArg=%llu\n"
+        @"frames=%d hasFrames=%d frameSub=%d speedSub=%d overrides=%d lastArg=%llu\n"
         @"events=%@ vault=%@ ui=%@\n",
         BPP_BUILD_MARKER, reason ?: @"-", _enabled, _isCombatPlaybackActive, _isPaused,
         _hasCompletedCombat, _isCombatPlaybackActive ? _logicalElapsedMs : _lastCombatElapsedMs,
         _speedMultiplier, _processedFrames, _hasFrameEvents, _frameEventSubscribed,
+        _speedEventSubscribed, _speedOverrides,
         (unsigned long long)_lastFrameArg, _eventHookDiag ?: @"pending",
         _hasVaultRect ? NSStringFromCGRect(_vaultNormRect) : @"none",
         _lastUiDiag ?: @"-"];
@@ -335,7 +347,7 @@ static void OnCombatFrameAdvancedNative(void *target, uintptr_t arg, const Metho
     _lastFallbackTickNow = now;
     [self enforceSpeedAtNow:now];
     [self writeDiagnostics:@"combat_started"];
-    [self publishStateIfVisibleChanged:NO];
+    [self publishStateIfVisibleChanged:_lastHiddenByHud];
 }
 
 - (void)onCombatFrameAdvancedWithArg:(uintptr_t)arg {
@@ -350,9 +362,10 @@ static void OnCombatFrameAdvancedNative(void *target, uintptr_t arg, const Metho
     _lastCombatElapsedMs = _logicalElapsedMs;
     _hasCompletedCombat = YES;
     _isCombatPlaybackActive = NO;
+    _pendingSpeedBroadcast = NO;
     if (_isPaused) [self trySetPaused:NO now:NSProcessInfo.processInfo.systemUptime];
     [self writeDiagnostics:@"combat_ended"];
-    [self publishStateIfVisibleChanged:NO];
+    [self publishStateIfVisibleChanged:_lastHiddenByHud];
 }
 
 - (void)resetPlayback:(NSTimeInterval)now {
@@ -436,8 +449,8 @@ static void OnCombatFrameAdvancedNative(void *target, uintptr_t arg, const Metho
     Call(addEnd, endedEvent, (void *[]){endDel, NULL}, &ok2);
     if (ok1 && ok2) {
         _eventsSubscribed = YES;
-        _eventHookDiag = @"ready";
         [self subscribeFrameEvent:events];
+        [self subscribeSpeedEvent:events];
         [self writeDiagnostics:@"events_subscribed"];
     } else {
         _eventHookDiag = @"add_listener_failed";
@@ -466,6 +479,145 @@ static void OnCombatFrameAdvancedNative(void *target, uintptr_t arg, const Metho
     if (insns) {
         _eventHookDiag = [NSString stringWithFormat:@"ready|frame_sub=0|frame_invoke=%08x %08x %08x %08x %08x",
             insns[0], insns[1], insns[2], insns[3], insns[4]];
+    } else {
+        _eventHookDiag = @"ready|frame_sub=0";
+    }
+}
+
+- (Object *)createTriggerDelegateOfType:(ClassInfo *)delegateType
+                          triggerMethod:(const MethodInfo *)trigger
+                               callback:(void *)fn
+                                  error:(NSString **)outError {
+    if (!delegateType || !trigger || !fn) {
+        if (outError) *outError = @"missing_meta";
+        return NULL;
+    }
+    const MethodInfo *placeholder = Method(FindClass("System.Threading", "Thread"), "MemoryBarrier", 0);
+    const MethodInfo *init = Method(delegateType, ".ctor", 2);
+    if (!placeholder || !(cs.method_get_flags(placeholder, NULL) & 0x10) || !init) {
+        if (outError) *outError = @"ctor_missing";
+        return NULL;
+    }
+    const uint32_t *triggerInsns = NULL;
+    memcpy(&triggerInsns, trigger, sizeof(triggerInsns));
+    Dl_info image;
+    if (!triggerInsns || !dladdr(triggerInsns, &image) || !strstr(image.dli_fname ?: "", "UnityFramework")) {
+        if (outError) *outError = @"trigger_outside_uf";
+        return NULL;
+    }
+    // Event<float>.Trigger+0x64 (25 instructions) loads invoke_impl, method_code, method, moves float s8 -> s0, blr x9.
+    static const uint32_t expectedAt25[6] = {
+        0xf9400c09, 0xf9402008, 0xf9401401, 0xaa0803e0, 0x1e204100, 0xd63f0120
+    };
+    if (memcmp(triggerInsns + 25, expectedAt25, sizeof(expectedAt25)) != 0) {
+        if (outError) {
+            *outError = [NSString stringWithFormat:@"trig25=%08x_%08x_%08x_%08x_%08x_%08x",
+                triggerInsns[25], triggerInsns[26], triggerInsns[27],
+                triggerInsns[28], triggerInsns[29], triggerInsns[30]];
+        }
+        return NULL;
+    }
+
+    ClassInfo *base = FindClass("System", "Delegate");
+    FieldInfo *methodPtr = base ? unity.class_get_field_from_name(base, "method_ptr") : NULL;
+    FieldInfo *invokeImpl = base ? unity.class_get_field_from_name(base, "invoke_impl") : NULL;
+    if (!methodPtr || !invokeImpl || cs.field_get_offset(methodPtr) != 0x10 ||
+        cs.field_get_offset(invokeImpl) != 0x18) {
+        if (outError) *outError = @"delegate_layout";
+        return NULL;
+    }
+
+    Object *delegate = unity.object_new(delegateType);
+    if (!delegate) {
+        if (outError) *outError = @"alloc_failed";
+        return NULL;
+    }
+    void *args[] = {NULL, &placeholder};
+    BOOL constructed = NO;
+    Call(init, delegate, args, &constructed);
+    if (!constructed) {
+        if (outError) *outError = @"ctor_failed";
+        return NULL;
+    }
+    memcpy((uint8_t *)delegate + 0x10, &fn, sizeof(fn));
+    memcpy((uint8_t *)delegate + 0x18, &fn, sizeof(fn));
+    return delegate;
+}
+
+- (void)subscribeSpeedEvent:(ClassInfo *)events {
+    Object *speedEv = StaticFieldObj(events, "CombatSpeedChanged");
+    ClassInfo *evClass = speedEv ? unity.object_get_class(speedEv) : NULL;
+    const MethodInfo *addSpeed = evClass ? Method(evClass, "AddListener", 2) : NULL;
+    const MethodInfo *triggerSpeed = evClass ? Method(evClass, "Trigger", 1) : NULL;
+    ClassInfo *delType = addSpeed ? unity.class_from_type(unity.method_get_param(addSpeed, 0)) : NULL;
+    NSString *err = nil;
+    Object *speedDel = [self createTriggerDelegateOfType:delType triggerMethod:triggerSpeed
+                                              callback:(void *)OnCombatSpeedChangedNative error:&err];
+    if (speedDel) {
+        _speedChangedDelegate = unity.gchandle_new(speedDel, false);
+        BOOL okSpeed = NO;
+        Call(addSpeed, speedEv, (void *[]){speedDel, NULL}, &okSpeed);
+        _speedEventSubscribed = okSpeed;
+        _eventHookDiag = [NSString stringWithFormat:@"%@|speed_sub=%d", _eventHookDiag ?: @"ready", okSpeed];
+        return;
+    }
+    _eventHookDiag = [NSString stringWithFormat:@"%@|speed_sub=0|%@", _eventHookDiag ?: @"ready", err ?: @"unknown"];
+}
+
+- (void)broadcastSpeed:(float)speed now:(NSTimeInterval)now {
+    ClassInfo *simClass = FindClass("TheBazaar", "CombatSimHandler");
+    ClassInfo *timeClass = FindClass("UnityEngine", "Time");
+    ClassInfo *events = FindClass("TheBazaar", "Events");
+    float val = speed;
+    if (simClass) StaticSetter1(simClass, "set_SpeedMultiplier", &val);
+
+    Object *gsm = [self resolveGameServiceManager:now];
+    BOOL lerping = gsm && BoxedTrue(FieldObj(gsm, "IsTimeLerping"));
+    if (timeClass && !lerping) StaticSetter1(timeClass, "set_timeScale", &val);
+
+    Object *speedEv = events ? StaticFieldObj(events, "CombatSpeedChanged") : NULL;
+    const MethodInfo *trigger = speedEv ? Method(unity.object_get_class(speedEv), "Trigger", 1) : NULL;
+    if (trigger) {
+        _inSpeedBroadcast = YES;
+        Call(trigger, speedEv, (void *[]){&val}, NULL);
+        _inSpeedBroadcast = NO;
+    }
+}
+
+- (void)flushPendingSpeedBroadcast {
+    _pendingSpeedBroadcast = NO;
+    if (!_enabled || !_isCombatPlaybackActive || _isPaused) return;
+    int32_t fbState = [self readFinalBlowState];
+    if (fbState != 0 && fbState != 5) return;
+    ClassInfo *simClass = FindClass("TheBazaar", "CombatSimHandler");
+    if (!simClass) return;
+    float simSpeed = 1.0f;
+    if (!ReadFloat(StaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed)) return;
+    if (simSpeed > 1.0001f) return;
+    [self broadcastSpeed:_speedMultiplier now:NSProcessInfo.processInfo.systemUptime];
+}
+
+- (void)onCombatSpeedChanged:(float)speed {
+    if (_inSpeedBroadcast) return;
+    if (!_enabled || !_isCombatPlaybackActive || _isPaused) return;
+    float desired = _speedMultiplier;
+    if (fabsf(desired - 1.0f) <= 0.001f) return;
+    if (!isfinite(speed) || speed > 1.0001f || fabsf(speed - desired) <= 0.001f) return;
+    int32_t fbState = [self readFinalBlowState];
+    if (fbState != 0 && fbState != 5) return;
+
+    ClassInfo *simClass = FindClass("TheBazaar", "CombatSimHandler");
+    if (!simClass) return;
+    float val = desired;
+    // Synchronously restore SpeedMultiplier before CombatSimHandler.SetSpeed returns to Simulate.MoveNext.
+    if (StaticSetter1(simClass, "set_SpeedMultiplier", &val)) {
+        _speedOverrides++;
+    }
+    if (!_pendingSpeedBroadcast) {
+        _pendingSpeedBroadcast = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self flushPendingSpeedBroadcast];
+        });
     }
 }
 
@@ -502,9 +654,7 @@ static void OnCombatFrameAdvancedNative(void *target, uintptr_t arg, const Metho
 
     float desired = _speedMultiplier;
     if (simSpeed <= 1.0001f && fabsf(simSpeed - desired) > 0.001f) {
-        float val = desired;
-        StaticSetter1(simClass, "set_SpeedMultiplier", &val);
-        StaticSetter1(timeClass, "set_timeScale", &val);
+        [self broadcastSpeed:desired now:now];
         return;
     }
 
@@ -513,7 +663,7 @@ static void OnCombatFrameAdvancedNative(void *target, uintptr_t arg, const Metho
         if (lerping) return;
         float currentScale = 1.0f;
         if (ReadFloat(StaticGetter(timeClass, "get_timeScale"), &currentScale) &&
-            currentScale > 0.01f && currentScale <= 1.0001f && fabsf(currentScale - desired) > 0.001f) {
+            currentScale > 0.01f && fabsf(currentScale - desired) > 0.001f) {
             float val = desired;
             StaticSetter1(timeClass, "set_timeScale", &val);
         }
@@ -863,6 +1013,7 @@ static void OnCombatFrameAdvancedNative(void *target, uintptr_t arg, const Metho
     BOOL hiddenByHud = hasPopup || inspecting || changing || endOfRun;
     BOOL wasEligibleAndVisible = _lastEligible && _lastUiVisible;
     _lastEligible = eligible;
+    _lastHiddenByHud = hiddenByHud;
 
     if (eligible && !hiddenByHud) {
         [self observeVaultAtNow:now appearing:!wasEligibleAndVisible];
@@ -881,8 +1032,21 @@ void BPPCombatStatusSetEnabled(BOOL enabled) {
     if (ctrl.enabled == enabled) return;
     ctrl.enabled = enabled;
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:CombatEnabledPreference];
-    if (!enabled && ctrl.isPaused) {
-        [ctrl trySetPaused:NO now:NSProcessInfo.processInfo.systemUptime];
+    if (!enabled) {
+        if (ctrl.isPaused) {
+            [ctrl trySetPaused:NO now:NSProcessInfo.processInfo.systemUptime];
+        }
+        if (ctrl.isCombatPlaybackActive) {
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            int32_t fbState = [ctrl readFinalBlowState];
+            ClassInfo *simClass = FindClass("TheBazaar", "CombatSimHandler");
+            float simSpeed = 1.0f;
+            if ((fbState == 0 || fbState == 5) && simClass &&
+                ReadFloat(StaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed) &&
+                simSpeed <= 1.0001f && fabsf(simSpeed - 1.0f) > 0.001f) {
+                [ctrl broadcastSpeed:1.0f now:now];
+            }
+        }
     }
     ctrl.lastEligible = ctrl.lastEligible && enabled;
     [ctrl writeDiagnostics:@"setting_changed"];
@@ -903,8 +1067,15 @@ void BPPCombatStatusCycleSpeed(void) {
     }
     ctrl.speedMultiplier = SpeedSteps[(idx + 1) % count];
     [NSUserDefaults.standardUserDefaults setFloat:ctrl.speedMultiplier forKey:CombatSpeedPreference];
-    if (ctrl.isCombatPlaybackActive) {
-        [ctrl enforceSpeedAtNow:NSProcessInfo.processInfo.systemUptime];
+    if (ctrl.isCombatPlaybackActive && !ctrl.isPaused) {
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        int32_t fbState = [ctrl readFinalBlowState];
+        ClassInfo *simClass = FindClass("TheBazaar", "CombatSimHandler");
+        float simSpeed = 1.0f;
+        if ((fbState == 0 || fbState == 5) && simClass &&
+            ReadFloat(StaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed) && simSpeed <= 1.0001f) {
+            [ctrl broadcastSpeed:ctrl.speedMultiplier now:now];
+        }
     }
     [ctrl writeDiagnostics:@"speed_cycled"];
     [ctrl publishStateIfVisibleChanged:!ctrl.lastUiVisible];
