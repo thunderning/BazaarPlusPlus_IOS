@@ -137,6 +137,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
 }
 
 @interface ItemPreviewView () {
+    GCHandle _scroll;
     GCHandle _content;
     GCHandle _root;
     GCHandle _layout;
@@ -154,6 +155,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
     float _width;
     BOOL _drawnUpgrade;
     BOOL _drawnEnchant;
+    BOOL _showEnchantFromTop;
     NSString *_upgradeText;
     NSString *_enchantmentText;
 }
@@ -193,8 +195,9 @@ static BOOL ToggleOn(PreviewSwitch control) {
         [self retainObject:Get(knob, "get_transform")]};
 }
 
-- (instancetype)initWithContent:(Object *)content fontSource:(Object *)fontSource switchSprite:(Object *)sprite {
+- (instancetype)initWithScroll:(Object *)scroll fontSource:(Object *)fontSource switchSprite:(Object *)sprite {
     if (!(self = [super init])) return nil;
+    Object *content = Get(scroll, "get_content");
     Object *font = Get(fontSource, "get_font");
     Object *size = Get(fontSource, "get_fontSize");
     if (!content || !font || !size) return nil;
@@ -211,6 +214,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
     _gap = _fontSize * .35f;
     _controlsHeight = 2 * _rowHeight + 3 * _gap;
     self.handles = [NSMutableArray array];
+    _scroll = [self retainObject:scroll];
     _content = [self retainObject:content];
     _root = [self retainObject:NewChild(content, "BPP Item Previews")];
     if (!_root) { [self remove]; return nil; }
@@ -225,7 +229,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
     _upgradeLabel = [self retainObject:NewLabel(NewChild(rect, "Upgrade effects"), fontSource, _fontSize, "", NO)];
     _enchantmentLabel = [self retainObject:NewLabel(NewChild(rect, "Enchantment effects"),
         fontSource, fminf(_fontSize, nativeSize * 1.05f), "", NO)];
-    if (!_layout || !_upgrade.control || !_enchant.control || !_upgradeLabel || !_enchantmentLabel) {
+    if (!_scroll || !_content || !_layout || !_upgrade.control || !_enchant.control || !_upgradeLabel || !_enchantmentLabel) {
         [self remove];
         return nil;
     }
@@ -240,12 +244,15 @@ static BOOL ToggleOn(PreviewSwitch control) {
     return content && Target(_content) == content;
 }
 
+- (BOOL)hasLayout { return _width > 0; }
+
 - (BOOL)upgradeOn { return ToggleOn(_upgrade); }
 - (BOOL)enchantOn { return ToggleOn(_enchant); }
 - (void)setUpgradeOn:(BOOL)on { bool value = on; SetValue(Target(_upgrade.control), "SetIsOnWithoutNotify", &value); }
 - (void)setEnchantOn:(BOOL)on { bool value = on; SetValue(Target(_enchant.control), "SetIsOnWithoutNotify", &value); }
 
-- (void)drawSwitch:(PreviewSwitch)control on:(BOOL)on {
+- (void)drawSwitch:(PreviewSwitch)control on:(BOOL)on top:(float)top {
+    StretchAtTop(Get(Target(control.control), "get_transform"), top, _inset, _rowHeight);
     PreviewColor color = on ? (PreviewColor){.67f, .45f, .19f, 1} : (PreviewColor){.30f, .23f, .16f, 1};
     SetValue(Target(control.track), "set_color", &color);
     float side = on ? 1 : 0;
@@ -283,22 +290,31 @@ static BOOL ToggleOn(PreviewSwitch control) {
     if (_width == width && _drawnUpgrade == upgradeOn && _drawnEnchant == enchantOn &&
         (_upgradeText == upgrade || [_upgradeText isEqual:upgrade]) &&
         (_enchantmentText == enchantment || [_enchantmentText isEqual:enchantment])) return;
+    if (enchantOn != _drawnEnchant) _showEnchantFromTop = enchantOn;
     _width = width;
     _drawnUpgrade = upgradeOn;
     _drawnEnchant = enchantOn;
     _upgradeText = [upgrade copy];
     _enchantmentText = [enchantment copy];
-    [self drawSwitch:_upgrade on:upgradeOn];
-    [self drawSwitch:_enchant on:enchantOn];
-    float height = _controlsHeight;
+    float textHeight = upgrade.length || enchantment.length ? _gap : 0;
     float textWidth = fmaxf(1, width - 2 * _inset);
-    height += [self layoutText:upgrade label:_upgradeLabel top:height width:textWidth];
-    height += [self layoutText:enchantment label:_enchantmentLabel top:height width:textWidth];
+    textHeight += [self layoutText:upgrade label:_upgradeLabel top:textHeight width:textWidth];
+    textHeight += [self layoutText:enchantment label:_enchantmentLabel top:textHeight width:textWidth];
+    [self drawSwitch:_upgrade on:upgradeOn top:textHeight + _gap];
+    [self drawSwitch:_enchant on:enchantOn top:textHeight + _rowHeight + 2 * _gap];
+    float height = textHeight + _controlsHeight;
     StretchAtTop(Get(root, "get_transform"), 0, 0, height);
     SetValue(Target(_layout), "set_minHeight", &height);
     SetValue(Target(_layout), "set_preferredHeight", &height);
     void *args[] = {content};
     Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1), NULL, args, NULL);
+    if (_showEnchantFromTop && enchantment.length) {
+        _showEnchantFromTop = NO;
+        Object *scroll = Target(_scroll);
+        float top = 1;
+        Get(scroll, "StopMovement");
+        SetValue(scroll, "set_verticalNormalizedPosition", &top);
+    }
 }
 
 - (void)remove {
@@ -310,6 +326,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
     }
     for (NSNumber *handle in self.handles) unity.gchandle_free(handle.unsignedLongLongValue);
     [self.handles removeAllObjects];
+    _scroll = 0;
     _content = 0;
     _root = 0;
 }

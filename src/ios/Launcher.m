@@ -15,7 +15,8 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
 static const CGFloat CatalogShortcutTarget = 44;
 static const CGFloat CatalogShortcutArtwork = 32;
 
-@interface CatalogOverlay : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
+@interface CatalogOverlay : NSObject <WKScriptMessageHandler, WKNavigationDelegate, UIGestureRecognizerDelegate>
+@property(nonatomic) UITapGestureRecognizer *touchObserver;
 @property(nonatomic, weak) UIWindow *window;
 @property(nonatomic) UIButton *entry;
 @property(nonatomic) UIButton *tenWinEntry;
@@ -33,6 +34,11 @@ static const CGFloat CatalogShortcutArtwork = 32;
 @end
 
 @implementation CatalogOverlay
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
+    if (recognizer == self.touchObserver) ItemTooltipTouchBegan();
+    return NO;
+}
+
 - (void)showLoadStatus:(NSString *)message {
     self.loadingStatus.text = message;
     os_log_error(OS_LOG_DEFAULT, "BPP catalog load: %{public}@", message);
@@ -135,6 +141,13 @@ static const CGFloat CatalogShortcutArtwork = 32;
     [self close];
     [self.entry removeFromSuperview];
     [self.tenWinEntry removeFromSuperview];
+    [self.touchObserver.view removeGestureRecognizer:self.touchObserver];
+    self.touchObserver = [UITapGestureRecognizer new];
+    self.touchObserver.delegate = self;
+    self.touchObserver.cancelsTouchesInView = NO;
+    self.touchObserver.delaysTouchesBegan = NO;
+    self.touchObserver.delaysTouchesEnded = NO;
+    [window addGestureRecognizer:self.touchObserver];
     self.window = window;
     self.entry = [self shortcut:@"catalog-shortcut" title:@"图鉴" action:@selector(open)];
     self.tenWinEntry = [self shortcut:@"ten-win-shortcut" title:@"十胜推荐" action:@selector(openTenWin)];
