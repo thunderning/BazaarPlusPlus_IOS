@@ -41,12 +41,59 @@ static BOOL ChildIgnoresLayout(Object *child) {
     if (!child) return NO;
     ClassInfo *leType = FindClass("UnityEngine.UI", "LayoutElement");
     ClassInfo *sysType = FindClass("System", "Type");
+    ClassInfo *goType = FindClass("UnityEngine", "GameObject");
+    ClassInfo *compType = FindClass("UnityEngine", "Component");
     if (!leType || !sysType) return NO;
-    const MethodInfo *getComp = Overload(unity.object_get_class(child), "GetComponent", 1, 0, sysType);
-    if (!getComp) return NO;
     Object *typeObj = unity.type_get_object(unity.class_get_type(leType));
-    Object *le = typeObj ? Call(getComp, child, (void *[]){typeObj}, NULL) : NULL;
+    if (!typeObj) return NO;
+    Object *go = Get(child, "get_gameObject");
+    const MethodInfo *getGoComp = (go && goType) ? Overload(goType, "GetComponent", 1, 0, sysType) : NULL;
+    Object *le = getGoComp ? Call(getGoComp, go, (void *[]){typeObj}, NULL) : NULL;
+    if (!le && compType) {
+        const MethodInfo *getComp = Overload(compType, "GetComponent", 1, 0, sysType);
+        if (getComp) le = Call(getComp, child, (void *[]){typeObj}, NULL);
+    }
     return le ? UnboxBool(Get(le, "get_ignoreLayout")) : NO;
+}
+
+static NSString *ManagedObjectName(Object *obj) {
+    if (!obj) return @"?";
+    Object *str = Get(obj, "get_name");
+    if (!str || unity.object_get_class(str) != FindClass("System", "String")) return @"?";
+    static int32_t (*strLen)(Object *);
+    static const uint16_t *(*strChars)(Object *);
+    if (!strLen) strLen = (__typeof__(strLen))dlsym(RTLD_DEFAULT, "il2cpp_string_length");
+    if (!strChars) strChars = (__typeof__(strChars))dlsym(RTLD_DEFAULT, "il2cpp_string_chars");
+    if (!strLen || !strChars) return @"?";
+    int32_t len = strLen(str);
+    const uint16_t *chars = strChars(str);
+    return (chars && len >= 0 && len <= 256)
+        ? [[NSString alloc] initWithCharacters:chars length:(NSUInteger)len] : @"?";
+}
+
+static void ContentHorizontalPadding(Object *content, float *outLeft, float *outRight) {
+    if (outLeft) *outLeft = 0;
+    if (outRight) *outRight = 0;
+    if (!content) return;
+    ClassInfo *lgType = FindClass("UnityEngine.UI", "LayoutGroup");
+    ClassInfo *sysType = FindClass("System", "Type");
+    ClassInfo *goType = FindClass("UnityEngine", "GameObject");
+    ClassInfo *compType = FindClass("UnityEngine", "Component");
+    if (!lgType || !sysType) return;
+    Object *typeObj = unity.type_get_object(unity.class_get_type(lgType));
+    if (!typeObj) return;
+    Object *go = Get(content, "get_gameObject");
+    const MethodInfo *getGoComp = (go && goType) ? Overload(goType, "GetComponent", 1, 0, sysType) : NULL;
+    Object *lg = getGoComp ? Call(getGoComp, go, (void *[]){typeObj}, NULL) : NULL;
+    if (!lg && compType) {
+        const MethodInfo *getComp = Overload(compType, "GetComponent", 1, 0, sysType);
+        if (getComp) lg = Call(getComp, content, (void *[]){typeObj}, NULL);
+    }
+    Object *padding = lg ? Get(lg, "get_padding") : NULL;
+    if (!padding) return;
+    int32_t left = 0, right = 0;
+    if (UnboxInt32(Get(padding, "get_left"), &left) && outLeft) *outLeft = (float)left;
+    if (UnboxInt32(Get(padding, "get_right"), &right) && outRight) *outRight = (float)right;
 }
 
 static void MixSignature(NSUInteger *hash, NSUInteger value) {
@@ -258,7 +305,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
     _trackWidth = _trackHeight * 1.75f;
     _inset = _fontSize * .65f;
     _gap = _fontSize * .35f;
-    _topPad = _gap;
+    _topPad = 0;
     _extraTop = 0;
     _drawnExtraTop = -1;
     _controlsHeight = 2 * _rowHeight + 2 * _gap;
@@ -328,14 +375,22 @@ static BOOL ToggleOn(PreviewSwitch control) {
     Place(labelRect, (PreviewVector){0, 1}, (PreviewVector){0, 1}, (PreviewVector){0, 1},
         (PreviewVector){width, 10000.0f}, (PreviewVector){_inset, -top});
 
-    const MethodInfo *force2 = tmpBase ? Method(tmpBase, "ForceMeshUpdate", 2) : NULL;
-    if (force2) {
+    const MethodInfo *forceBase = tmpBase ? Method(tmpBase, "ForceMeshUpdate", 2) : NULL;
+    static const MethodInfo *(*getVirtualMethod)(Object *, const MethodInfo *);
+    if (!getVirtualMethod) getVirtualMethod = (__typeof__(getVirtualMethod))dlsym(RTLD_DEFAULT, "il2cpp_object_get_virtual_method");
+    const MethodInfo *forceImpl = (forceBase && getVirtualMethod) ? getVirtualMethod(label, forceBase) : NULL;
+    if (!forceImpl) forceImpl = Method(unity.object_get_class(label), "ForceMeshUpdate", 2);
+    BOOL fmuOk = NO;
+    if (forceImpl) {
         bool ignoreActive = true, forceReparse = true;
         void *fArgs[] = {&ignoreActive, &forceReparse};
-        Call(force2, label, fArgs, NULL);
-    } else {
-        const MethodInfo *force0 = tmpBase ? Method(tmpBase, "ForceMeshUpdate", 0) : NULL;
-        if (force0) Call(force0, label, NULL, NULL);
+        Call(forceImpl, label, fArgs, &fmuOk);
+    }
+    if (!fmuOk) {
+        const MethodInfo *force0Base = tmpBase ? Method(tmpBase, "ForceMeshUpdate", 0) : NULL;
+        const MethodInfo *force0Impl = (force0Base && getVirtualMethod) ? getVirtualMethod(label, force0Base) : NULL;
+        if (!force0Impl) force0Impl = Method(unity.object_get_class(label), "ForceMeshUpdate", 0);
+        if (force0Impl) Call(force0Impl, label, NULL, &fmuOk);
     }
 
     float renderedH = 0, preferredH = 0, boundsReach = 0, boundsBox = 0;
@@ -360,8 +415,8 @@ static BOOL ToggleOn(PreviewSwitch control) {
     height += _gap;
     StretchAtTop(labelRect, top, _inset, height);
     if (outDiag) {
-        *outDiag = [NSString stringWithFormat:@"%.1f(pref=%.1f,ren=%.1f,pH=%.1f,reach=%.1f,box=%.1f)",
-            height, prefH, renderedH, preferredH, boundsReach, boundsBox];
+        *outDiag = [NSString stringWithFormat:@"%.1f(fmu=%d,pref=%.1f,ren=%.1f,pH=%.1f,reach=%.1f,box=%.1f)",
+            height, fmuOk, prefH, renderedH, preferredH, boundsReach, boundsBox];
     }
     return height;
 }
@@ -376,6 +431,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
         void *args[] = {&i};
         Object *child = Call(getChild, content, args, NULL);
         if (!child) continue;
+        NSString *name = ManagedObjectName(Get(child, "get_gameObject"));
         BOOL active = UnboxBool(Get(Get(child, "get_gameObject"), "get_activeSelf"));
         BOOL ignore = ChildIgnoresLayout(child);
         Object *rObj = Get(child, "get_rect");
@@ -390,8 +446,8 @@ static BOOL ToggleOn(PreviewSwitch control) {
             yTop = py + (r[1] + r[3]) * sy;
             yBot = py + r[1] * sy;
         }
-        [lines addObject:[NSString stringWithFormat:@"c%d act=%d ign=%d top=%.1f bot=%.1f h=%.1f",
-            i, active, ignore, yTop, yBot, h]];
+        [lines addObject:[NSString stringWithFormat:@"c%d(%@) act=%d ign=%d top=%.1f bot=%.1f h=%.1f",
+            i, name, active, ignore, yTop, yBot, h]];
     }
     return [lines componentsJoinedByString:@"\n"];
 }
@@ -400,35 +456,48 @@ static BOOL ToggleOn(PreviewSwitch control) {
     Object *content = Target(_content), *root = Target(_root);
     if (!root || !content) return;
     Object *rect = Get(content, "get_rect");
-    float width = rect ? ((const float *)unity.object_unbox(rect))[2] : 0;
-    if (!isfinite(width) || width < 40) return;
+    float contentW = rect ? ((const float *)unity.object_unbox(rect))[2] : 0;
+    if (!isfinite(contentW) || contentW < 40) return;
     BOOL upgradeOn = self.upgradeOn, enchantOn = self.enchantOn;
-    if (_width == width && _drawnExtraTop == _extraTop && _drawnUpgrade == upgradeOn && _drawnEnchant == enchantOn &&
+    if (_width == contentW && _drawnExtraTop == _extraTop && _drawnUpgrade == upgradeOn && _drawnEnchant == enchantOn &&
         (_upgradeText == upgrade || [_upgradeText isEqual:upgrade]) &&
         (_enchantmentText == enchantment || [_enchantmentText isEqual:enchantment])) return;
     if (enchantOn != _drawnEnchant) _showEnchantFromTop = enchantOn;
-    _width = width;
+    _width = contentW;
     _drawnExtraTop = _extraTop;
     _drawnUpgrade = upgradeOn;
     _drawnEnchant = enchantOn;
     _upgradeText = [upgrade copy];
     _enchantmentText = [enchantment copy];
     Object *rootTransform = Get(root, "get_transform");
-    StretchAtTop(rootTransform, 0, 0, 1000.0f);
-    float textHeight = _topPad + _extraTop;
-    float textWidth = fmaxf(1, width - 2 * _inset);
+
+    float padL = 0, padR = 0;
+    ContentHorizontalPadding(content, &padL, &padR);
+    float effectiveW = (padL + padR > 0 && contentW - padL - padR >= 40) ? (contentW - padL - padR) : contentW;
     NSString *upDiag = nil, *enDiag = nil;
-    float upH = [self layoutText:upgrade label:_upgradeLabel top:textHeight width:textWidth diag:&upDiag];
-    textHeight += upH;
-    float enH = [self layoutText:enchantment label:_enchantmentLabel top:textHeight width:textWidth diag:&enDiag];
-    textHeight += enH;
-    [self drawSwitch:_upgrade on:upgradeOn top:textHeight];
-    [self drawSwitch:_enchant on:enchantOn top:textHeight + _rowHeight + _gap];
-    float height = textHeight + _controlsHeight;
-    StretchAtTop(rootTransform, 0, 0, height);
-    SetValue(Target(_layout), "set_minHeight", &height);
-    SetValue(Target(_layout), "set_preferredHeight", &height);
-    RebuildContentLayout(content);
+    float height = 0, actualRootW = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        StretchAtTop(rootTransform, 0, 0, 1000.0f);
+        float textHeight = _topPad + _extraTop;
+        float textWidth = fmaxf(1, effectiveW - 2 * _inset);
+        textHeight += [self layoutText:upgrade label:_upgradeLabel top:textHeight width:textWidth diag:&upDiag];
+        textHeight += [self layoutText:enchantment label:_enchantmentLabel top:textHeight width:textWidth diag:&enDiag];
+        [self drawSwitch:_upgrade on:upgradeOn top:textHeight];
+        [self drawSwitch:_enchant on:enchantOn top:textHeight + _rowHeight + _gap];
+        height = textHeight + _controlsHeight;
+        StretchAtTop(rootTransform, 0, 0, height);
+        SetValue(Target(_layout), "set_minHeight", &height);
+        SetValue(Target(_layout), "set_preferredHeight", &height);
+        RebuildContentLayout(content);
+        Object *rootRect = Get(rootTransform, "get_rect");
+        actualRootW = rootRect ? ((const float *)unity.object_unbox(rootRect))[2] : 0;
+        if (pass == 0 && isfinite(actualRootW) && actualRootW >= 40 && fabsf(actualRootW - effectiveW) > 1.0f) {
+            effectiveW = actualRootW;
+            continue;
+        }
+        break;
+    }
+
     if (_showEnchantFromTop && enchantment.length) {
         _showEnchantFromTop = NO;
         Object *scroll = Target(_scroll);
@@ -437,9 +506,9 @@ static BOOL ToggleOn(PreviewSwitch control) {
         SetValue(scroll, "set_verticalNormalizedPosition", &top);
     }
     NSString *layoutDiag = [NSString stringWithFormat:
-        @"%s\nw=%.1f font=%.1f topPad=%.1f extraTop=%.1f upLen=%lu enLen=%lu\n"
+        @"%s\ncontentW=%.1f padL=%.1f padR=%.1f effW=%.1f actualRootW=%.1f font=%.1f topPad=%.1f extraTop=%.1f upLen=%lu enLen=%lu\n"
         "up=%@\nen=%@\nrootH=%.1f\n%@\n",
-        BPP_BUILD_MARKER, width, _fontSize, _topPad, _extraTop,
+        BPP_BUILD_MARKER, contentW, padL, padR, effectiveW, actualRootW, _fontSize, _topPad, _extraTop,
         (unsigned long)upgrade.length, (unsigned long)enchantment.length,
         upDiag ?: @"", enDiag ?: @"", height, [self contentChildrenDiag:content]];
     NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;

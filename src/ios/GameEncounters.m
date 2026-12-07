@@ -2155,18 +2155,33 @@ static BOOL IsEndOfRun(void) {
 
 static Object *FindRootCanvas(Object *component) {
     if (!component) return NULL;
+    Object *graphic = Get(component, "get_targetGraphic");
+    Object *canvas = graphic ? Get(graphic, "get_canvas") : NULL;
     ClassInfo *canvasType = FindClass("UnityEngine", "Canvas");
     ClassInfo *sysType = FindClass("System", "Type");
-    if (!canvasType || !sysType) return NULL;
-    Object *typeObj = unity.type_get_object(unity.class_get_type(canvasType));
-    if (!typeObj) return NULL;
-    const MethodInfo *inParent = Overload(unity.object_get_class(component), "GetComponentInParent", 1, 0, sysType);
-    Object *canvas = inParent ? Call(inParent, component, (void *[]){typeObj}, NULL) : NULL;
-    if (!canvas) {
+    ClassInfo *compType = FindClass("UnityEngine", "Component");
+    ClassInfo *goType = FindClass("UnityEngine", "GameObject");
+    Object *typeObj = (canvasType && sysType) ? unity.type_get_object(unity.class_get_type(canvasType)) : NULL;
+    if (!canvas && compType && typeObj) {
+        const MethodInfo *inParent1 = Overload(compType, "GetComponentInParent", 1, 0, sysType);
+        if (inParent1) canvas = Call(inParent1, component, (void *[]){typeObj}, NULL);
+        if (!canvas) {
+            const MethodInfo *inParent2 = Overload(compType, "GetComponentInParent", 2, 0, sysType);
+            if (inParent2) {
+                bool includeInactive = true;
+                canvas = Call(inParent2, component, (void *[]){typeObj, &includeInactive}, NULL);
+            }
+        }
+    }
+    if (!canvas && typeObj) {
+        const MethodInfo *getGoComp = goType ? Overload(goType, "GetComponent", 1, 0, sysType) : NULL;
+        const MethodInfo *getComp = compType ? Overload(compType, "GetComponent", 1, 0, sysType) : NULL;
         Object *cursor = Get(component, "get_transform");
         while (cursor) {
-            const MethodInfo *getComp = Overload(unity.object_get_class(cursor), "GetComponent", 1, 0, sysType);
-            Object *found = getComp ? Call(getComp, cursor, (void *[]){typeObj}, NULL) : NULL;
+            Object *go = getGoComp ? Get(cursor, "get_gameObject") : NULL;
+            Object *found = (go && getGoComp)
+                ? Call(getGoComp, go, (void *[]){typeObj}, NULL)
+                : (getComp ? Call(getComp, cursor, (void *[]){typeObj}, NULL) : NULL);
             if (found) { canvas = found; break; }
             cursor = Get(cursor, "get_parent");
         }
@@ -2182,12 +2197,15 @@ static BOOL WorldToScreen2D(Object *camera, ClassInfo *vec3Type, float x, float 
         return YES;
     }
     if (!vec3Type) return NO;
-    ClassInfo *camClass = unity.object_get_class(camera);
+    ClassInfo *camType = FindClass("UnityEngine", "Camera");
+    ClassInfo *camClass = camType ?: unity.object_get_class(camera);
     float pt[3] = {x, y, z};
-    const MethodInfo *m1 = Overload(camClass, "WorldToScreenPoint", 1, 0, vec3Type);
+    const MethodInfo *m1 = Overload(camClass, "WorldToScreenPoint", 1, 0, vec3Type)
+        ?: Overload(unity.object_get_class(camera), "WorldToScreenPoint", 1, 0, vec3Type);
     Object *res = m1 ? Call(m1, camera, (void *[]){pt}, NULL) : NULL;
     if (!res) {
-        const MethodInfo *m2 = Overload(camClass, "WorldToScreenPoint", 2, 0, vec3Type);
+        const MethodInfo *m2 = Overload(camClass, "WorldToScreenPoint", 2, 0, vec3Type)
+            ?: Overload(unity.object_get_class(camera), "WorldToScreenPoint", 2, 0, vec3Type);
         if (m2) {
             int32_t eye = 2; // MonoOrStereoscopicEye.Mono
             res = Call(m2, camera, (void *[]){pt, &eye}, NULL);
@@ -2204,12 +2222,13 @@ static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
     if (outDiag) *outDiag = @"none";
     if (!component) return CGRectZero;
     ClassInfo *rectType = FindClass("UnityEngine", "RectTransform");
+    ClassInfo *compType = FindClass("UnityEngine", "Component");
     ClassInfo *sysType = FindClass("System", "Type");
     Object *transform = Get(component, "get_transform");
     Object *rect = (transform && rectType && unity.class_is_assignable_from(rectType, unity.object_get_class(transform)))
         ? transform : NULL;
-    if (!rect && rectType && sysType) {
-        const MethodInfo *getComp = Overload(unity.object_get_class(component), "GetComponent", 1, 0, sysType);
+    if (!rect && rectType && compType && sysType) {
+        const MethodInfo *getComp = Overload(compType, "GetComponent", 1, 0, sysType);
         if (getComp) {
             void *args[] = {unity.type_get_object(unity.class_get_type(rectType))};
             Object *found = args[0] ? Call(getComp, component, args, NULL) : NULL;
