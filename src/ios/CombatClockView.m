@@ -25,7 +25,7 @@
 }
 
 + (UIImage *)renderPauseIcon:(BOOL)isPlay {
-    CGSize size = CGSizeMake(16.0, 16.0);
+    CGSize size = CGSizeMake(18.0, 18.0);
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
     format.opaque = NO;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
@@ -36,15 +36,15 @@
         [[UIColor colorWithRed:0.969 green:0.910 blue:0.792 alpha:1.0] setFill];
         if (isPlay) {
             UIBezierPath *tri = [UIBezierPath bezierPath];
-            [tri moveToPoint:CGPointMake(3.5, 2.2)];
-            [tri addLineToPoint:CGPointMake(13.5, 8.0)];
-            [tri addLineToPoint:CGPointMake(3.5, 13.8)];
+            [tri moveToPoint:CGPointMake(4.0, 2.5)];
+            [tri addLineToPoint:CGPointMake(15.2, 9.0)];
+            [tri addLineToPoint:CGPointMake(4.0, 15.5)];
             [tri closePath];
             tri.lineJoinStyle = kCGLineJoinRound;
             [tri fill];
         } else {
-            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(3.2, 2.2, 3.3, 11.6) cornerRadius:1.0] fill];
-            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(9.5, 2.2, 3.3, 11.6) cornerRadius:1.0] fill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(3.6, 2.5, 3.7, 13.0) cornerRadius:1.1] fill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(10.7, 2.5, 3.7, 13.0) cornerRadius:1.1] fill];
         }
     }];
 }
@@ -79,7 +79,7 @@
 
         _timeLabel = [UILabel new];
         _timeLabel.textAlignment = NSTextAlignmentCenter;
-        _timeLabel.font = [UIFont monospacedDigitSystemFontOfSize:21.0 weight:UIFontWeightMedium];
+        _timeLabel.font = [UIFont monospacedDigitSystemFontOfSize:24.0 weight:UIFontWeightMedium];
         _timeLabel.adjustsFontSizeToFitWidth = YES;
         _timeLabel.minimumScaleFactor = 0.65;
         _timeLabel.textColor = [UIColor colorWithRed:0.604 green:0.522 blue:0.412 alpha:1.0];
@@ -99,7 +99,7 @@
 
         _speedLabel = [UILabel new];
         _speedLabel.textAlignment = NSTextAlignmentCenter;
-        _speedLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+        _speedLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
         _speedLabel.textColor = [UIColor colorWithRed:0.969 green:0.910 blue:0.792 alpha:1.0];
         _speedLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.85];
         _speedLabel.shadowOffset = CGSizeMake(0.0, 1.0);
@@ -203,8 +203,7 @@
     _lastSafe = safe;
 
     const CGFloat padding = 4.0;
-    const CGFloat target = 44.0;
-    const CGFloat width = 2.0 * target + 2.0 * padding; // 96pt
+    const CGFloat gap = 5.0;
 
     CGRect vault = CGRectMake(
         vaultNorm.origin.x * bounds.size.width,
@@ -213,12 +212,14 @@
         vaultNorm.size.height * bounds.size.height
     );
     CGRect safeRect = UIEdgeInsetsInsetRect(bounds, safe);
-    CGFloat left = MIN(MAX(CGRectGetMaxX(vault) + padding, CGRectGetMinX(safeRect)),
+    CGFloat availWidth = CGRectGetMaxX(safeRect) - (CGRectGetMaxX(vault) + gap);
+    CGFloat width = MIN(116.0, MAX(96.0, availWidth));
+    CGFloat left = MIN(MAX(CGRectGetMaxX(vault) + gap, CGRectGetMinX(safeRect)),
         CGRectGetMaxX(safeRect) - width);
-    CGFloat plaqueBottom = MIN(CGRectGetMaxY(vault), CGRectGetMaxY(safeRect));
-    CGFloat plaqueTop = MAX(CGRectGetMinY(safeRect), MIN(CGRectGetMinY(vault), plaqueBottom - 80.0));
-    CGFloat plaqueHeight = MAX(plaqueBottom - plaqueTop, 68.0);
-    CGFloat viewHeight = MAX(plaqueHeight, CGRectGetMaxY(safeRect) - plaqueTop);
+    CGFloat plaqueBottom = MIN(CGRectGetMaxY(vault) + 4.0, CGRectGetMaxY(bounds) - 6.0);
+    CGFloat plaqueTop = MAX(CGRectGetMinY(safeRect), MIN(CGRectGetMinY(vault) + 2.0, plaqueBottom - 92.0));
+    CGFloat plaqueHeight = MAX(plaqueBottom - plaqueTop, 78.0);
+    CGFloat viewHeight = MAX(plaqueHeight, CGRectGetMaxY(bounds) - plaqueTop);
 
     self.frame = CGRectMake(left, plaqueTop, width, viewHeight);
     _plaque.frame = CGRectMake(0.0, 0.0, width, plaqueHeight);
@@ -242,10 +243,10 @@
 
     _speedLabel.frame = CGRectMake(innerLeft, 0.0, width * 0.5 - innerLeft, controlsHeight);
     _pauseIconView.frame = CGRectMake(
-        (width * 0.5 - innerLeft - 16.0) * 0.5,
-        (controlsHeight - 16.0) * 0.5,
-        16.0,
-        16.0
+        (width * 0.5 - innerLeft - 18.0) * 0.5,
+        (controlsHeight - 18.0) * 0.5,
+        18.0,
+        18.0
     );
 }
 

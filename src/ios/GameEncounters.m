@@ -2143,9 +2143,14 @@ static Object *FindSettingsButton(BOOL *outInRun) {
 
 static BOOL IsChangingScene(ClassInfo *data) {
     ClassInfo *loader = FindClass("", "SceneLoader") ?: FindClass("TheBazaar", "SceneLoader");
-    if (BoxedTrue(StaticProperty(loader, "IsTransitioning"))) return YES;
+    if (loader && (game.class_is_inited(loader) || !Method(loader, ".cctor", 0))) {
+        const MethodInfo *isTrans = Method(loader, "get_IsTransitioning", 0);
+        if (isTrans && (game.method_get_flags(isTrans, NULL) & 0x10) &&
+            BoxedTrue(Call(isTrans, NULL, NULL, NULL))) return YES;
+    }
     Object *loading = StaticProperty(data, "LoadingScreenController");
     if (loading && BoxedTrue(Get(loading, "get_isActiveAndEnabled"))) {
+        if (BoxedTrue(Get(loading, "get_IsFadingOut"))) return YES;
         Object *fade = Get(loading, "get_FadeAlpha") ?: Field(loading, "FadeAlpha") ?: Field(loading, "_fadeAlpha");
         if (IsClass(fade, "Single")) {
             float alpha = *(const float *)unity.object_unbox(fade);
@@ -3443,8 +3448,9 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 
     BOOL clockInRun = NO, isReplay = NO;
     ReadRunAndReplayState(endOfRun, playing, &clockInRun, &isReplay);
+    BOOL clockInRunReady = clockInRun && (playing || isReplay || (anchorAvailable && self.settingsInRun));
     BPPCombatStatusTick(YES, hasPopup, inspecting, changing, endOfRun,
-        clockInRun, isReplay, playing, now);
+        clockInRunReady, isReplay, playing, now);
 
     NSString *diag = [NSString stringWithFormat:@"%s\nvis=%d run=%d anchor=%d play=%d pop=%d insp=%d chg=%d eor=%d\nrect=%@\n",
         BPP_BUILD_MARKER, visible, inRun, anchorAvailable, playing, hasPopup, inspecting, changing, endOfRun,
@@ -3513,10 +3519,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         BOOL hasPopup = NO, inspecting = NO, changing = NO, endOfRun = NO;
         [self readHudGatesWithData:data now:now allowSearch:NO
             hasPopup:&hasPopup inspecting:&inspecting changing:&changing endOfRun:&endOfRun];
+        Object *anchor = self.settingsAnchor ? unity.gchandle_get_target(self.settingsAnchor) : NULL;
+        BOOL anchorAvailable = anchor && IsActiveInHierarchy(anchor);
         BOOL clockInRun = NO, isReplay = NO;
         ReadRunAndReplayState(endOfRun, isInCombat, &clockInRun, &isReplay);
+        BOOL clockInRunReady = clockInRun && (isInCombat || isReplay || (anchorAvailable && self.settingsInRun));
         BPPCombatStatusTick(NO, hasPopup, inspecting, changing, endOfRun,
-            clockInRun, isReplay, isInCombat, now);
+            clockInRunReady, isReplay, isInCombat, now);
     }
     [self refreshContext:data run:run player:player now:now];
     Object *primary = Get(parent, "get_CardTooltipController");

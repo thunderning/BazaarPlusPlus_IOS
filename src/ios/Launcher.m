@@ -17,6 +17,58 @@ static NSString *const HeroPreference = @"BPP.Catalog.Hero";
 static const CGFloat CatalogShortcutTarget = 44;
 static const CGFloat CatalogShortcutArtwork = 32;
 
+static UIImage *PlateImage(NSString *name) {
+    NSString *path = [NSBundle.mainBundle pathForResource:name ofType:@"png" inDirectory:@"BPPCatalog/art"];
+    UIImage *raw = path ? [UIImage imageWithContentsOfFile:path] : nil;
+    if (!raw || !raw.CGImage) return nil;
+    UIImage *scaled = [UIImage imageWithCGImage:raw.CGImage scale:40.0 / 7.0 orientation:UIImageOrientationUp];
+    return [scaled resizableImageWithCapInsets:UIEdgeInsetsMake(7.0, 7.0, 7.0, 7.0)
+                                 resizingMode:UIImageResizingModeStretch];
+}
+
+static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets safe, UIFont *font) {
+    if (tenWin) {
+        CGFloat top = MAX(8.0, safe.top);
+        CGFloat left = MAX(12.0, safe.left);
+        CGFloat right = MAX(12.0, safe.right);
+        CGFloat contentW = MAX(bounds.size.width - left - right, 0.0);
+        CGFloat rail = MIN(MAX(contentW * 0.27, 144.0), 260.0);
+        CGFloat w = MIN(MAX(rail * 0.29, 44.0), 68.0);
+        CGFloat h = MAX(44.0, bounds.size.height * 0.12);
+        return CGRectMake(bounds.size.width - right - w, top, w, h);
+    }
+    CGFloat inset = MIN(MAX(bounds.size.width * 0.014, 8.0), 16.0);
+    CGFloat top = MAX(inset, safe.top);
+    CGFloat right = MAX(inset, safe.right);
+    CGFloat textW = [@"返回" sizeWithAttributes:@{NSFontAttributeName: font ?: [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold]}].width;
+    CGFloat w = ceil(textW) + 42.0;
+    CGFloat h = 40.0;
+    return CGRectMake(bounds.size.width - right - w, top, w, h);
+}
+
+@interface BPPLoadingCoverView : UIView
+@property(nonatomic) BOOL tenWin;
+@property(nonatomic) UIButton *closeButton;
+@property(nonatomic) UILabel *statusLabel;
+@end
+
+@implementation BPPLoadingCoverView
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect bounds = self.bounds;
+    UIEdgeInsets safe = self.safeAreaInsets;
+    self.closeButton.frame = CloseButtonFrameForTenWin(self.tenWin, bounds, safe, self.closeButton.titleLabel.font);
+    CGRect safeRect = UIEdgeInsetsInsetRect(bounds, safe);
+    CGSize fit = [self.statusLabel sizeThatFits:CGSizeMake(safeRect.size.width * 0.8, safeRect.size.height)];
+    self.statusLabel.frame = CGRectMake(
+        CGRectGetMidX(safeRect) - fit.width * 0.5,
+        CGRectGetMidY(safeRect) - fit.height * 0.5,
+        fit.width,
+        fit.height
+    );
+}
+@end
+
 @interface CatalogOverlay : NSObject <WKScriptMessageHandler, WKNavigationDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic) UITapGestureRecognizer *touchObserver;
 @property(nonatomic, weak) UIWindow *window;
@@ -295,40 +347,57 @@ static const CGFloat CatalogShortcutArtwork = 32;
     }];
 }
 
+- (UIButton *)plateCloseButtonForTenWin:(BOOL)tenWin action:(SEL)action {
+    UIImage *normal = PlateImage(@"control-normal");
+    UIImage *selected = PlateImage(@"control-selected");
+    if (!normal) {
+        UIButton *fallback = [self button:tenWin ? @"×" : @"返回" action:action];
+        fallback.translatesAutoresizingMaskIntoConstraints = YES;
+        fallback.accessibilityLabel = tenWin ? @"关闭" : @"返回";
+        return fallback;
+    }
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    [button setTitle:tenWin ? @"×" : @"返回" forState:UIControlStateNormal];
+    UIColor *normalColor = tenWin
+        ? [UIColor colorWithRed:0.949 green:0.894 blue:0.776 alpha:1.0]
+        : [UIColor colorWithRed:0.961 green:0.890 blue:0.729 alpha:1.0];
+    UIColor *activeColor = [UIColor colorWithRed:1.0 green:0.953 blue:0.839 alpha:1.0];
+    [button setTitleColor:normalColor forState:UIControlStateNormal];
+    [button setTitleColor:activeColor forState:UIControlStateHighlighted];
+    button.titleLabel.font = [UIFont systemFontOfSize:tenWin ? 28.0 : 17.0 weight:UIFontWeightSemibold];
+    [button setBackgroundImage:normal forState:UIControlStateNormal];
+    if (selected) [button setBackgroundImage:selected forState:UIControlStateHighlighted];
+    button.accessibilityLabel = tenWin ? @"关闭" : @"返回";
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
 - (UIView *)addLoadingCover:(NSString *)text forTenWin:(BOOL)tenWin {
-    UIView *cover = [[UIView alloc] initWithFrame:self.window.bounds];
+    BPPLoadingCoverView *cover = [[BPPLoadingCoverView alloc] initWithFrame:self.window.bounds];
     cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     cover.backgroundColor = [UIColor colorWithRed:.055 green:.039 blue:.027 alpha:1];
+    cover.tenWin = tenWin;
 
     UILabel *label = [UILabel new];
     label.textColor = [UIColor colorWithRed:.95 green:.89 blue:.73 alpha:1];
     label.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
     label.textAlignment = NSTextAlignmentCenter;
     label.numberOfLines = 0;
-    label.translatesAutoresizingMaskIntoConstraints = NO;
     label.text = text;
     if (tenWin) self.tenWinLoadingStatus = label;
     else self.catalogLoadingStatus = label;
 
-    UIButton *back = [self button:tenWin ? @"×" : @"返回"
-                           action:tenWin ? @selector(destroyTenWin) : @selector(destroyCatalog)];
-    back.accessibilityLabel = tenWin ? @"关闭" : @"返回";
+    UIButton *back = [self plateCloseButtonForTenWin:tenWin
+        action:tenWin ? @selector(destroyTenWin) : @selector(destroyCatalog)];
+    cover.statusLabel = label;
+    cover.closeButton = back;
 
     [cover addSubview:label];
     [cover addSubview:back];
-    UILayoutGuide *safe = cover.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
-        [label.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-        [label.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
-        [label.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:.8],
-        [back.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-        [back.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-        [back.widthAnchor constraintEqualToConstant:62],
-        [back.heightAnchor constraintEqualToConstant:44],
-    ]];
     [UIView performWithoutAnimation:^{
         [self.window addSubview:cover];
-        [self.window layoutIfNeeded];
+        [cover setNeedsLayout];
+        [cover layoutIfNeeded];
     }];
     return cover;
 }
@@ -435,21 +504,16 @@ static const CGFloat CatalogShortcutArtwork = 32;
 - (void)showErrorBackForTenWin:(BOOL)tenWin {
     UIButton *existing = tenWin ? self.tenWinErrorBack : self.catalogErrorBack;
     if (existing) return;
-    UIButton *back = [self button:tenWin ? @"×" : @"返回"
-                           action:tenWin ? @selector(destroyTenWin) : @selector(destroyCatalog)];
-    back.accessibilityLabel = tenWin ? @"关闭" : @"返回";
+    UIButton *back = [self plateCloseButtonForTenWin:tenWin
+        action:tenWin ? @selector(destroyTenWin) : @selector(destroyCatalog)];
+    back.translatesAutoresizingMaskIntoConstraints = YES;
+    back.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
     if (tenWin) self.tenWinErrorBack = back;
     else self.catalogErrorBack = back;
     [UIView performWithoutAnimation:^{
+        back.frame = CloseButtonFrameForTenWin(tenWin, self.window.bounds, self.window.safeAreaInsets,
+            back.titleLabel.font);
         [self.window addSubview:back];
-        UILayoutGuide *safe = self.window.safeAreaLayoutGuide;
-        [NSLayoutConstraint activateConstraints:@[
-            [back.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-            [back.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-            [back.widthAnchor constraintEqualToConstant:62],
-            [back.heightAnchor constraintEqualToConstant:44],
-        ]];
-        [self.window layoutIfNeeded];
     }];
 }
 

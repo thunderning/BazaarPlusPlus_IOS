@@ -171,9 +171,15 @@ static NSString *FormatElapsedMs(double ms) {
 @property(nonatomic) NSTimeInterval lastFallbackTickNow;
 
 @property(nonatomic) BOOL eventsSubscribed;
+@property(nonatomic) BOOL frameEventSubscribed;
 @property(nonatomic) NSTimeInterval nextEventAttempt;
 @property(nonatomic) GCHandle startedDelegate;
 @property(nonatomic) GCHandle endedDelegate;
+@property(nonatomic) GCHandle frameAdvancedDelegate;
+@property(nonatomic) int32_t processedFrames;
+@property(nonatomic) BOOL hasFrameEvents;
+@property(nonatomic) uintptr_t lastFrameArg;
+@property(nonatomic) NSTimeInterval combatStartedAt;
 @property(nonatomic) NSString *eventHookDiag;
 @property(nonatomic) NSString *lastDiagWritten;
 
@@ -206,6 +212,7 @@ static NSString *FormatElapsedMs(double ms) {
 @property(nonatomic) BOOL lastEligible;
 - (void)onCombatStarted;
 - (void)onCombatEnded;
+- (void)onCombatFrameAdvancedWithArg:(uintptr_t)arg;
 @end
 
 static CombatStatusController *combatController;
@@ -221,6 +228,10 @@ static void OnCombatStartedNative(void *target, const MethodInfo *method) {
 
 static void OnCombatEndedNative(void *target, const MethodInfo *method) {
     @autoreleasepool { [SharedController() onCombatEnded]; }
+}
+
+static void OnCombatFrameAdvancedNative(void *target, uintptr_t arg, const MethodInfo *method) {
+    @autoreleasepool { [SharedController() onCombatFrameAdvancedWithArg:arg]; }
 }
 
 @implementation CombatStatusController
@@ -240,11 +251,13 @@ static void OnCombatEndedNative(void *target, const MethodInfo *method) {
 
 - (void)writeDiagnostics:(NSString *)reason {
     NSString *diag = [NSString stringWithFormat:
-        @"%s\nreason=%@ enabled=%d active=%d paused=%d completed=%d elapsedMs=%.0f speed=%.2f\n"
+        @"%s\nreason=%@ enabled=%d active=%d paused=%d completed=%d elapsedMs=%.0f speed=%.2f "
+        @"frames=%d hasFrames=%d frameSub=%d lastArg=%llu\n"
         @"events=%@ vault=%@ ui=%@\n",
         BPP_BUILD_MARKER, reason ?: @"-", _enabled, _isCombatPlaybackActive, _isPaused,
         _hasCompletedCombat, _isCombatPlaybackActive ? _logicalElapsedMs : _lastCombatElapsedMs,
-        _speedMultiplier, _eventHookDiag ?: @"pending",
+        _speedMultiplier, _processedFrames, _hasFrameEvents, _frameEventSubscribed,
+        (unsigned long long)_lastFrameArg, _eventHookDiag ?: @"pending",
         _hasVaultRect ? NSStringFromCGRect(_vaultNormRect) : @"none",
         _lastUiDiag ?: @"-"];
     if ([diag isEqual:_lastDiagWritten]) return;
@@ -307,17 +320,30 @@ static void OnCombatEndedNative(void *target, const MethodInfo *method) {
 }
 
 - (void)onCombatStarted {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     _isCombatPlaybackActive = YES;
     _hasCompletedCombat = NO;
     _logicalElapsedMs = 0.0;
     _isPaused = NO;
+    _processedFrames = 0;
+    _hasFrameEvents = NO;
+    _lastFrameArg = 0;
+    _combatStartedAt = now;
     ClassInfo *timeClass = FindClass("UnityEngine", "Time");
     NSNumber *fc = timeClass ? BoxedInt(StaticGetter(timeClass, "get_frameCount")) : nil;
     _lastTimeFrameCount = fc ? fc.intValue : -1;
-    _lastFallbackTickNow = NSProcessInfo.processInfo.systemUptime;
-    [self enforceSpeedAtNow:_lastFallbackTickNow];
+    _lastFallbackTickNow = now;
+    [self enforceSpeedAtNow:now];
     [self writeDiagnostics:@"combat_started"];
     [self publishStateIfVisibleChanged:NO];
+}
+
+- (void)onCombatFrameAdvancedWithArg:(uintptr_t)arg {
+    if (!_isCombatPlaybackActive) return;
+    _hasFrameEvents = YES;
+    _processedFrames++;
+    _lastFrameArg = arg;
+    _logicalElapsedMs = (double)MAX(_processedFrames - 1, 0) * 50.0;
 }
 
 - (void)onCombatEnded {
@@ -333,23 +359,28 @@ static void OnCombatEndedNative(void *target, const MethodInfo *method) {
     if (_isPaused) [self trySetPaused:NO now:now];
     _isCombatPlaybackActive = NO;
     _hasCompletedCombat = NO;
+    _processedFrames = 0;
+    _hasFrameEvents = NO;
+    _lastFrameArg = 0;
     _logicalElapsedMs = 0.0;
     _lastCombatElapsedMs = 0.0;
 }
 
-- (Object *)createZeroArgDelegateOfType:(ClassInfo *)delegateType callback:(void (*)(void *, const MethodInfo *))fn {
-    if (!delegateType) return NULL;
+- (Object *)createDelegateOfType:(ClassInfo *)delegateType
+                     invokeArity:(int)arity
+            expectedInstructions:(const uint32_t *)expected
+                        callback:(void *)fn {
+    if (!delegateType || !expected || !fn) return NULL;
     const MethodInfo *placeholder = Method(FindClass("System.Threading", "Thread"), "MemoryBarrier", 0);
-    const MethodInfo *invoke = Method(delegateType, "Invoke", 0);
+    const MethodInfo *invoke = Method(delegateType, "Invoke", arity);
     const MethodInfo *init = Method(delegateType, ".ctor", 2);
     if (!placeholder || !(cs.method_get_flags(placeholder, NULL) & 0x10) || !invoke || !init) return NULL;
 
     const uint32_t *instructions = NULL;
     memcpy(&instructions, invoke, sizeof(instructions));
-    const uint32_t expected[] = {0xf9400c02, 0xf9402008, 0xf9401401, 0xaa0803e0, 0xd61f0040};
     Dl_info image;
     if (!instructions || !dladdr(instructions, &image) || !strstr(image.dli_fname ?: "", "UnityFramework") ||
-        memcmp(instructions, expected, sizeof(expected))) return NULL;
+        memcmp(instructions, expected, 5 * sizeof(uint32_t))) return NULL;
 
     ClassInfo *base = FindClass("System", "Delegate");
     FieldInfo *methodPtr = base ? unity.class_get_field_from_name(base, "method_ptr") : NULL;
@@ -385,10 +416,13 @@ static void OnCombatEndedNative(void *target, const MethodInfo *method) {
         [self writeDiagnostics:@"events_missing"];
         return;
     }
+    static const uint32_t zeroArgExpected[5] = {0xf9400c02, 0xf9402008, 0xf9401401, 0xaa0803e0, 0xd61f0040};
     ClassInfo *startDelType = unity.class_from_type(unity.method_get_param(addStart, 0));
     ClassInfo *endDelType = unity.class_from_type(unity.method_get_param(addEnd, 0));
-    Object *startDel = [self createZeroArgDelegateOfType:startDelType callback:OnCombatStartedNative];
-    Object *endDel = [self createZeroArgDelegateOfType:endDelType callback:OnCombatEndedNative];
+    Object *startDel = [self createDelegateOfType:startDelType invokeArity:0
+                             expectedInstructions:zeroArgExpected callback:(void *)OnCombatStartedNative];
+    Object *endDel = [self createDelegateOfType:endDelType invokeArity:0
+                           expectedInstructions:zeroArgExpected callback:(void *)OnCombatEndedNative];
     if (!startDel || !endDel) {
         _eventHookDiag = @"delegate_abi_mismatch";
         [self writeDiagnostics:@"events_abi_mismatch"];
@@ -403,7 +437,7 @@ static void OnCombatEndedNative(void *target, const MethodInfo *method) {
     if (ok1 && ok2) {
         _eventsSubscribed = YES;
         _eventHookDiag = @"ready";
-        [self probeGenericEventInvoke:events];
+        [self subscribeFrameEvent:events];
         [self writeDiagnostics:@"events_subscribed"];
     } else {
         _eventHookDiag = @"add_listener_failed";
@@ -411,15 +445,26 @@ static void OnCombatEndedNative(void *target, const MethodInfo *method) {
     }
 }
 
-- (void)probeGenericEventInvoke:(ClassInfo *)events {
+- (void)subscribeFrameEvent:(ClassInfo *)events {
     Object *frameEv = StaticFieldObj(events, "CombatSimFrameAdvanced");
     const MethodInfo *addFrame = frameEv ? Method(unity.object_get_class(frameEv), "AddListener", 2) : NULL;
     ClassInfo *delType = addFrame ? unity.class_from_type(unity.method_get_param(addFrame, 0)) : NULL;
+    static const uint32_t oneArgExpected[5] = {0xf9400c03, 0xf9402008, 0xf9401402, 0xaa0803e0, 0xd61f0060};
+    Object *frameDel = [self createDelegateOfType:delType invokeArity:1
+                             expectedInstructions:oneArgExpected callback:(void *)OnCombatFrameAdvancedNative];
+    if (frameDel) {
+        _frameAdvancedDelegate = unity.gchandle_new(frameDel, false);
+        BOOL okFrame = NO;
+        Call(addFrame, frameEv, (void *[]){frameDel, NULL}, &okFrame);
+        _frameEventSubscribed = okFrame;
+        _eventHookDiag = [NSString stringWithFormat:@"ready|frame_sub=%d", okFrame];
+        return;
+    }
     const MethodInfo *invoke = delType ? Method(delType, "Invoke", 1) : NULL;
     const uint32_t *insns = NULL;
     if (invoke) memcpy(&insns, invoke, sizeof(insns));
     if (insns) {
-        _eventHookDiag = [NSString stringWithFormat:@"ready|frame_invoke=%08x %08x %08x %08x %08x",
+        _eventHookDiag = [NSString stringWithFormat:@"ready|frame_sub=0|frame_invoke=%08x %08x %08x %08x %08x",
             insns[0], insns[1], insns[2], insns[3], insns[4]];
     }
 }
@@ -477,6 +522,10 @@ static void OnCombatEndedNative(void *target, const MethodInfo *method) {
 
 - (void)advanceClockWithBackground:(BOOL)background now:(NSTimeInterval)now {
     if (!_isCombatPlaybackActive || _isPaused) return;
+    if (_hasFrameEvents) return;
+    if (_frameEventSubscribed && (now - _combatStartedAt) < 0.5) return;
+    if ([self readFinalBlowState] != 0) return;
+
     ClassInfo *timeClass = FindClass("UnityEngine", "Time");
     if (!timeClass) return;
 
