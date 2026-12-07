@@ -2636,10 +2636,13 @@ static BOOL FinishItemTooltipFadeIn(Object *controller) {
 @property(nonatomic) GCHandle popupManager;
 @property(nonatomic) NSTimeInterval nextPopupCheck;
 @property(nonatomic) GCHandle sceneLoaderHandle;
+@property(nonatomic) GCHandle loadingScreenHandle;
 @property(nonatomic) GCHandle betweenSceneHandle;
 @property(nonatomic) GCHandle searchTransitionHandle;
 @property(nonatomic) GCHandle appLoadingHandle;
 @property(nonatomic) NSTimeInterval nextTransitionScan;
+@property(nonatomic) NSMutableArray<NSString *> *hudHistory;
+@property(nonatomic) NSString *lastHudHistoryKey;
 @property(nonatomic) BOOL hudPosted;
 @property(nonatomic) BOOL lastHudVisible;
 @property(nonatomic) BOOL lastHudInRun;
@@ -3404,16 +3407,29 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 - (BOOL)isChangingOrLoadingWithData:(ClassInfo *)data
                                 now:(NSTimeInterval)now
                         allowSearch:(BOOL)allowSearch
+                        activeScene:(NSString * __autoreleasing *)outScene
                              reason:(NSString * __autoreleasing *)outReason {
     BOOL canScan = allowSearch && now >= self.nextTransitionScan;
     BOOL scanned = NO;
+    NSString *sceneName = nil;
 
     ClassInfo *loaderType = FindClass("", "SceneLoader") ?: FindClass("TheBazaar", "SceneLoader");
     if (loaderType && (game.class_is_inited(loaderType) || !Method(loaderType, ".cctor", 0))) {
         const MethodInfo *isTrans = Method(loaderType, "get_IsTransitioning", 0);
         if (isTrans && (game.method_get_flags(isTrans, NULL) & 0x10) &&
             BoxedTrue(Call(isTrans, NULL, NULL, NULL))) {
+            if (outScene) *outScene = sceneName;
             if (outReason) *outReason = @"scene_trans";
+            return YES;
+        }
+        const MethodInfo *activeSceneMethod = Method(loaderType, "get_ActiveScene", 0);
+        if (activeSceneMethod && (game.method_get_flags(activeSceneMethod, NULL) & 0x10)) {
+            sceneName = EnumName(Call(activeSceneMethod, NULL, NULL, NULL));
+        }
+        if (outScene) *outScene = sceneName;
+        if ([sceneName isEqual:@"DefaultLoading"] || [sceneName isEqual:@"GameplayLoading"] ||
+            [sceneName isEqual:@"InitializationScene"]) {
+            if (outReason) *outReason = @"scene_loading_id";
             return YES;
         }
         if (!_sceneLoaderHandle) scanned = canScan;
@@ -3424,9 +3440,20 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             if (outReason) *outReason = @"scene_loading";
             return YES;
         }
+    } else if (outScene) {
+        *outScene = nil;
     }
 
     Object *loading = StaticProperty(data, "LoadingScreenController");
+    if (!loading) {
+        ClassInfo *loadingType = FindClass("TheBazaar", "LoadingScreenController")
+            ?: FindClass("", "LoadingScreenController");
+        if (loadingType) {
+            if (!_loadingScreenHandle) scanned = scanned || canScan;
+            loading = [self cachedObjectInSlot:&_loadingScreenHandle type:loadingType
+                                     allowSearch:allowSearch canScan:canScan];
+        }
+    }
     if (loading && BoxedTrue(Get(loading, "get_isActiveAndEnabled"))) {
         if (BoxedTrue(Get(loading, "get_IsFadingOut"))) {
             if (scanned) self.nextTransitionScan = now + 0.5;
@@ -3435,7 +3462,8 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         }
         Object *fade = Get(loading, "get_FadeAlpha") ?: Field(loading, "FadeAlpha") ?: Field(loading, "_fadeAlpha");
         float alpha = 0.0f;
-        if (ReadFloatValue(fade, &alpha) && alpha > 0.01f) {
+        // LoadingScreenController keeps FadeAlpha < 1.0f while covering the screen and fades it toward 1.0f as it exits.
+        if (ReadFloatValue(fade, &alpha) && alpha < 1.0f) {
             if (scanned) self.nextTransitionScan = now + 0.5;
             if (outReason) *outReason = @"loading_alpha";
             return YES;
@@ -3463,20 +3491,22 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 
     ClassInfo *searchType = FindClass("", "SearchOpponentTransition") ?: FindClass("TheBazaar", "SearchOpponentTransition");
     if (searchType) {
-        if (!_searchTransitionHandle) scanned = scanned || canScan;
-        Object *search = [self cachedObjectInSlot:&_searchTransitionHandle type:searchType
-                                      allowSearch:allowSearch canScan:canScan];
-        if (search && IsActiveInHierarchy(search)) {
-            if (BoxedTrue(Get(search, "get_IsInTransition"))) {
+        if (game.class_is_inited(searchType) || !Method(searchType, ".cctor", 0)) {
+            const MethodInfo *isInTrans = Method(searchType, "get_IsInTransition", 0);
+            if (isInTrans && (game.method_get_flags(isInTrans, NULL) & 0x10) &&
+                BoxedTrue(Call(isInTrans, NULL, NULL, NULL))) {
                 if (scanned) self.nextTransitionScan = now + 0.5;
                 if (outReason) *outReason = @"search_opp";
                 return YES;
             }
-            if (CanvasGroupVisible(Field(search, "_canvasGroup"), 0.01f)) {
-                if (scanned) self.nextTransitionScan = now + 0.5;
-                if (outReason) *outReason = @"search_opp_alpha";
-                return YES;
-            }
+        }
+        if (!_searchTransitionHandle) scanned = scanned || canScan;
+        Object *search = [self cachedObjectInSlot:&_searchTransitionHandle type:searchType
+                                      allowSearch:allowSearch canScan:canScan];
+        if (search && IsActiveInHierarchy(search) && CanvasGroupVisible(Field(search, "_canvasGroup"), 0.01f)) {
+            if (scanned) self.nextTransitionScan = now + 0.5;
+            if (outReason) *outReason = @"search_opp_alpha";
+            return YES;
         }
     }
 
@@ -3503,6 +3533,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                     hasPopup:(BOOL *)outPopup
                   inspecting:(BOOL *)outInspecting
                     changing:(BOOL *)outChanging
+                 activeScene:(NSString * __autoreleasing *)outScene
                    chgReason:(NSString * __autoreleasing *)outChgReason
                     endOfRun:(BOOL *)outEndOfRun {
     Object *popup = self.popupManager ? unity.gchandle_get_target(self.popupManager) : NULL;
@@ -3544,12 +3575,15 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *primaryCtrl = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"))
         ? Get(parent, "get_CardTooltipController") : NULL;
     BOOL inspecting = (primaryCtrl && Get(primaryCtrl, "get_CurrentCard") != NULL) || (self.itemPreviews.view != nil);
+    NSString *activeScene = nil;
     NSString *chgReason = @"-";
-    BOOL changing = [self isChangingOrLoadingWithData:data now:now allowSearch:allowSearch reason:&chgReason];
+    BOOL changing = [self isChangingOrLoadingWithData:data now:now allowSearch:allowSearch
+                                          activeScene:&activeScene reason:&chgReason];
     BOOL endOfRun = IsEndOfRun();
     if (outPopup) *outPopup = hasPopup;
     if (outInspecting) *outInspecting = inspecting;
     if (outChanging) *outChanging = changing;
+    if (outScene) *outScene = activeScene;
     if (outChgReason) *outChgReason = chgReason;
     if (outEndOfRun) *outEndOfRun = endOfRun;
 }
@@ -3576,9 +3610,11 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     }
 
     BOOL hasPopup = NO, inspecting = NO, changing = NO, endOfRun = NO;
+    NSString *activeScene = nil;
     NSString *chgReason = @"-";
     [self readHudGatesWithData:data now:now allowSearch:YES
-        hasPopup:&hasPopup inspecting:&inspecting changing:&changing chgReason:&chgReason endOfRun:&endOfRun];
+        hasPopup:&hasPopup inspecting:&inspecting changing:&changing
+        activeScene:&activeScene chgReason:&chgReason endOfRun:&endOfRun];
 
     BOOL anchorAvailable = anchor && IsActiveInHierarchy(anchor);
     NSString *rectDiag = nil;
@@ -3589,13 +3625,23 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 
     BOOL clockInRun = NO, isReplay = NO;
     ReadRunAndReplayState(endOfRun, playing, &clockInRun, &isReplay);
-    BOOL clockInRunReady = clockInRun && (playing || isReplay || (anchorAvailable && self.settingsInRun));
+    BOOL inGameScene = (!activeScene.length || [activeScene isEqual:@"GameScene"]);
+    BOOL clockInRunReady = inGameScene && clockInRun && (playing || isReplay || (anchorAvailable && self.settingsInRun));
     BPPCombatStatusTick(YES, hasPopup, inspecting, changing, endOfRun,
-        clockInRunReady, isReplay, playing, now);
+        clockInRunReady, inGameScene && isReplay, inGameScene && playing, now);
 
-    NSString *diag = [NSString stringWithFormat:@"%s\nvis=%d run=%d anchor=%d play=%d pop=%d insp=%d chg=%d(%@) eor=%d\nrect=%@\n",
-        BPP_BUILD_MARKER, visible, inRun, anchorAvailable, playing, hasPopup, inspecting, changing, chgReason ?: @"-", endOfRun,
-        rectDiag ?: @"skipped"];
+    NSString *histKey = [NSString stringWithFormat:@"s=%@ v=%d r=%d a=%d p=%d pop=%d i=%d c=%d(%@) e=%d",
+        activeScene ?: @"?", visible, inRun, anchorAvailable, playing, hasPopup, inspecting, changing, chgReason ?: @"-", endOfRun];
+    if (![histKey isEqual:self.lastHudHistoryKey]) {
+        self.lastHudHistoryKey = histKey;
+        if (!self.hudHistory) self.hudHistory = [NSMutableArray array];
+        [self.hudHistory addObject:histKey];
+        if (self.hudHistory.count > 16) [self.hudHistory removeObjectAtIndex:0];
+    }
+    NSString *diag = [NSString stringWithFormat:@"%s\nscene=%@ vis=%d run=%d anchor=%d play=%d pop=%d insp=%d chg=%d(%@) eor=%d\nrect=%@\nhistory:\n%@\n",
+        BPP_BUILD_MARKER, activeScene ?: @"?", visible, inRun, anchorAvailable, playing, hasPopup, inspecting, changing,
+        chgReason ?: @"-", endOfRun, rectDiag ?: @"skipped",
+        self.hudHistory.count ? [self.hudHistory componentsJoinedByString:@"\n"] : @"-"];
     if (![diag isEqual:self.lastHudDiag]) {
         self.lastHudDiag = diag;
         NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
@@ -3658,15 +3704,18 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         }
     } else {
         BOOL hasPopup = NO, inspecting = NO, changing = NO, endOfRun = NO;
+        NSString *activeScene = nil;
         [self readHudGatesWithData:data now:now allowSearch:NO
-            hasPopup:&hasPopup inspecting:&inspecting changing:&changing chgReason:nil endOfRun:&endOfRun];
+            hasPopup:&hasPopup inspecting:&inspecting changing:&changing
+            activeScene:&activeScene chgReason:nil endOfRun:&endOfRun];
         Object *anchor = self.settingsAnchor ? unity.gchandle_get_target(self.settingsAnchor) : NULL;
         BOOL anchorAvailable = anchor && IsActiveInHierarchy(anchor);
         BOOL clockInRun = NO, isReplay = NO;
         ReadRunAndReplayState(endOfRun, isInCombat, &clockInRun, &isReplay);
-        BOOL clockInRunReady = clockInRun && (isInCombat || isReplay || (anchorAvailable && self.settingsInRun));
+        BOOL inGameScene = (!activeScene.length || [activeScene isEqual:@"GameScene"]);
+        BOOL clockInRunReady = inGameScene && clockInRun && (isInCombat || isReplay || (anchorAvailable && self.settingsInRun));
         BPPCombatStatusTick(NO, hasPopup, inspecting, changing, endOfRun,
-            clockInRunReady, isReplay, isInCombat, now);
+            clockInRunReady, inGameScene && isReplay, inGameScene && isInCombat, now);
     }
     [self refreshContext:data run:run player:player now:now];
     Object *primary = Get(parent, "get_CardTooltipController");
