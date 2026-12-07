@@ -1,5 +1,6 @@
 #import "GameEncounters.h"
 #import "CatalogServer.h"
+#import "CombatStatus.h"
 #import "ItemPreviewView.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/CADisplayLink.h>
@@ -1254,11 +1255,13 @@ static void SettingsLabels(Object *root, NSString *text) {
     GCHandle _section;
     GCHandle _navigation;
     GCHandle _setting;
+    GCHandle _combatSetting;
     GCHandle _scroll;
     GCHandle _navigationBackground;
     BOOL _selected;
     BOOL _nativeNavigation;
     BOOL _previousSetting;
+    BOOL _previousCombatSetting;
     NSTimeInterval _nextSearch;
     NSString *_lastStatus;
 }
@@ -1273,7 +1276,7 @@ static void SettingsLabels(Object *root, NSString *text) {
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_combatSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -1350,12 +1353,16 @@ static void SettingsLabels(Object *root, NSString *text) {
     }
     Object *row = header && navToggle ? SettingsClone(donorRoot, section) : NULL;
     Object *toggle = [SettingsComponents(row, toggleType) firstObject].pointerValue;
+    Object *combatRow = row ? SettingsClone(donorRoot, section) : NULL;
+    Object *combatToggle = [SettingsComponents(combatRow, toggleType) firstObject].pointerValue;
     _previousSetting = EnchantAlways();
+    _previousCombatSetting = BPPCombatStatusIsEnabled();
     NSString *navigationFailure = SettingsResetToggle(navToggle, false);
     NSString *settingFailure = SettingsResetToggle(toggle, _previousSetting);
-    if (navigationFailure || settingFailure) {
-        [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@",
-            navigationFailure ?: @"ready", settingFailure ?: @"ready"]];
+    NSString *combatFailure = SettingsResetToggle(combatToggle, _previousCombatSetting);
+    if (navigationFailure || settingFailure || combatFailure) {
+        [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@",
+            navigationFailure ?: @"ready", settingFailure ?: @"ready", combatFailure ?: @"ready"]];
         SettingsDestroy(Get(nav, "get_gameObject"));
         SettingsDestroy(Get(section, "get_gameObject"));
         return;
@@ -1365,9 +1372,12 @@ static void SettingsLabels(Object *root, NSString *text) {
     NSString *language = PreviewLanguage().lowercaseString;
     SettingsLabels(row, [language hasPrefix:@"zh-t"] ? @"預設開啟附魔預覽" :
         !language.length || [language hasPrefix:@"zh"] ? @"附魔预览默认开启" : @"Show enchant previews by default");
+    SettingsLabels(combatRow, [language hasPrefix:@"zh-t"] ? @"戰鬥狀態" :
+        !language.length || [language hasPrefix:@"zh"] ? @"战斗状态" : @"Combat status");
     _section = unity.gchandle_new(section, false);
     _navigation = unity.gchandle_new(navToggle, false);
     _setting = unity.gchandle_new(toggle, false);
+    _combatSetting = unity.gchandle_new(combatToggle, false);
     _scroll = unity.gchandle_new(scroll, false);
     Object *mobileSection = SettingsFindTransform(content, "Sec_Mobile");
     Object *mobileNavigation = SettingsFindTransform(Get(nav, "get_parent"), "Btn_Mobile");
@@ -1382,6 +1392,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     SetProperty(Get(section, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(nav, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(row, "get_gameObject"), "SetActive", &active);
+    SetProperty(Get(combatRow, "get_gameObject"), "SetActive", &active);
     NSString *navigationIssue = SettingsInsertSection(spy, nav, section, mobileSection);
     _nativeNavigation = !navigationIssue;
     if (navigationIssue) [self prepareManualNavigation:nav toggle:navToggle];
@@ -1455,6 +1466,14 @@ static void SettingsLabels(Object *root, NSString *text) {
     if (on != _previousSetting) {
         _previousSetting = on;
         [NSUserDefaults.standardUserDefaults setBool:on forKey:EnchantAlwaysPreference];
+    }
+    Object *combatToggle = _combatSetting ? unity.gchandle_get_target(_combatSetting) : NULL;
+    if (combatToggle) {
+        BOOL combatOn = BoxedTrue(Get(combatToggle, "get_isOn"));
+        if (combatOn != _previousCombatSetting) {
+            _previousCombatSetting = combatOn;
+            BPPCombatStatusSetEnabled(combatOn);
+        }
     }
 }
 @end
@@ -2151,6 +2170,30 @@ static BOOL IsEndOfRun(void) {
         if (name && strstr(name, "EndOfRun")) return YES;
     }
     return NO;
+}
+
+static void ReadRunAndReplayState(BOOL endOfRun, BOOL isInCombat, BOOL *outInRun, BOOL *outReplay) {
+    BOOL inRun = isInCombat;
+    BOOL replay = NO;
+    ClassInfo *app = FindClass("TheBazaar", "AppState") ?: FindClass("", "AppState");
+    Object *current = StaticProperty(app, "CurrentState");
+    if (current) {
+        ClassInfo *curType = unity.object_get_class(current);
+        ClassInfo *replayType = FindClass("TheBazaar", "ReplayState") ?: FindClass("", "ReplayState");
+        if (replayType && unity.class_is_assignable_from(replayType, curType)) {
+            replay = YES;
+            inRun = YES;
+        } else if (!endOfRun) {
+            ClassInfo *runAppType = FindClass("TheBazaar", "RunAppState") ?: FindClass("", "RunAppState");
+            ClassInfo *startRunType = FindClass("TheBazaar", "StartRunAppState") ?: FindClass("", "StartRunAppState");
+            if ((runAppType && unity.class_is_assignable_from(runAppType, curType)) ||
+                (startRunType && unity.class_is_assignable_from(startRunType, curType))) {
+                inRun = YES;
+            }
+        }
+    }
+    if (outInRun) *outInRun = inRun;
+    if (outReplay) *outReplay = replay;
 }
 
 static Object *FindRootCanvas(Object *component) {
@@ -3312,29 +3355,15 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     }
 }
 
-- (void)updateShortcutHudWithData:(ClassInfo *)data now:(NSTimeInterval)now {
-    BOOL playing = BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL));
-    Object *anchor = self.settingsAnchor ? unity.gchandle_get_target(self.settingsAnchor) : NULL;
-    if (!playing && (!anchor || !IsActiveInHierarchy(anchor)) && now >= self.nextAnchorCheck) {
-        self.nextAnchorCheck = now + 0.25;
-        if (self.settingsAnchor) {
-            unity.gchandle_free(self.settingsAnchor);
-            self.settingsAnchor = 0;
-        }
-        BOOL inRun = NO;
-        Object *found = FindSettingsButton(&inRun);
-        if (found) {
-            self.settingsAnchor = unity.gchandle_new(found, false);
-            self.settingsInRun = inRun;
-            anchor = found;
-        } else {
-            self.settingsInRun = NO;
-            anchor = NULL;
-        }
-    }
-
+- (void)readHudGatesWithData:(ClassInfo *)data
+                         now:(NSTimeInterval)now
+                 allowSearch:(BOOL)allowSearch
+                    hasPopup:(BOOL *)outPopup
+                  inspecting:(BOOL *)outInspecting
+                    changing:(BOOL *)outChanging
+                    endOfRun:(BOOL *)outEndOfRun {
     Object *popup = self.popupManager ? unity.gchandle_get_target(self.popupManager) : NULL;
-    if ((!popup || !Get(popup, "get_gameObject")) && now >= self.nextPopupCheck) {
+    if ((!popup || !Get(popup, "get_gameObject")) && allowSearch && now >= self.nextPopupCheck) {
         self.nextPopupCheck = now + 0.5;
         if (self.popupManager) {
             unity.gchandle_free(self.popupManager);
@@ -3366,7 +3395,6 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         }
     }
 
-    BOOL anchorAvailable = anchor && IsActiveInHierarchy(anchor);
     BOOL hasPopup = popup && Get(popup, "get_gameObject") &&
         (BoxedTrue(Get(popup, "get_IsAnyPopupOpen")) || BoxedTrue(Get(popup, "get_IsSettingsOpen")));
     Object *parent = StaticProperty(data, "TooltipParentComponent");
@@ -3375,11 +3403,48 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     BOOL inspecting = (primaryCtrl && Get(primaryCtrl, "get_CurrentCard") != NULL) || (self.itemPreviews.view != nil);
     BOOL changing = IsChangingScene(data);
     BOOL endOfRun = IsEndOfRun();
+    if (outPopup) *outPopup = hasPopup;
+    if (outInspecting) *outInspecting = inspecting;
+    if (outChanging) *outChanging = changing;
+    if (outEndOfRun) *outEndOfRun = endOfRun;
+}
+
+- (void)updateShortcutHudWithData:(ClassInfo *)data now:(NSTimeInterval)now {
+    BOOL playing = BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL));
+    Object *anchor = self.settingsAnchor ? unity.gchandle_get_target(self.settingsAnchor) : NULL;
+    if (!playing && (!anchor || !IsActiveInHierarchy(anchor)) && now >= self.nextAnchorCheck) {
+        self.nextAnchorCheck = now + 0.25;
+        if (self.settingsAnchor) {
+            unity.gchandle_free(self.settingsAnchor);
+            self.settingsAnchor = 0;
+        }
+        BOOL inRun = NO;
+        Object *found = FindSettingsButton(&inRun);
+        if (found) {
+            self.settingsAnchor = unity.gchandle_new(found, false);
+            self.settingsInRun = inRun;
+            anchor = found;
+        } else {
+            self.settingsInRun = NO;
+            anchor = NULL;
+        }
+    }
+
+    BOOL hasPopup = NO, inspecting = NO, changing = NO, endOfRun = NO;
+    [self readHudGatesWithData:data now:now allowSearch:YES
+        hasPopup:&hasPopup inspecting:&inspecting changing:&changing endOfRun:&endOfRun];
+
+    BOOL anchorAvailable = anchor && IsActiveInHierarchy(anchor);
     NSString *rectDiag = nil;
     CGRect gearRect = (anchorAvailable && !playing && !hasPopup && !inspecting && !changing && !endOfRun)
         ? NormalizedScreenRect(anchor, &rectDiag) : CGRectZero;
     BOOL visible = !CGRectIsEmpty(gearRect);
     BOOL inRun = visible && self.settingsInRun;
+
+    BOOL clockInRun = NO, isReplay = NO;
+    ReadRunAndReplayState(endOfRun, playing, &clockInRun, &isReplay);
+    BPPCombatStatusTick(YES, hasPopup, inspecting, changing, endOfRun,
+        clockInRun, isReplay, playing, now);
 
     NSString *diag = [NSString stringWithFormat:@"%s\nvis=%d run=%d anchor=%d play=%d pop=%d insp=%d chg=%d eor=%d\nrect=%@\n",
         BPP_BUILD_MARKER, visible, inRun, anchorAvailable, playing, hasPopup, inspecting, changing, endOfRun,
@@ -3417,7 +3482,8 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *parent = StaticProperty(data, "TooltipParentComponent");
     Object *run = StaticProperty(data, "Run");
     Object *player = Get(run, "get_Player");
-    BOOL combat = [role isEqual:@"combat"] || BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL));
+    BOOL isInCombat = BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL));
+    BOOL combat = [role isEqual:@"combat"] || isInCombat;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (background) {
         [self.previewSettings update];
@@ -3443,6 +3509,14 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                 [self record:installed ? @"tooltip-native-fade-hook-ready" : @"tooltip-native-fade-hook-unavailable" query:nil preview:nil];
             }
         }
+    } else {
+        BOOL hasPopup = NO, inspecting = NO, changing = NO, endOfRun = NO;
+        [self readHudGatesWithData:data now:now allowSearch:NO
+            hasPopup:&hasPopup inspecting:&inspecting changing:&changing endOfRun:&endOfRun];
+        BOOL clockInRun = NO, isReplay = NO;
+        ReadRunAndReplayState(endOfRun, isInCombat, &clockInRun, &isReplay);
+        BPPCombatStatusTick(NO, hasPopup, inspecting, changing, endOfRun,
+            clockInRun, isReplay, isInCombat, now);
     }
     [self refreshContext:data run:run player:player now:now];
     Object *primary = Get(parent, "get_CardTooltipController");

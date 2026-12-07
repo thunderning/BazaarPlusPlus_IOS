@@ -1,4 +1,6 @@
 #import "CatalogServer.h"
+#import "CombatClockView.h"
+#import "CombatStatus.h"
 #import "GameEncounters.h"
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
@@ -47,6 +49,14 @@ static const CGFloat CatalogShortcutArtwork = 32;
 @property(nonatomic) BOOL hudVisible;
 @property(nonatomic) BOOL hudInRun;
 @property(nonatomic) CGRect gearNormRect;
+@property(nonatomic) CombatClockView *combatClock;
+@property(nonatomic) BOOL clockVisible;
+@property(nonatomic) BOOL clockActive;
+@property(nonatomic) BOOL clockPaused;
+@property(nonatomic) BOOL clockCanToggle;
+@property(nonatomic) NSString *clockTime;
+@property(nonatomic) NSString *clockSpeed;
+@property(nonatomic) CGRect vaultNormRect;
 @end
 
 @implementation CatalogOverlay
@@ -72,6 +82,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     [center addObserver:self selector:@selector(memoryWarning:) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     [center addObserver:self selector:@selector(itemTooltipVisibilityChanged:) name:BPPItemTooltipVisibilityChanged object:nil];
     [center addObserver:self selector:@selector(shortcutHudChanged:) name:BPPShortcutHudChanged object:nil];
+    [center addObserver:self selector:@selector(combatClockChanged:) name:BPPCombatClockChanged object:nil];
 }
 
 - (void)itemTooltipVisibilityChanged:(NSNotification *)notification {
@@ -86,6 +97,42 @@ static const CGFloat CatalogShortcutArtwork = 32;
     NSValue *rectValue = info[@"gearRect"];
     self.gearNormRect = [rectValue isKindOfClass:NSValue.class] ? rectValue.CGRectValue : CGRectZero;
     [self updateShortcuts];
+}
+
+- (void)combatClockChanged:(NSNotification *)notification {
+    NSDictionary *info = notification.userInfo;
+    self.clockVisible = [info[@"visible"] boolValue];
+    self.clockActive = [info[@"active"] boolValue];
+    self.clockPaused = [info[@"paused"] boolValue];
+    self.clockCanToggle = [info[@"canToggle"] boolValue];
+    self.clockTime = [info[@"time"] isKindOfClass:NSString.class] ? info[@"time"] : @"0:00.00";
+    self.clockSpeed = [info[@"speed"] isKindOfClass:NSString.class] ? info[@"speed"] : @"1×";
+    NSValue *rectValue = info[@"vaultRect"];
+    self.vaultNormRect = [rectValue isKindOfClass:NSValue.class] ? rectValue.CGRectValue : CGRectZero;
+    [self updateCombatClock];
+}
+
+- (void)updateCombatClock {
+    if (!self.combatClock) return;
+    BOOL panelOpen = [self isAnyPanelVisible];
+    BOOL show = self.window && self.clockVisible && !self.itemTooltipVisible &&
+        !panelOpen && !CGRectIsEmpty(self.vaultNormRect);
+    [UIView performWithoutAnimation:^{
+        if (show) {
+            [self.combatClock layoutForVaultNormRect:self.vaultNormRect
+                                            inBounds:self.window.bounds
+                                            safeArea:self.window.safeAreaInsets];
+            [self.combatClock updateWithTime:self.clockTime
+                                       speed:self.clockSpeed
+                                      active:self.clockActive
+                                      paused:self.clockPaused
+                              canTogglePause:self.clockCanToggle];
+        }
+        self.combatClock.hidden = !show;
+        if (show && !panelOpen) {
+            [self.window bringSubviewToFront:self.combatClock];
+        }
+    }];
 }
 
 - (BOOL)isAnyPanelVisible {
@@ -127,6 +174,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
             if (showTenWin) [self.window bringSubviewToFront:self.tenWinEntry];
         }
     }];
+    [self updateCombatClock];
 }
 
 - (BOOL)isGameWindow:(UIWindow *)window {
@@ -201,6 +249,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     [self closeAll];
     [self.entry removeFromSuperview];
     [self.tenWinEntry removeFromSuperview];
+    [self.combatClock removeFromSuperview];
     [self.touchObserver.view removeGestureRecognizer:self.touchObserver];
     self.touchObserver = [UITapGestureRecognizer new];
     self.touchObserver.delegate = self;
@@ -211,8 +260,13 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.window = window;
     self.entry = [self shortcut:@"catalog-shortcut" title:@"图鉴" action:@selector(open)];
     self.tenWinEntry = [self shortcut:@"ten-win-shortcut" title:@"十胜推荐" action:@selector(openTenWin)];
+    self.combatClock = [CombatClockView new];
+    self.combatClock.hidden = YES;
+    self.combatClock.onSpeedTap = ^{ BPPCombatStatusCycleSpeed(); };
+    self.combatClock.onPauseTap = ^{ BPPCombatStatusTogglePause(); };
     [window addSubview:self.entry];
     [window addSubview:self.tenWinEntry];
+    [window addSubview:self.combatClock];
     [self updateShortcuts];
 }
 
