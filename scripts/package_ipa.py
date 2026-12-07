@@ -78,7 +78,7 @@ def package(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     panel = args.panel.resolve()
     framework = panel / "_framework"
-    for required in (panel / "index.html", panel / "app.mjs", panel / "catalog.json", panel / "catalog-shortcut.png",
+    for required in (panel / "index.html", panel / "app.mjs", panel / "catalog-close.js", panel / "catalog.json", panel / "catalog-shortcut.png",
                      panel / "encounter-core.html", panel / "encounter-core.mjs", panel / "card-art.mjs",
                      panel / "ten-win.html", panel / "ten-win.mjs", panel / "ten-win.css",
                      panel / "ten-win-shortcut.png", panel / "ten-win-close.js",

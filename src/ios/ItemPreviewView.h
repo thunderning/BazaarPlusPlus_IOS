@@ -7,5 +7,7 @@
 - (instancetype)initWithScroll:(Object *)scroll fontSource:(Object *)fontSource switchSprite:(Object *)sprite;
 - (BOOL)belongsTo:(Object *)content;
 - (void)showUpgrade:(NSString *)upgrade enchantment:(NSString *)enchantment;
+- (void)syncLayoutWithContent;
+- (void)invalidateLayout;
 - (void)remove;
 @end

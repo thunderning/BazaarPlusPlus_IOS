@@ -4,3 +4,4 @@ void InstallEncounterTooltips(void);
 NSDictionary *ReadTenWinRun(void);
 void ItemTooltipTouchBegan(void);
 extern NSNotificationName const BPPItemTooltipVisibilityChanged;
+extern NSNotificationName const BPPShortcutHudChanged;

@@ -6,8 +6,10 @@
 #import "UnityRuntime.h"
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <math.h>
 
 NSNotificationName const BPPItemTooltipVisibilityChanged = @"BPPItemTooltipVisibilityChanged";
+NSNotificationName const BPPShortcutHudChanged = @"BPPShortcutHudChanged";
 
 static NSUInteger itemTouchNumber;
 void ItemTooltipTouchBegan(void) {
@@ -1707,6 +1709,8 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
     if (refresh && tooltip && self.item && Get(tooltip, "get_CurrentCard") == unity.gchandle_get_target(self.item)) {
         RefreshItemTooltip(tooltip, cardController);
         ReflowItemTooltip(tooltip);
+        [self.view invalidateLayout];
+        [self.view syncLayoutWithContent];
     }
     unity.gchandle_free(self.previewCardController);
     self.previewCardController = 0;
@@ -1743,6 +1747,8 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
     CompareItemEffectLines(content, self.upgradeLines);
     CompareItemCooldown(tooltip, self.upgradeComparison);
     ReflowItemTooltip(tooltip);
+    [self.view invalidateLayout];
+    [self.view syncLayoutWithContent];
 }
 
 - (void)storeSwitches {
@@ -2045,8 +2051,192 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
     if (!self.enchantShown || self.enchantmentText) [self prepareInventoryEnchantments:player data:data];
     [self prepareInventoryUpgrades:player data:data worker:worker];
     [self present];
+    [self.view syncLayoutWithContent];
 }
 @end
+
+static NSArray<NSValue *> *FindActiveObjects(ClassInfo *type) {
+    if (!type) return nil;
+    ClassInfo *unityObj = FindClass("UnityEngine", "Object");
+    ClassInfo *sysType = FindClass("System", "Type");
+    if (!unityObj || !sysType) return nil;
+    Object *typeObj = unity.type_get_object(unity.class_get_type(type));
+    if (!typeObj) return nil;
+    const MethodInfo *find = Overload(unityObj, "FindObjectsOfType", 1, 0, sysType);
+    if (find && (game.method_get_flags(find, NULL) & 0x10)) {
+        void *args[] = {typeObj};
+        return CardsIn(Call(find, NULL, args, NULL), type);
+    }
+    find = Overload(unityObj, "FindObjectsByType", 2, 0, sysType);
+    if (find && (game.method_get_flags(find, NULL) & 0x10)) {
+        int32_t sortMode = 0;
+        void *args[] = {typeObj, &sortMode};
+        return CardsIn(Call(find, NULL, args, NULL), type);
+    }
+    find = Overload(unityObj, "FindObjectsByType", 3, 0, sysType);
+    if (find && (game.method_get_flags(find, NULL) & 0x10)) {
+        int32_t includeInactive = 1;
+        int32_t sortMode = 0;
+        void *args[] = {typeObj, &includeInactive, &sortMode};
+        return CardsIn(Call(find, NULL, args, NULL), type);
+    }
+    return nil;
+}
+
+static BOOL IsActiveInHierarchy(Object *component) {
+    if (!component) return NO;
+    Object *go = Get(component, "get_gameObject");
+    return go && BoxedTrue(Get(go, "get_activeInHierarchy"));
+}
+
+static Object *FindSettingsButton(BOOL *outInRun) {
+    ClassInfo *fightType = FindClass("", "FightMenuDialog") ?: FindClass("TheBazaar", "FightMenuDialog");
+    for (NSValue *entry in FindActiveObjects(fightType)) {
+        Object *fight = entry.pointerValue;
+        Object *holder = Get(fight, "get_SettingButton") ?: Field(fight, "SettingButton")
+            ?: Field(fight, "settingButton") ?: Field(fight, "_settingButton");
+        Object *button = Get(holder, "GetButton");
+        if (IsActiveInHierarchy(button)) {
+            if (outInRun) *outInRun = YES;
+            return button;
+        }
+    }
+    ClassInfo *settingsType = FindClass("", "SettingDialogsView") ?: FindClass("TheBazaar", "SettingDialogsView");
+    for (NSValue *entry in FindActiveObjects(settingsType)) {
+        Object *view = entry.pointerValue;
+        Object *mainMenu = Get(view, "get_MainMenuSettingOptionButton")
+            ?: Field(view, "MainMenuSettingOptionButton") ?: Field(view, "_mainMenuSettingOptionButton");
+        if (IsActiveInHierarchy(mainMenu)) {
+            if (outInRun) *outInRun = NO;
+            return mainMenu;
+        }
+        Object *heroSelect = Get(view, "get_HeroSelectSettingOptionButton")
+            ?: Field(view, "HeroSelectSettingOptionButton") ?: Field(view, "_heroSelectSettingOptionButton");
+        if (IsActiveInHierarchy(heroSelect)) {
+            if (outInRun) *outInRun = NO;
+            return heroSelect;
+        }
+    }
+    return NULL;
+}
+
+static BOOL IsChangingScene(ClassInfo *data) {
+    ClassInfo *loader = FindClass("", "SceneLoader") ?: FindClass("TheBazaar", "SceneLoader");
+    if (BoxedTrue(StaticProperty(loader, "IsTransitioning"))) return YES;
+    Object *loading = StaticProperty(data, "LoadingScreenController");
+    if (loading && BoxedTrue(Get(loading, "get_isActiveAndEnabled"))) {
+        Object *fade = Get(loading, "get_FadeAlpha") ?: Field(loading, "FadeAlpha") ?: Field(loading, "_fadeAlpha");
+        if (IsClass(fade, "Single")) {
+            float alpha = *(const float *)unity.object_unbox(fade);
+            if (isfinite(alpha) && alpha < 1.0f) return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL IsEndOfRun(void) {
+    ClassInfo *app = FindClass("TheBazaar", "AppState") ?: FindClass("", "AppState");
+    Object *current = StaticProperty(app, "CurrentState");
+    if (!current) return NO;
+    ClassInfo *ext = FindClass("TheBazaar", "DataExtensions");
+    const MethodInfo *isEnd = ext ? Method(ext, "IsEndOfRunState", 1) : NULL;
+    if (isEnd && (game.method_get_flags(isEnd, NULL) & 0x10)) {
+        void *args[] = {current};
+        if (BoxedTrue(Call(isEnd, NULL, args, NULL))) return YES;
+    }
+    for (ClassInfo *type = unity.object_get_class(current); type; type = game.class_get_parent(type)) {
+        const char *name = game.class_get_name(type);
+        if (name && strstr(name, "EndOfRun")) return YES;
+    }
+    return NO;
+}
+
+static Object *FindRootCanvas(Object *component) {
+    if (!component) return NULL;
+    ClassInfo *canvasType = FindClass("UnityEngine", "Canvas");
+    ClassInfo *sysType = FindClass("System", "Type");
+    if (!canvasType || !sysType) return NULL;
+    Object *typeObj = unity.type_get_object(unity.class_get_type(canvasType));
+    if (!typeObj) return NULL;
+    const MethodInfo *inParent = Overload(unity.object_get_class(component), "GetComponentInParent", 1, 0, sysType);
+    Object *canvas = inParent ? Call(inParent, component, (void *[]){typeObj}, NULL) : NULL;
+    if (!canvas) {
+        Object *cursor = Get(component, "get_transform");
+        while (cursor) {
+            const MethodInfo *getComp = Overload(unity.object_get_class(cursor), "GetComponent", 1, 0, sysType);
+            Object *found = getComp ? Call(getComp, cursor, (void *[]){typeObj}, NULL) : NULL;
+            if (found) { canvas = found; break; }
+            cursor = Get(cursor, "get_parent");
+        }
+    }
+    return canvas ? (Get(canvas, "get_rootCanvas") ?: canvas) : NULL;
+}
+
+static CGRect NormalizedScreenRect(Object *component) {
+    if (!component) return CGRectZero;
+    ClassInfo *rectType = FindClass("UnityEngine", "RectTransform");
+    ClassInfo *sysType = FindClass("System", "Type");
+    Object *transform = Get(component, "get_transform");
+    Object *rect = (transform && rectType && unity.class_is_assignable_from(rectType, unity.object_get_class(transform)))
+        ? transform : NULL;
+    if (!rect && rectType && sysType) {
+        const MethodInfo *getComp = Overload(unity.object_get_class(component), "GetComponent", 1, 0, sysType);
+        if (getComp) {
+            void *args[] = {unity.type_get_object(unity.class_get_type(rectType))};
+            Object *found = args[0] ? Call(getComp, component, args, NULL) : NULL;
+            if (found && unity.class_is_assignable_from(rectType, unity.object_get_class(found))) rect = found;
+        }
+    }
+    if (!rect) return CGRectZero;
+    Object *rootCanvas = FindRootCanvas(component);
+    if (!rootCanvas) return CGRectZero;
+    NSNumber *renderMode = BoxedInteger(Get(rootCanvas, "get_renderMode"));
+    Object *camera = (renderMode && renderMode.intValue == 0) ? NULL : Get(rootCanvas, "get_worldCamera");
+
+    ClassInfo *vec3Type = FindClass("UnityEngine", "Vector3");
+    ClassInfo *vec2Type = FindClass("UnityEngine", "Vector2");
+    uint32_t align = 0;
+    int32_t stride = vec3Type ? game.class_value_size(vec3Type, &align) : 0;
+    if (stride != 12 || !vec2Type) return CGRectZero;
+    Object *corners = game.array_new(vec3Type, 4);
+    const MethodInfo *getCorners = Method(unity.object_get_class(rect), "GetWorldCorners", 1);
+    if (!corners || !getCorners) return CGRectZero;
+    BOOL gotCorners = NO;
+    Call(getCorners, rect, (void *[]){corners}, &gotCorners);
+    if (!gotCorners) return CGRectZero;
+
+    typedef struct { float x, y, z; } HudVec3;
+    typedef struct { float x, y; } HudVec2;
+    const uint8_t *base = (const uint8_t *)corners + unity.array_object_header_size();
+    HudVec3 c0, c2;
+    memcpy(&c0, base, 12);
+    memcpy(&c2, base + 24, 12);
+
+    ClassInfo *rtu = FindClass("UnityEngine", "RectTransformUtility");
+    ClassInfo *camType = FindClass("UnityEngine", "Camera");
+    const MethodInfo *toScreen = (rtu && camType) ? Overload(rtu, "WorldToScreenPoint", 2, 0, camType) : NULL;
+    if (!toScreen || unity.class_from_type(unity.method_get_param(toScreen, 1)) != vec3Type) return CGRectZero;
+    Object *blBox = Call(toScreen, NULL, (void *[]){camera, &c0}, NULL);
+    Object *trBox = Call(toScreen, NULL, (void *[]){camera, &c2}, NULL);
+    if (!blBox || !trBox || unity.object_get_class(blBox) != vec2Type ||
+        unity.object_get_class(trBox) != vec2Type) return CGRectZero;
+    HudVec2 bl = *(const HudVec2 *)unity.object_unbox(blBox);
+    HudVec2 tr = *(const HudVec2 *)unity.object_unbox(trBox);
+
+    ClassInfo *screenType = FindClass("UnityEngine", "Screen");
+    int w = BoxedInteger(StaticProperty(screenType, "width")).intValue;
+    int h = BoxedInteger(StaticProperty(screenType, "height")).intValue;
+    if (w <= 0 || h <= 0) return CGRectZero;
+    CGFloat nx = bl.x / (CGFloat)w;
+    CGFloat ny = ((CGFloat)h - tr.y) / (CGFloat)h;
+    CGFloat nw = (tr.x - bl.x) / (CGFloat)w;
+    CGFloat nh = (tr.y - bl.y) / (CGFloat)h;
+    if (!isfinite(nx) || !isfinite(ny) || !isfinite(nw) || !isfinite(nh)) return CGRectZero;
+    if (nw <= 0.01 || nh <= 0.01 || nw >= 0.5 || nh >= 0.5) return CGRectZero;
+    CGFloat cx = nx + nw * 0.5, cy = ny + nh * 0.5;
+    if (cx < 0 || cx > 1 || cy < 0 || cy > 1) return CGRectZero;
+    return CGRectMake(nx, ny, nw, nh);
+}
 
 static BOOL IsEventCard(Object *card) {
     if (!card) return NO;
@@ -2270,6 +2460,15 @@ static BOOL FinishItemTooltipFadeIn(Object *controller) {
 @property(nonatomic) NSMutableSet<NSDictionary *> *inFlight;
 @property(nonatomic) NSDictionary *warmQuery;
 @property(nonatomic) NSMutableArray<NSDictionary *> *samples;
+@property(nonatomic) GCHandle settingsAnchor;
+@property(nonatomic) BOOL settingsInRun;
+@property(nonatomic) NSTimeInterval nextAnchorCheck;
+@property(nonatomic) GCHandle popupManager;
+@property(nonatomic) NSTimeInterval nextPopupCheck;
+@property(nonatomic) BOOL hudPosted;
+@property(nonatomic) BOOL lastHudVisible;
+@property(nonatomic) BOOL lastHudInRun;
+@property(nonatomic) CGRect lastGearRect;
 - (void)beforeCanvas;
 - (BOOL)deferFade:(Object *)controller method:(const MethodInfo *)method start:(NativeTooltipFade)start;
 @end
@@ -2997,6 +3196,76 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     }
 }
 
+- (void)updateShortcutHudWithData:(ClassInfo *)data now:(NSTimeInterval)now {
+    BOOL playing = BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL));
+    Object *anchor = self.settingsAnchor ? unity.gchandle_get_target(self.settingsAnchor) : NULL;
+    if (!playing && (!anchor || !IsActiveInHierarchy(anchor)) && now >= self.nextAnchorCheck) {
+        self.nextAnchorCheck = now + 0.5;
+        if (self.settingsAnchor) {
+            unity.gchandle_free(self.settingsAnchor);
+            self.settingsAnchor = 0;
+        }
+        BOOL inRun = NO;
+        Object *found = FindSettingsButton(&inRun);
+        if (found) {
+            self.settingsAnchor = unity.gchandle_new(found, false);
+            self.settingsInRun = inRun;
+            anchor = found;
+        } else {
+            self.settingsInRun = NO;
+            anchor = NULL;
+        }
+    }
+
+    Object *popup = self.popupManager ? unity.gchandle_get_target(self.popupManager) : NULL;
+    if ((!popup || !Get(popup, "get_gameObject")) && now >= self.nextPopupCheck) {
+        self.nextPopupCheck = now + 0.5;
+        if (self.popupManager) {
+            unity.gchandle_free(self.popupManager);
+            self.popupManager = 0;
+        }
+        ClassInfo *popupType = FindClass("TheBazaar", "PopupManager") ?: FindClass("", "PopupManager");
+        Object *found = FindActiveObjects(popupType).firstObject.pointerValue;
+        if (found) {
+            self.popupManager = unity.gchandle_new(found, false);
+            popup = found;
+        } else {
+            popup = NULL;
+        }
+    }
+
+    BOOL anchorAvailable = anchor && IsActiveInHierarchy(anchor);
+    BOOL hasPopup = popup && Get(popup, "get_gameObject") &&
+        (BoxedTrue(Get(popup, "get_IsAnyPopupOpen")) || BoxedTrue(Get(popup, "get_IsSettingsOpen")));
+    Object *parent = StaticProperty(data, "TooltipParentComponent");
+    Object *primaryCtrl = BoxedTrue(Get(parent, "get_IsPrimaryTooltipVisible"))
+        ? Get(parent, "get_CardTooltipController") : NULL;
+    BOOL inspecting = (primaryCtrl && Get(primaryCtrl, "get_CurrentCard") != NULL) || (self.itemPreviews.view != nil);
+    BOOL changing = IsChangingScene(data);
+    BOOL endOfRun = IsEndOfRun();
+    CGRect gearRect = (anchorAvailable && !playing && !hasPopup && !inspecting && !changing && !endOfRun)
+        ? NormalizedScreenRect(anchor) : CGRectZero;
+    BOOL visible = !CGRectIsEmpty(gearRect);
+    BOOL inRun = visible && self.settingsInRun;
+
+    BOOL rectChanged = fabs(gearRect.origin.x - self.lastGearRect.origin.x) > 0.002 ||
+        fabs(gearRect.origin.y - self.lastGearRect.origin.y) > 0.002 ||
+        fabs(gearRect.size.width - self.lastGearRect.size.width) > 0.002 ||
+        fabs(gearRect.size.height - self.lastGearRect.size.height) > 0.002;
+    if (!self.hudPosted || visible != self.lastHudVisible || inRun != self.lastHudInRun || rectChanged) {
+        self.hudPosted = YES;
+        self.lastHudVisible = visible;
+        self.lastHudInRun = inRun;
+        self.lastGearRect = gearRect;
+        NSDictionary *info = @{
+            @"visible": @(visible),
+            @"inRun": @(inRun),
+            @"gearRect": [NSValue valueWithCGRect:gearRect],
+        };
+        [NSNotificationCenter.defaultCenter postNotificationName:BPPShortcutHudChanged object:nil userInfo:info];
+    }
+}
+
 - (void)refresh:(BOOL)background {
     if (self.presenting || UIApplication.sharedApplication.applicationState != UIApplicationStateActive || !BindEncounterAPI()) return;
     self.presenting = YES;
@@ -3009,6 +3278,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (background) {
         [self.previewSettings update];
+        [self updateShortcutHudWithData:data now:now];
         if (role && !combat && !self.worker && now >= self.retryAt) [self startWorker];
         if (role && !self.attemptedCanvas) {
             self.attemptedCanvas = YES;
@@ -3111,5 +3381,5 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 void InstallEncounterTooltips(void) {
     if (encounterTooltip) return;
     encounterTooltip = [EncounterTooltip new];
-    [NSTimer scheduledTimerWithTimeInterval:.18 repeats:YES block:^(NSTimer *timer) { [encounterTooltip refresh:YES]; }];
+    [NSTimer scheduledTimerWithTimeInterval:.10 repeats:YES block:^(NSTimer *timer) { [encounterTooltip refresh:YES]; }];
 }

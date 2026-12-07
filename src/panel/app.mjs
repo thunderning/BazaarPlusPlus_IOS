@@ -330,6 +330,7 @@ function close() {
   searchTimer = undefined;
   ui.search.blur();
   composing = false;
+  if (ui.inspection.open) ui.inspection.close();
   ui.catalog.hidden = true;
   const hero = core && model ? core.Close() : "";
   if (native) native.postMessage({ action: "close", hero });
@@ -340,6 +341,7 @@ function close() {
 }
 
 function reopen(initialData) {
+  if (ui.inspection.open) ui.inspection.close();
   ui.catalog.hidden = false;
   ui.closed.hidden = true;
   selector = "";
@@ -463,6 +465,7 @@ ui.search.addEventListener("compositionstart", () => {
 });
 ui.search.addEventListener("compositionend", () => { composing = false; scheduleSearch(); });
 $("#close").addEventListener("click", close);
+globalThis.__catalogReady = true;
 globalThis.reopenCatalog = () => {
   startupTiming = {};
   reopen();

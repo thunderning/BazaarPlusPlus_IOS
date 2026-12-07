@@ -11,6 +11,29 @@ typedef struct {
     GCHandle knob;
 } PreviewSwitch;
 
+static void RebuildContentLayout(Object *content) {
+    if (!content) return;
+    Call(Method(FindClass("UnityEngine", "Canvas"), "ForceUpdateCanvases", 0), NULL, NULL, NULL);
+    void *args[] = {content};
+    Call(Method(FindClass("TheBazaar.Utilities", "TempoUIUtility"), "ForceRebuildRecursive", 1), NULL, args, NULL);
+    Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1), NULL, args, NULL);
+}
+
+static BOOL UnboxInt32(Object *boxed, int32_t *outValue) {
+    if (!boxed || unity.object_get_class(boxed) != FindClass("System", "Int32")) return NO;
+    if (outValue) *outValue = *(const int32_t *)unity.object_unbox(boxed);
+    return YES;
+}
+
+static BOOL UnboxBool(Object *boxed) {
+    return boxed && unity.object_get_class(boxed) == FindClass("System", "Boolean") &&
+        *(const bool *)unity.object_unbox(boxed);
+}
+
+static void MixSignature(NSUInteger *hash, NSUInteger value) {
+    *hash = (*hash * 1315423911u) ^ (value + 0x9e3779b9u + (*hash << 6) + (*hash >> 2));
+}
+
 static void SetValue(Object *object, const char *name, void *value) {
     if (!object) return;
     void *args[] = {value};
@@ -151,8 +174,12 @@ static BOOL ToggleOn(PreviewSwitch control) {
     float _trackWidth;
     float _inset;
     float _gap;
+    float _topPad;
+    float _extraTop;
+    float _drawnExtraTop;
     float _controlsHeight;
     float _width;
+    NSUInteger _lastSiblingSignature;
     BOOL _drawnUpgrade;
     BOOL _drawnEnchant;
     BOOL _showEnchantFromTop;
@@ -212,6 +239,9 @@ static BOOL ToggleOn(PreviewSwitch control) {
     _trackWidth = _trackHeight * 1.75f;
     _inset = _fontSize * .65f;
     _gap = _fontSize * .35f;
+    _topPad = fmaxf(_fontSize * .9f, 24.0f);
+    _extraTop = 0;
+    _drawnExtraTop = -1;
     _controlsHeight = 2 * _rowHeight + 3 * _gap;
     self.handles = [NSMutableArray array];
     _scroll = [self retainObject:scroll];
@@ -221,11 +251,8 @@ static BOOL ToggleOn(PreviewSwitch control) {
     Object *root = Target(_root);
     _layout = [self retainObject:AddComponent(root, FindClass("UnityEngine.UI", "LayoutElement"))];
     Object *rect = Get(root, "get_transform");
-    Object *divider = NewChild(rect, "Preview separator");
-    StretchAtTop(Get(divider, "get_transform"), 0, _inset, 2);
-    NewImage(divider, (PreviewColor){.63f, .42f, .23f, .50f}, false);
-    _upgrade = [self newSwitchNamed:"升级预览" at:_gap fontSource:fontSource sprite:sprite];
-    _enchant = [self newSwitchNamed:"附魔预览" at:_rowHeight + 2 * _gap fontSource:fontSource sprite:sprite];
+    _upgrade = [self newSwitchNamed:"升级预览" at:_topPad + _gap fontSource:fontSource sprite:sprite];
+    _enchant = [self newSwitchNamed:"附魔预览" at:_topPad + _rowHeight + 2 * _gap fontSource:fontSource sprite:sprite];
     _upgradeLabel = [self retainObject:NewLabel(NewChild(rect, "Upgrade effects"), fontSource, _fontSize, "", NO)];
     _enchantmentLabel = [self retainObject:NewLabel(NewChild(rect, "Enchantment effects"),
         fontSource, fminf(_fontSize, nativeSize * 1.05f), "", NO)];
@@ -287,27 +314,27 @@ static BOOL ToggleOn(PreviewSwitch control) {
     float width = rect ? ((const float *)unity.object_unbox(rect))[2] : 0;
     if (!isfinite(width) || width < 40) return;
     BOOL upgradeOn = self.upgradeOn, enchantOn = self.enchantOn;
-    if (_width == width && _drawnUpgrade == upgradeOn && _drawnEnchant == enchantOn &&
+    if (_width == width && _drawnExtraTop == _extraTop && _drawnUpgrade == upgradeOn && _drawnEnchant == enchantOn &&
         (_upgradeText == upgrade || [_upgradeText isEqual:upgrade]) &&
         (_enchantmentText == enchantment || [_enchantmentText isEqual:enchantment])) return;
     if (enchantOn != _drawnEnchant) _showEnchantFromTop = enchantOn;
     _width = width;
+    _drawnExtraTop = _extraTop;
     _drawnUpgrade = upgradeOn;
     _drawnEnchant = enchantOn;
     _upgradeText = [upgrade copy];
     _enchantmentText = [enchantment copy];
-    float textHeight = upgrade.length || enchantment.length ? _gap : 0;
+    float textHeight = _topPad + _extraTop + (upgrade.length || enchantment.length ? _gap : 0);
     float textWidth = fmaxf(1, width - 2 * _inset);
     textHeight += [self layoutText:upgrade label:_upgradeLabel top:textHeight width:textWidth];
     textHeight += [self layoutText:enchantment label:_enchantmentLabel top:textHeight width:textWidth];
     [self drawSwitch:_upgrade on:upgradeOn top:textHeight + _gap];
     [self drawSwitch:_enchant on:enchantOn top:textHeight + _rowHeight + 2 * _gap];
-    float height = textHeight + _controlsHeight;
+    float height = textHeight + _controlsHeight + _gap;
     StretchAtTop(Get(root, "get_transform"), 0, 0, height);
     SetValue(Target(_layout), "set_minHeight", &height);
     SetValue(Target(_layout), "set_preferredHeight", &height);
-    void *args[] = {content};
-    Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1), NULL, args, NULL);
+    RebuildContentLayout(content);
     if (_showEnchantFromTop && enchantment.length) {
         _showEnchantFromTop = NO;
         Object *scroll = Target(_scroll);
@@ -315,6 +342,101 @@ static BOOL ToggleOn(PreviewSwitch control) {
         Get(scroll, "StopMovement");
         SetValue(scroll, "set_verticalNormalizedPosition", &top);
     }
+}
+
+- (NSUInteger)siblingSignatureForContent:(Object *)content rootTransform:(Object *)rootTransform overhang:(float *)outOverhang {
+    if (outOverhang) *outOverhang = 0;
+    int32_t count = 0;
+    if (!UnboxInt32(Get(content, "get_childCount"), &count) || count <= 0) return 0;
+    const MethodInfo *getChild = Method(unity.object_get_class(content), "GetChild", 1);
+    if (!getChild) return 0;
+
+    Object *rootRectObj = Get(rootTransform, "get_rect");
+    Object *rootPosObj = Get(rootTransform, "get_localPosition");
+    Object *rootScaleObj = Get(rootTransform, "get_localScale");
+    float rootTop = 0;
+    BOOL hasRootBounds = rootRectObj && rootPosObj;
+    if (hasRootBounds) {
+        const float *rr = (const float *)unity.object_unbox(rootRectObj);
+        const float *rp = (const float *)unity.object_unbox(rootPosObj);
+        float sy = rootScaleObj ? ((const float *)unity.object_unbox(rootScaleObj))[1] : 1.0f;
+        rootTop = rp[1] + (rr[1] + rr[3]) * sy;
+    }
+
+    NSUInteger signature = (NSUInteger)count;
+    float maxOverhang = 0;
+    for (int32_t i = 0; i < count; i++) {
+        void *args[] = {&i};
+        Object *child = Call(getChild, content, args, NULL);
+        if (!child) continue;
+        if (child == rootTransform) {
+            MixSignature(&signature, (NSUInteger)(i + 1));
+            break;
+        }
+        BOOL active = UnboxBool(Get(Get(child, "get_gameObject"), "get_activeSelf"));
+        MixSignature(&signature, active ? 1u : 0u);
+        if (!active) continue;
+        Object *rObj = Get(child, "get_rect");
+        Object *pObj = Get(child, "get_localPosition");
+        Object *aObj = Get(child, "get_anchoredPosition");
+        Object *sObj = Get(child, "get_localScale");
+        if (rObj) {
+            const float *r = (const float *)unity.object_unbox(rObj);
+            MixSignature(&signature, (NSUInteger)llroundf(r[3]));
+            if (pObj && hasRootBounds) {
+                const float *p = (const float *)unity.object_unbox(pObj);
+                float sy = sObj ? ((const float *)unity.object_unbox(sObj))[1] : 1.0f;
+                float childBottom = p[1] + r[1] * sy;
+                float delta = childBottom < rootTop ? (rootTop - childBottom) : 0;
+                if (delta > maxOverhang) maxOverhang = delta;
+            }
+        }
+        if (aObj) {
+            const PreviewVector *ap = (const PreviewVector *)unity.object_unbox(aObj);
+            MixSignature(&signature, (NSUInteger)llroundf(ap->y));
+        }
+    }
+    if (outOverhang) *outOverhang = maxOverhang;
+    return signature;
+}
+
+- (void)syncLayoutWithContent {
+    Object *content = Target(_content), *root = Target(_root);
+    if (!content || !root) return;
+    Object *rootTransform = Get(root, "get_transform");
+    if (!rootTransform) return;
+
+    int32_t count = 0;
+    BOOL moved = NO;
+    if (UnboxInt32(Get(content, "get_childCount"), &count) && count > 0) {
+        const MethodInfo *getChild = Method(unity.object_get_class(content), "GetChild", 1);
+        int32_t lastIndex = count - 1;
+        void *args[] = {&lastIndex};
+        Object *lastChild = getChild ? Call(getChild, content, args, NULL) : NULL;
+        if (lastChild && lastChild != rootTransform) {
+            Get(rootTransform, "SetAsLastSibling");
+            moved = YES;
+        }
+    }
+
+    float overhang = 0;
+    NSUInteger signature = [self siblingSignatureForContent:content rootTransform:rootTransform overhang:&overhang];
+    if (moved || signature != _lastSiblingSignature) {
+        RebuildContentLayout(content);
+        signature = [self siblingSignatureForContent:content rootTransform:rootTransform overhang:&overhang];
+        float desiredExtra = overhang > 1.0f ? fminf(80.0f, ceilf(overhang)) : 0.0f;
+        if (fabsf(desiredExtra - _extraTop) > 1.0f) {
+            _extraTop = desiredExtra;
+            [self showUpgrade:_upgradeText enchantment:_enchantmentText];
+            signature = [self siblingSignatureForContent:content rootTransform:rootTransform overhang:NULL];
+        }
+        _lastSiblingSignature = signature;
+    }
+}
+
+- (void)invalidateLayout {
+    _lastSiblingSignature = 0;
+    _width = 0;
 }
 
 - (void)remove {
