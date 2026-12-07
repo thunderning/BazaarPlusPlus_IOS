@@ -2055,29 +2055,31 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
 }
 @end
 
-static NSArray<NSValue *> *FindActiveObjects(ClassInfo *type) {
+static NSArray<NSValue *> *FindAllObjects(ClassInfo *type) {
     if (!type) return nil;
     ClassInfo *unityObj = FindClass("UnityEngine", "Object");
     ClassInfo *sysType = FindClass("System", "Type");
     if (!unityObj || !sysType) return nil;
     Object *typeObj = unity.type_get_object(unity.class_get_type(type));
     if (!typeObj) return nil;
-    const MethodInfo *find = Overload(unityObj, "FindObjectsOfType", 1, 0, sysType);
-    if (find && (game.method_get_flags(find, NULL) & 0x10)) {
-        void *args[] = {typeObj};
-        return CardsIn(Call(find, NULL, args, NULL), type);
-    }
-    find = Overload(unityObj, "FindObjectsByType", 2, 0, sysType);
-    if (find && (game.method_get_flags(find, NULL) & 0x10)) {
-        int32_t sortMode = 0;
-        void *args[] = {typeObj, &sortMode};
-        return CardsIn(Call(find, NULL, args, NULL), type);
-    }
-    find = Overload(unityObj, "FindObjectsByType", 3, 0, sysType);
+    const MethodInfo *find = Overload(unityObj, "FindObjectsByType", 3, 0, sysType);
     if (find && (game.method_get_flags(find, NULL) & 0x10)) {
         int32_t includeInactive = 1;
         int32_t sortMode = 0;
         void *args[] = {typeObj, &includeInactive, &sortMode};
+        NSArray *res = CardsIn(Call(find, NULL, args, NULL), type);
+        if (res.count) return res;
+    }
+    ClassInfo *resources = FindClass("UnityEngine", "Resources");
+    find = resources ? Overload(resources, "FindObjectsOfTypeAll", 1, 0, sysType) : NULL;
+    if (find && (game.method_get_flags(find, NULL) & 0x10)) {
+        void *args[] = {typeObj};
+        NSArray *res = CardsIn(Call(find, NULL, args, NULL), type);
+        if (res.count) return res;
+    }
+    find = Overload(unityObj, "FindObjectsOfType", 1, 0, sysType);
+    if (find && (game.method_get_flags(find, NULL) & 0x10)) {
+        void *args[] = {typeObj};
         return CardsIn(Call(find, NULL, args, NULL), type);
     }
     return nil;
@@ -2091,9 +2093,9 @@ static BOOL IsActiveInHierarchy(Object *component) {
 
 static Object *FindSettingsButton(BOOL *outInRun) {
     ClassInfo *fightType = FindClass("", "FightMenuDialog") ?: FindClass("TheBazaar", "FightMenuDialog");
-    for (NSValue *entry in FindActiveObjects(fightType)) {
+    for (NSValue *entry in FindAllObjects(fightType)) {
         Object *fight = entry.pointerValue;
-        Object *holder = Get(fight, "get_SettingButton") ?: Field(fight, "SettingButton")
+        Object *holder = Field(fight, "SettingButton") ?: Get(fight, "get_SettingButton")
             ?: Field(fight, "settingButton") ?: Field(fight, "_settingButton");
         Object *button = Get(holder, "GetButton");
         if (IsActiveInHierarchy(button)) {
@@ -2102,16 +2104,16 @@ static Object *FindSettingsButton(BOOL *outInRun) {
         }
     }
     ClassInfo *settingsType = FindClass("", "SettingDialogsView") ?: FindClass("TheBazaar", "SettingDialogsView");
-    for (NSValue *entry in FindActiveObjects(settingsType)) {
+    for (NSValue *entry in FindAllObjects(settingsType)) {
         Object *view = entry.pointerValue;
-        Object *mainMenu = Get(view, "get_MainMenuSettingOptionButton")
-            ?: Field(view, "MainMenuSettingOptionButton") ?: Field(view, "_mainMenuSettingOptionButton");
+        Object *mainMenu = Field(view, "MainMenuSettingOptionButton")
+            ?: Get(view, "get_MainMenuSettingOptionButton") ?: Field(view, "_mainMenuSettingOptionButton");
         if (IsActiveInHierarchy(mainMenu)) {
             if (outInRun) *outInRun = NO;
             return mainMenu;
         }
-        Object *heroSelect = Get(view, "get_HeroSelectSettingOptionButton")
-            ?: Field(view, "HeroSelectSettingOptionButton") ?: Field(view, "_heroSelectSettingOptionButton");
+        Object *heroSelect = Field(view, "HeroSelectSettingOptionButton")
+            ?: Get(view, "get_HeroSelectSettingOptionButton") ?: Field(view, "_heroSelectSettingOptionButton");
         if (IsActiveInHierarchy(heroSelect)) {
             if (outInRun) *outInRun = NO;
             return heroSelect;
@@ -2172,7 +2174,34 @@ static Object *FindRootCanvas(Object *component) {
     return canvas ? (Get(canvas, "get_rootCanvas") ?: canvas) : NULL;
 }
 
-static CGRect NormalizedScreenRect(Object *component) {
+static BOOL WorldToScreen2D(Object *camera, ClassInfo *vec3Type, float x, float y, float z,
+                            float *outX, float *outY) {
+    if (!camera) {
+        *outX = x;
+        *outY = y;
+        return YES;
+    }
+    if (!vec3Type) return NO;
+    ClassInfo *camClass = unity.object_get_class(camera);
+    float pt[3] = {x, y, z};
+    const MethodInfo *m1 = Overload(camClass, "WorldToScreenPoint", 1, 0, vec3Type);
+    Object *res = m1 ? Call(m1, camera, (void *[]){pt}, NULL) : NULL;
+    if (!res) {
+        const MethodInfo *m2 = Overload(camClass, "WorldToScreenPoint", 2, 0, vec3Type);
+        if (m2) {
+            int32_t eye = 2; // MonoOrStereoscopicEye.Mono
+            res = Call(m2, camera, (void *[]){pt, &eye}, NULL);
+        }
+    }
+    if (!res || unity.object_get_class(res) != vec3Type) return NO;
+    const float *out = (const float *)unity.object_unbox(res);
+    *outX = out[0];
+    *outY = out[1];
+    return YES;
+}
+
+static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
+    if (outDiag) *outDiag = @"none";
     if (!component) return CGRectZero;
     ClassInfo *rectType = FindClass("UnityEngine", "RectTransform");
     ClassInfo *sysType = FindClass("System", "Type");
@@ -2187,23 +2216,39 @@ static CGRect NormalizedScreenRect(Object *component) {
             if (found && unity.class_is_assignable_from(rectType, unity.object_get_class(found))) rect = found;
         }
     }
-    if (!rect) return CGRectZero;
+    if (!rect) {
+        if (outDiag) *outDiag = @"no-rect";
+        return CGRectZero;
+    }
     Object *rootCanvas = FindRootCanvas(component);
-    if (!rootCanvas) return CGRectZero;
-    NSNumber *renderMode = BoxedInteger(Get(rootCanvas, "get_renderMode"));
-    Object *camera = (renderMode && renderMode.intValue == 0) ? NULL : Get(rootCanvas, "get_worldCamera");
+    if (!rootCanvas) {
+        if (outDiag) *outDiag = @"no-canvas";
+        return CGRectZero;
+    }
+    NSString *renderMode = EnumName(Get(rootCanvas, "get_renderMode"));
+    BOOL isOverlay = [renderMode isEqual:@"ScreenSpaceOverlay"];
+    Object *camera = isOverlay ? NULL : Get(rootCanvas, "get_worldCamera");
 
     ClassInfo *vec3Type = FindClass("UnityEngine", "Vector3");
     ClassInfo *vec2Type = FindClass("UnityEngine", "Vector2");
     uint32_t align = 0;
     int32_t stride = vec3Type ? game.class_value_size(vec3Type, &align) : 0;
-    if (stride != 12 || !vec2Type) return CGRectZero;
+    if (stride != 12) {
+        if (outDiag) *outDiag = @"no-vec3";
+        return CGRectZero;
+    }
     Object *corners = game.array_new(vec3Type, 4);
     const MethodInfo *getCorners = Method(unity.object_get_class(rect), "GetWorldCorners", 1);
-    if (!corners || !getCorners) return CGRectZero;
+    if (!corners || !getCorners) {
+        if (outDiag) *outDiag = @"no-corners-api";
+        return CGRectZero;
+    }
     BOOL gotCorners = NO;
     Call(getCorners, rect, (void *[]){corners}, &gotCorners);
-    if (!gotCorners) return CGRectZero;
+    if (!gotCorners) {
+        if (outDiag) *outDiag = @"corners-call-failed";
+        return CGRectZero;
+    }
 
     typedef struct { float x, y, z; } HudVec3;
     typedef struct { float x, y; } HudVec2;
@@ -2212,27 +2257,50 @@ static CGRect NormalizedScreenRect(Object *component) {
     memcpy(&c0, base, 12);
     memcpy(&c2, base + 24, 12);
 
-    ClassInfo *rtu = FindClass("UnityEngine", "RectTransformUtility");
-    ClassInfo *camType = FindClass("UnityEngine", "Camera");
-    const MethodInfo *toScreen = (rtu && camType) ? Overload(rtu, "WorldToScreenPoint", 2, 0, camType) : NULL;
-    if (!toScreen || unity.class_from_type(unity.method_get_param(toScreen, 1)) != vec3Type) return CGRectZero;
-    Object *blBox = Call(toScreen, NULL, (void *[]){camera, &c0}, NULL);
-    Object *trBox = Call(toScreen, NULL, (void *[]){camera, &c2}, NULL);
-    if (!blBox || !trBox || unity.object_get_class(blBox) != vec2Type ||
-        unity.object_get_class(trBox) != vec2Type) return CGRectZero;
-    HudVec2 bl = *(const HudVec2 *)unity.object_unbox(blBox);
-    HudVec2 tr = *(const HudVec2 *)unity.object_unbox(trBox);
+    float blX = 0, blY = 0, trX = 0, trY = 0;
+    if (!WorldToScreen2D(camera, vec3Type, c0.x, c0.y, c0.z, &blX, &blY) ||
+        !WorldToScreen2D(camera, vec3Type, c2.x, c2.y, c2.z, &trX, &trY)) {
+        if (outDiag) *outDiag = [NSString stringWithFormat:@"proj-fail mode=%@ cam=%d",
+            renderMode ?: @"?", camera != NULL];
+        return CGRectZero;
+    }
 
+    int w = 0, h = 0;
     ClassInfo *screenType = FindClass("UnityEngine", "Screen");
-    int w = BoxedInteger(StaticProperty(screenType, "width")).intValue;
-    int h = BoxedInteger(StaticProperty(screenType, "height")).intValue;
-    if (w <= 0 || h <= 0) return CGRectZero;
-    CGFloat nx = bl.x / (CGFloat)w;
-    CGFloat ny = ((CGFloat)h - tr.y) / (CGFloat)h;
-    CGFloat nw = (tr.x - bl.x) / (CGFloat)w;
-    CGFloat nh = (tr.y - bl.y) / (CGFloat)h;
+    const MethodInfo *getW = screenType ? Method(screenType, "get_width", 0) : NULL;
+    const MethodInfo *getH = screenType ? Method(screenType, "get_height", 0) : NULL;
+    if (getW && (game.method_get_flags(getW, NULL) & 0x10)) w = BoxedInteger(Call(getW, NULL, NULL, NULL)).intValue;
+    if (getH && (game.method_get_flags(getH, NULL) & 0x10)) h = BoxedInteger(Call(getH, NULL, NULL, NULL)).intValue;
+    if (w <= 0 || h <= 0) {
+        Object *displaySize = Get(rootCanvas, "get_renderingDisplaySize");
+        if (displaySize && vec2Type && unity.object_get_class(displaySize) == vec2Type) {
+            HudVec2 ds = *(const HudVec2 *)unity.object_unbox(displaySize);
+            if (isfinite(ds.x) && isfinite(ds.y)) {
+                w = (int)lroundf(ds.x);
+                h = (int)lroundf(ds.y);
+            }
+        }
+    }
+    if ((w <= 0 || h <= 0) && camera) {
+        w = BoxedInteger(Get(camera, "get_pixelWidth")).intValue;
+        h = BoxedInteger(Get(camera, "get_pixelHeight")).intValue;
+    }
+    if (w <= 0 || h <= 0) {
+        if (outDiag) *outDiag = [NSString stringWithFormat:@"no-screen mode=%@ cam=%d",
+            renderMode ?: @"?", camera != NULL];
+        return CGRectZero;
+    }
+
+    CGFloat nx = blX / (CGFloat)w;
+    CGFloat ny = ((CGFloat)h - trY) / (CGFloat)h;
+    CGFloat nw = (trX - blX) / (CGFloat)w;
+    CGFloat nh = (trY - blY) / (CGFloat)h;
+    if (outDiag) {
+        *outDiag = [NSString stringWithFormat:@"mode=%@ cam=%d scr=%dx%d norm=(%.3f,%.3f,%.3f,%.3f)",
+            renderMode ?: @"?", camera != NULL, w, h, nx, ny, nw, nh];
+    }
     if (!isfinite(nx) || !isfinite(ny) || !isfinite(nw) || !isfinite(nh)) return CGRectZero;
-    if (nw <= 0.01 || nh <= 0.01 || nw >= 0.5 || nh >= 0.5) return CGRectZero;
+    if (nw <= 0.005 || nh <= 0.005 || nw >= 0.5 || nh >= 0.5) return CGRectZero;
     CGFloat cx = nx + nw * 0.5, cy = ny + nh * 0.5;
     if (cx < 0 || cx > 1 || cy < 0 || cy > 1) return CGRectZero;
     return CGRectMake(nx, ny, nw, nh);
@@ -2469,6 +2537,7 @@ static BOOL FinishItemTooltipFadeIn(Object *controller) {
 @property(nonatomic) BOOL lastHudVisible;
 @property(nonatomic) BOOL lastHudInRun;
 @property(nonatomic) CGRect lastGearRect;
+@property(nonatomic) NSString *lastHudDiag;
 - (void)beforeCanvas;
 - (BOOL)deferFade:(Object *)controller method:(const MethodInfo *)method start:(NativeTooltipFade)start;
 @end
@@ -3200,7 +3269,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     BOOL playing = BoxedTrue(Call(Method(data, "get_IsInCombat", 0), NULL, NULL, NULL));
     Object *anchor = self.settingsAnchor ? unity.gchandle_get_target(self.settingsAnchor) : NULL;
     if (!playing && (!anchor || !IsActiveInHierarchy(anchor)) && now >= self.nextAnchorCheck) {
-        self.nextAnchorCheck = now + 0.5;
+        self.nextAnchorCheck = now + 0.25;
         if (self.settingsAnchor) {
             unity.gchandle_free(self.settingsAnchor);
             self.settingsAnchor = 0;
@@ -3225,7 +3294,23 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             self.popupManager = 0;
         }
         ClassInfo *popupType = FindClass("TheBazaar", "PopupManager") ?: FindClass("", "PopupManager");
-        Object *found = FindActiveObjects(popupType).firstObject.pointerValue;
+        ClassInfo *unityObj = FindClass("UnityEngine", "Object");
+        ClassInfo *sysType = FindClass("System", "Type");
+        Object *typeObj = (popupType && sysType) ? unity.type_get_object(unity.class_get_type(popupType)) : NULL;
+        const MethodInfo *findFirst = (unityObj && sysType) ? Overload(unityObj, "FindFirstObjectByType", 1, 0, sysType) : NULL;
+        Object *found = (findFirst && typeObj && (game.method_get_flags(findFirst, NULL) & 0x10))
+            ? Call(findFirst, NULL, (void *[]){typeObj}, NULL) : NULL;
+        if (found && (!popupType || !unity.class_is_assignable_from(popupType, unity.object_get_class(found)))) {
+            found = NULL;
+        }
+        if (!found) {
+            for (NSValue *entry in FindAllObjects(popupType)) {
+                if (IsActiveInHierarchy(entry.pointerValue)) {
+                    found = entry.pointerValue;
+                    break;
+                }
+            }
+        }
         if (found) {
             self.popupManager = unity.gchandle_new(found, false);
             popup = found;
@@ -3243,10 +3328,21 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     BOOL inspecting = (primaryCtrl && Get(primaryCtrl, "get_CurrentCard") != NULL) || (self.itemPreviews.view != nil);
     BOOL changing = IsChangingScene(data);
     BOOL endOfRun = IsEndOfRun();
+    NSString *rectDiag = nil;
     CGRect gearRect = (anchorAvailable && !playing && !hasPopup && !inspecting && !changing && !endOfRun)
-        ? NormalizedScreenRect(anchor) : CGRectZero;
+        ? NormalizedScreenRect(anchor, &rectDiag) : CGRectZero;
     BOOL visible = !CGRectIsEmpty(gearRect);
     BOOL inRun = visible && self.settingsInRun;
+
+    NSString *diag = [NSString stringWithFormat:@"%s\nvis=%d run=%d anchor=%d play=%d pop=%d insp=%d chg=%d eor=%d\nrect=%@\n",
+        BPP_BUILD_MARKER, visible, inRun, anchorAvailable, playing, hasPopup, inspecting, changing, endOfRun,
+        rectDiag ?: @"skipped"];
+    if (![diag isEqual:self.lastHudDiag]) {
+        self.lastHudDiag = diag;
+        NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+        [diag writeToURL:[caches URLByAppendingPathComponent:@"BPPShortcutHud.txt"]
+            atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
 
     BOOL rectChanged = fabs(gearRect.origin.x - self.lastGearRect.origin.x) > 0.002 ||
         fabs(gearRect.origin.y - self.lastGearRect.origin.y) > 0.002 ||
