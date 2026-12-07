@@ -22,6 +22,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
 @property(nonatomic) UIButton *tenWinEntry;
 
 @property(nonatomic) WKWebView *catalogWeb;
+@property(nonatomic) UIView *catalogLoadingCover;
 @property(nonatomic) UIButton *catalogErrorBack;
 @property(nonatomic) UILabel *catalogLoadingStatus;
 @property(nonatomic) NSURL *catalogPage;
@@ -29,9 +30,12 @@ static const CGFloat CatalogShortcutArtwork = 32;
 @property(nonatomic) BOOL catalogOpening;
 
 @property(nonatomic) WKWebView *tenWinWeb;
+@property(nonatomic) UIView *tenWinLoadingCover;
 @property(nonatomic) UIButton *tenWinErrorBack;
 @property(nonatomic) UILabel *tenWinLoadingStatus;
 @property(nonatomic) NSURL *tenWinPage;
+@property(nonatomic) BOOL tenWinReady;
+@property(nonatomic) BOOL tenWinOpening;
 @property(nonatomic) NSDictionary *tenWinRun;
 @property(nonatomic) NSMutableArray<NSDictionary *> *tenWinQueries;
 
@@ -218,8 +222,14 @@ static const CGFloat CatalogShortcutArtwork = 32;
     web.navigationDelegate = self;
     web.opaque = NO;
     web.backgroundColor = [UIColor colorWithRed:.055 green:.039 blue:.027 alpha:1];
+    web.pageZoom = 1.0;
     web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     web.scrollView.bounces = NO;
+    web.scrollView.bouncesZoom = NO;
+    web.scrollView.minimumZoomScale = 1.0;
+    web.scrollView.maximumZoomScale = 1.0;
+    web.scrollView.zoomScale = 1.0;
+    web.scrollView.pinchGestureRecognizer.enabled = NO;
     return web;
 }
 
@@ -231,30 +241,49 @@ static const CGFloat CatalogShortcutArtwork = 32;
     }];
 }
 
-- (UILabel *)addLoadingLabel:(NSString *)text background:(UIColor *)background {
+- (UIView *)addLoadingCover:(NSString *)text forTenWin:(BOOL)tenWin {
+    UIView *cover = [[UIView alloc] initWithFrame:self.window.bounds];
+    cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    cover.backgroundColor = [UIColor colorWithRed:.055 green:.039 blue:.027 alpha:1];
+
     UILabel *label = [UILabel new];
-    label.textColor = UIColor.whiteColor;
-    label.backgroundColor = background;
+    label.textColor = [UIColor colorWithRed:.95 green:.89 blue:.73 alpha:1];
+    label.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    label.textAlignment = NSTextAlignmentCenter;
     label.numberOfLines = 0;
     label.translatesAutoresizingMaskIntoConstraints = NO;
     label.text = text;
+    if (tenWin) self.tenWinLoadingStatus = label;
+    else self.catalogLoadingStatus = label;
+
+    UIButton *back = [self button:tenWin ? @"×" : @"返回"
+                           action:tenWin ? @selector(destroyTenWin) : @selector(destroyCatalog)];
+    back.accessibilityLabel = tenWin ? @"关闭" : @"返回";
+
+    [cover addSubview:label];
+    [cover addSubview:back];
+    UILayoutGuide *safe = cover.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [label.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [label.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        [label.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:.8],
+        [back.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [back.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
+        [back.widthAnchor constraintEqualToConstant:62],
+        [back.heightAnchor constraintEqualToConstant:44],
+    ]];
     [UIView performWithoutAnimation:^{
-        [self.window addSubview:label];
-        UILayoutGuide *safe = self.window.safeAreaLayoutGuide;
-        [NSLayoutConstraint activateConstraints:@[
-            [label.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-            [label.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
-            [label.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:.8],
-        ]];
+        [self.window addSubview:cover];
         [self.window layoutIfNeeded];
     }];
-    return label;
+    return cover;
 }
 
 - (WKWebViewConfiguration *)configurationWithScriptKey:(NSString *)key value:(id)initial {
     NSString *directory = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"BPPCatalog"];
     if (!self.server) self.server = [[CatalogServer alloc] initWithDirectory:directory];
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    config.ignoresViewportScaleLimits = NO;
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     [config setURLSchemeHandler:self.server forURLScheme:self.server.pageURL.scheme];
     [config.userContentController addScriptMessageHandler:self name:@"catalog"];
@@ -269,8 +298,8 @@ static const CGFloat CatalogShortcutArtwork = 32;
 }
 
 - (void)open {
-    if (!self.window || self.catalogOpening || [self isAnyPanelVisible]) return;
-    if (self.tenWinWeb) [self closeTenWin];
+    if (!self.window || self.catalogOpening || self.tenWinOpening || [self isAnyPanelVisible]) return;
+    if (self.tenWinWeb && !self.tenWinReady) [self destroyTenWin];
     self.openedAt = NSProcessInfo.processInfo.systemUptime;
     self.documentMs = nil;
     self.openCount++;
@@ -303,21 +332,48 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.catalogReady = NO;
     self.catalogWeb = [self newWebViewWithConfiguration:config];
     [self attachOverlayView:self.catalogWeb];
-    self.catalogLoadingStatus = [self addLoadingLabel:@"正在打开图鉴页面…" background:self.catalogWeb.backgroundColor];
+    self.catalogLoadingCover = [self addLoadingCover:@"正在打开图鉴页面…" forTenWin:NO];
     [self updateShortcuts];
     [self.catalogWeb loadRequest:[NSURLRequest requestWithURL:self.catalogPage]];
 }
 
 - (void)openTenWin {
-    if (!self.window || self.catalogOpening || [self isAnyPanelVisible]) return;
-    [self closeTenWin];
-    self.tenWinRun = ReadTenWinRun();
+    if (!self.window || self.catalogOpening || self.tenWinOpening || [self isAnyPanelVisible]) return;
+    if (self.catalogWeb && !self.catalogReady) [self destroyCatalog];
+    NSDictionary *run = ReadTenWinRun();
+    self.tenWinRun = run;
     self.tenWinQueries = [NSMutableArray array];
-    WKWebViewConfiguration *config = [self configurationWithScriptKey:@"tenWinRun" value:self.tenWinRun];
+    if (self.tenWinWeb && self.tenWinReady) {
+        WKWebView *web = self.tenWinWeb;
+        self.tenWinOpening = YES;
+        [web callAsyncJavaScript:@"globalThis.reopenTenWin(run);"
+            arguments:@{@"run": run} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+            completionHandler:^(id value, NSError *error) {
+                self.tenWinOpening = NO;
+                if (self.tenWinWeb != web) return;
+                if (error) {
+                    [self destroyTenWin];
+                    [self openTenWin];
+                    return;
+                }
+                if ([self isAnyPanelVisible]) return;
+                [UIView performWithoutAnimation:^{
+                    web.frame = self.window.bounds;
+                    [self.window bringSubviewToFront:web];
+                    web.hidden = NO;
+                    [self.window layoutIfNeeded];
+                }];
+                [self updateShortcuts];
+            }];
+        return;
+    }
+    if (self.tenWinWeb) [self destroyTenWin];
+    WKWebViewConfiguration *config = [self configurationWithScriptKey:@"tenWinRun" value:run];
     self.tenWinPage = [NSURL URLWithString:@"ten-win.html" relativeToURL:self.server.pageURL].absoluteURL;
+    self.tenWinReady = NO;
     self.tenWinWeb = [self newWebViewWithConfiguration:config];
     [self attachOverlayView:self.tenWinWeb];
-    self.tenWinLoadingStatus = [self addLoadingLabel:@"正在打开十胜推荐…" background:self.tenWinWeb.backgroundColor];
+    self.tenWinLoadingCover = [self addLoadingCover:@"正在打开十胜推荐…" forTenWin:YES];
     [self updateShortcuts];
     [self.tenWinWeb loadRequest:[NSURLRequest requestWithURL:self.tenWinPage]];
 }
@@ -325,7 +381,8 @@ static const CGFloat CatalogShortcutArtwork = 32;
 - (void)showErrorBackForTenWin:(BOOL)tenWin {
     UIButton *existing = tenWin ? self.tenWinErrorBack : self.catalogErrorBack;
     if (existing) return;
-    UIButton *back = [self button:tenWin ? @"×" : @"返回" action:tenWin ? @selector(closeTenWin) : @selector(destroyCatalog)];
+    UIButton *back = [self button:tenWin ? @"×" : @"返回"
+                           action:tenWin ? @selector(destroyTenWin) : @selector(destroyCatalog)];
     back.accessibilityLabel = tenWin ? @"关闭" : @"返回";
     if (tenWin) self.tenWinErrorBack = back;
     else self.catalogErrorBack = back;
@@ -380,7 +437,8 @@ static const CGFloat CatalogShortcutArtwork = 32;
         [self.catalogWeb endEditing:YES];
         [self.catalogErrorBack removeFromSuperview];
         self.catalogErrorBack = nil;
-        [self.catalogLoadingStatus removeFromSuperview];
+        [self.catalogLoadingCover removeFromSuperview];
+        self.catalogLoadingCover = nil;
         self.catalogLoadingStatus = nil;
         [UIView performWithoutAnimation:^{
             self.catalogWeb.hidden = YES;
@@ -402,13 +460,33 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.catalogWeb = nil;
     [self.catalogErrorBack removeFromSuperview];
     self.catalogErrorBack = nil;
-    [self.catalogLoadingStatus removeFromSuperview];
+    [self.catalogLoadingCover removeFromSuperview];
+    self.catalogLoadingCover = nil;
     self.catalogLoadingStatus = nil;
     self.catalogPage = nil;
     [self updateShortcuts];
 }
 
 - (void)closeTenWin {
+    if (self.tenWinReady && self.tenWinWeb) {
+        [self.tenWinWeb endEditing:YES];
+        [self.tenWinErrorBack removeFromSuperview];
+        self.tenWinErrorBack = nil;
+        [self.tenWinLoadingCover removeFromSuperview];
+        self.tenWinLoadingCover = nil;
+        self.tenWinLoadingStatus = nil;
+        [UIView performWithoutAnimation:^{
+            self.tenWinWeb.hidden = YES;
+        }];
+        [self updateShortcuts];
+    } else {
+        [self destroyTenWin];
+    }
+}
+
+- (void)destroyTenWin {
+    self.tenWinOpening = NO;
+    self.tenWinReady = NO;
     [self.tenWinWeb.configuration.userContentController removeScriptMessageHandlerForName:@"catalog"];
     [self.tenWinWeb stopLoading];
     [self.tenWinWeb endEditing:YES];
@@ -417,7 +495,8 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.tenWinWeb = nil;
     [self.tenWinErrorBack removeFromSuperview];
     self.tenWinErrorBack = nil;
-    [self.tenWinLoadingStatus removeFromSuperview];
+    [self.tenWinLoadingCover removeFromSuperview];
+    self.tenWinLoadingCover = nil;
     self.tenWinLoadingStatus = nil;
     self.tenWinPage = nil;
     self.tenWinRun = nil;
@@ -427,12 +506,12 @@ static const CGFloat CatalogShortcutArtwork = 32;
 
 - (void)closeAll {
     [self destroyCatalog];
-    [self closeTenWin];
+    [self destroyTenWin];
 }
 
 - (void)memoryWarning:(NSNotification *)notification {
     if (self.catalogWeb.hidden) [self destroyCatalog];
-    if (self.tenWinWeb.hidden) [self closeTenWin];
+    if (self.tenWinWeb.hidden) [self destroyTenWin];
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -454,7 +533,8 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     if ((isTenWin || isCatalog) && error.code != NSURLErrorCancelled) {
         [self showLoadStatus:[NSString stringWithFormat:@"%@页面未能打开 (%@ %ld)",
             [self pageTitleForTenWin:isTenWin], error.domain, (long)error.code] forTenWin:isTenWin];
-        [self showErrorBackForTenWin:isTenWin];
+        UIView *cover = isTenWin ? self.tenWinLoadingCover : self.catalogLoadingCover;
+        if (!cover) [self showErrorBackForTenWin:isTenWin];
     }
 }
 
@@ -468,7 +548,8 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         if (isTenWin || isCatalog) {
             [self showLoadStatus:[[self pageTitleForTenWin:isTenWin] stringByAppendingString:@"页面资源无法读取"]
                        forTenWin:isTenWin];
-            [self showErrorBackForTenWin:isTenWin];
+            UIView *cover = isTenWin ? self.tenWinLoadingCover : self.catalogLoadingCover;
+            if (!cover) [self showErrorBackForTenWin:isTenWin];
         }
         decisionHandler(WKNavigationResponsePolicyCancel);
         return;
@@ -476,26 +557,25 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     decisionHandler(WKNavigationResponsePolicyAllow);
 }
 
-- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
-    if (webView == self.catalogWeb) {
-        [self.catalogLoadingStatus removeFromSuperview];
-        self.catalogLoadingStatus = nil;
-    } else if (webView == self.tenWinWeb) {
-        [self.tenWinLoadingStatus removeFromSuperview];
-        self.tenWinLoadingStatus = nil;
-    }
-}
-
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     if (webView == self.catalogWeb) [self destroyCatalog];
-    else if (webView == self.tenWinWeb) [self closeTenWin];
+    else if (webView == self.tenWinWeb) [self destroyTenWin];
 }
 
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (!message.frameInfo.isMainFrame || ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *payload = message.body;
     if (message.webView == self.tenWinWeb) {
-        if ([payload[@"action"] isEqual:@"close"]) {
+        if ([payload[@"action"] isEqual:@"ready"]) {
+            self.tenWinReady = YES;
+            [UIView performWithoutAnimation:^{
+                [self.tenWinErrorBack removeFromSuperview];
+                self.tenWinErrorBack = nil;
+                [self.tenWinLoadingCover removeFromSuperview];
+                self.tenWinLoadingCover = nil;
+                self.tenWinLoadingStatus = nil;
+            }];
+        } else if ([payload[@"action"] isEqual:@"close"]) {
             [self closeTenWin];
         } else if ([payload[@"action"] isEqual:@"cacheTenWin"] &&
                    [payload[@"corpus"] isKindOfClass:NSString.class]) {
@@ -513,10 +593,13 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         [self saveTiming:payload[@"timing"]];
     } else if ([payload[@"action"] isEqual:@"ready"]) {
         self.catalogReady = YES;
-        [self.catalogErrorBack removeFromSuperview];
-        self.catalogErrorBack = nil;
-        [self.catalogLoadingStatus removeFromSuperview];
-        self.catalogLoadingStatus = nil;
+        [UIView performWithoutAnimation:^{
+            [self.catalogErrorBack removeFromSuperview];
+            self.catalogErrorBack = nil;
+            [self.catalogLoadingCover removeFromSuperview];
+            self.catalogLoadingCover = nil;
+            self.catalogLoadingStatus = nil;
+        }];
         os_log_info(OS_LOG_DEFAULT, "BPP catalog shared Core active, build %{public}@", @BPP_BUILD_MARKER);
     } else if ([payload[@"action"] isEqual:@"snapshot"]) {
         id revision = payload[@"revision"];

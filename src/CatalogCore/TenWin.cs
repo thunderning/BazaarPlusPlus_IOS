@@ -31,6 +31,16 @@ public static partial class Program
     }
 
     [JSExport]
+    public static void UpdateTenWinSnapshot(string snapshot)
+    {
+        var live = JsonSerializer.Deserialize<TenWinInput>(snapshot, Json)
+            ?? throw new JsonException("Missing ten-win snapshot");
+        tenWinHero = live.Hero;
+        tenWinLive = BuildLiveState.From(TemplateIds(live.Board), TemplateIds(live.Stash), TemplateIds(live.Shop));
+        tenWinMatches = [];
+    }
+
+    [JSExport]
     public static string RefreshTenWin(string corpus)
     {
         var current = tenWinCorpus ?? throw new InvalidOperationException("Ten-win panel has not been opened.");

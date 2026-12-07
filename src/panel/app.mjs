@@ -27,11 +27,15 @@ let core, rows, model, portraits, focusedCard, searchTimer, composing = false, m
 let seed, revision, refreshing = false;
 let startupTiming = {};
 const missingLiveArt = new Set();
-const gridSize = new ResizeObserver(([entry]) => {
-  const gap = parseFloat(getComputedStyle(ui.cards).columnGap);
-  const columns = Math.floor((entry.contentRect.width + gap) / (88 + gap));
+function syncGridColumns(width = ui.cards.clientWidth || ui.results.clientWidth) {
+  if (width <= 0) return;
+  const gap = parseFloat(getComputedStyle(ui.cards).columnGap) || 0;
+  const columns = Math.floor((width + gap) / (88 + gap));
   ui.cards.style.setProperty("--item-columns", Math.min(10, Math.max(3, columns)));
   ui.cards.style.setProperty("--skill-columns", Math.min(7, Math.max(1, columns)));
+}
+const gridSize = new ResizeObserver(([entry]) => {
+  if (entry.contentRect.width > 0) syncGridColumns(entry.contentRect.width);
 });
 gridSize.observe(ui.cards);
 
@@ -331,7 +335,7 @@ function close() {
   ui.search.blur();
   composing = false;
   if (ui.inspection.open) ui.inspection.close();
-  ui.catalog.hidden = true;
+  if (!native) ui.catalog.hidden = true;
   const hero = core && model ? core.Close() : "";
   if (native) native.postMessage({ action: "close", hero });
   else {
@@ -346,6 +350,7 @@ function reopen(initialData) {
   ui.closed.hidden = true;
   selector = "";
   more = false;
+  syncGridColumns();
   const start = performance.now();
   model = JSON.parse(initialData
     ? core.Open(initialData, globalThis.catalogHero ?? localStorage.getItem(storageKey) ?? "")
@@ -356,13 +361,18 @@ function reopen(initialData) {
   startupTiming.renderMs = performance.now() - renderStart;
 }
 
-function reportReady() {
-  native?.postMessage({ action: "ready" });
+function reportReady(initial = false) {
   if (!native) return;
   const timing = startupTiming;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
+  const post = () => {
+    if (initial) native.postMessage({ action: "ready" });
     native.postMessage({ action: "timing", timing });
-  }));
+  };
+  if (initial) {
+    requestAnimationFrame(() => requestAnimationFrame(post));
+  } else {
+    post();
+  }
 }
 
 function coreInput(input) {
@@ -506,11 +516,12 @@ try {
   reopen(liveData ?? coreInput(seed));
   setInterval(() => { if (!document.hidden) void refreshCatalog(); }, 10000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshCatalog(); });
-  reportReady();
+  reportReady(true);
   console.info("BazaarPlusPlus shared Core catalog active", model.ids.length);
 } catch (error) {
   core = undefined;
   ui.status.hidden = false;
   ui.status.textContent = "图鉴加载失败，请返回后重试。";
+  if (native) requestAnimationFrame(() => requestAnimationFrame(() => native.postMessage({ action: "ready" })));
   console.error(error);
 }

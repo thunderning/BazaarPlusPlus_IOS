@@ -3,7 +3,8 @@ import { catalogRevision, liveCatalog, readCurrentCatalog } from "./catalog-data
 
 const $ = id => document.getElementById(id);
 const native = globalThis.webkit?.messageHandlers.catalog;
-const run = globalThis.tenWinRun ?? { hero: null, board: [], stash: [], shop: [] };
+let run = globalThis.tenWinRun ?? { hero: null, board: [], stash: [], shop: [] };
+let lastRunJson = JSON.stringify(run);
 const regions = { board: "棋盘", stash: "仓库", shop: "商店" };
 const regionOrder = Object.keys(regions);
 const heroes = {
@@ -191,7 +192,45 @@ $("cycle-region").addEventListener("click", () => {
   region = regionOrder[(regionOrder.indexOf(region) + 1) % regionOrder.length];
   renderInventory();
 });
-if (run.hero) $("title").textContent = `${heroes[run.hero] ?? run.hero} · 十胜推荐`;
+function updateTitle() {
+  $("title").textContent = run.hero ? `${heroes[run.hero] ?? run.hero} · 十胜推荐` : "十胜推荐";
+}
+
+function notifyReady() {
+  if (!native) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    native.postMessage({ action: "ready" });
+  }));
+}
+
+globalThis.reopenTenWin = nextRun => {
+  if (!core) throw new Error("Ten-win core is not ready");
+  const incoming = nextRun ?? { hero: null, board: [], stash: [], shop: [] };
+  const nextJson = JSON.stringify(incoming);
+  if (nextJson === lastRunJson) return;
+  const heroChanged = incoming.hero !== run.hero;
+  run = incoming;
+  lastRunJson = nextJson;
+  updateTitle();
+  if (heroChanged) {
+    selected.clear();
+    region = "board";
+  } else {
+    const liveIds = new Set([
+      ...(run.board ?? []).map(card => card.id),
+      ...(run.stash ?? []).map(card => card.id),
+      ...(run.shop ?? []).map(card => card.id),
+    ]);
+    for (const id of [...selected]) {
+      if (!liveIds.has(id)) selected.delete(id);
+    }
+  }
+  core.UpdateTenWinSnapshot(nextJson);
+  renderInventory();
+  match();
+};
+
+updateTitle();
 
 try {
   let runtime, data, cached;
@@ -223,8 +262,10 @@ try {
   $("refresh-library").disabled = false;
   renderInventory();
   match();
+  notifyReady();
 } catch (error) {
   $("library-status").textContent = "阵容库未加载";
   $("guidance").textContent = "十胜推荐加载失败，请关闭后重试。";
+  notifyReady();
   console.error(error);
 }

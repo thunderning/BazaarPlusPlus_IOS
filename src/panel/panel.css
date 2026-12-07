@@ -1,5 +1,7 @@
 :root {
   color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
   font-weight: 650;
   color: #f5e3ba;
