@@ -44,8 +44,17 @@ def platform_version(commands):
 
 def build_host(sdk, llvm, stage, version, marker):
     objects = []
+    for filename in ("UnityRuntimeCache.c", "GameFrameSchedule.c"):
+        obj = stage / (filename + ".o")
+        subprocess.run([
+            str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{version[0]}",
+            "-isysroot", str(sdk), "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror",
+            "-Wno-unused-parameter", "-c", str(ROOT / "src/ios" / filename),
+            "-o", str(obj),
+        ], check=True)
+        objects.append(str(obj))
     for filename in ("Launcher.m", "CoreWebHost.m", "CatalogServer.m", "GameCatalog.m", "CatalogArtwork.m", "UnityRuntime.m",
-                     "GameEncounters.m", "ItemPreviewView.m", "CombatStatus.m", "CombatClockView.m"):
+                     "GameFrameCoordinator.m", "GameEncounters.m", "ItemPreviewView.m", "CombatStatus.m", "CombatClockView.m"):
         obj = stage / (filename + ".o")
         subprocess.run([
             str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{version[0]}",

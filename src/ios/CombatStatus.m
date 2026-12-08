@@ -1,7 +1,7 @@
 #import "CombatStatus.h"
+#import "GameFrameSchedule.h"
 #import "UnityRuntime.h"
 #import <UIKit/UIKit.h>
-#import <dlfcn.h>
 #import <math.h>
 
 NSNotificationName const BPPCombatClockChanged = @"BPPCombatClockChanged";
@@ -9,128 +9,20 @@ NSNotificationName const BPPCombatClockChanged = @"BPPCombatClockChanged";
 static NSString *const CombatEnabledPreference = @"BPP.CombatStatus.Enabled";
 static NSString *const CombatSpeedPreference = @"BPP.CombatStatus.SpeedMultiplier";
 static const float SpeedSteps[] = {0.5f, 0.67f, 1.0f};
-static const int VaultReadIntervalFrames = 5;
-static const int VaultMissIntervalFrames = 30;
 static const int VaultStableThreshold = 2;
-
-#define COMBAT_API(X) \
-    X(class_is_inited, bool, (const ClassInfo *)) \
-    X(class_get_name, const char *, (ClassInfo *)) \
-    X(class_get_parent, ClassInfo *, (ClassInfo *)) \
-    X(class_is_valuetype, bool, (ClassInfo *)) \
-    X(class_get_rank, uint32_t, (ClassInfo *)) \
-    X(class_get_element_class, ClassInfo *, (ClassInfo *)) \
-    X(class_value_size, int32_t, (ClassInfo *, uint32_t *)) \
-    X(field_get_flags, int, (FieldInfo *)) \
-    X(field_get_offset, size_t, (FieldInfo *)) \
-    X(field_get_type, const Type *, (FieldInfo *)) \
-    X(field_static_get_value, void, (FieldInfo *, void *)) \
-    X(method_get_flags, uint32_t, (const MethodInfo *, uint32_t *)) \
-    X(string_length, int32_t, (Object *)) \
-    X(string_chars, const uint16_t *, (Object *))
-
-#define MEMBER(name, result, args) result (*name) args;
-static struct { COMBAT_API(MEMBER) } cs;
-#undef MEMBER
-
-static BOOL BindCombatAPI(void) {
-    if (!BindUnity()) return NO;
-#define BIND(name, result, args) \
-    if (!cs.name) cs.name = (__typeof__(cs.name))dlsym(RTLD_DEFAULT, "il2cpp_" #name); \
-    if (!cs.name) return NO;
-    COMBAT_API(BIND)
-#undef BIND
-    return YES;
-}
-
-static BOOL IsClass(Object *object, const char *name) {
-    return object && unity.object_get_class(object) == FindClass("System", name);
-}
-
-static BOOL BoxedTrue(Object *value) {
-    return IsClass(value, "Boolean") && *(const bool *)unity.object_unbox(value);
-}
-
-static NSNumber *BoxedInt(Object *value) {
-    if (!IsClass(value, "Int32") && !IsClass(value, "UInt32")) return nil;
-    return @(*(const int32_t *)unity.object_unbox(value));
-}
-
-static BOOL ReadFloat(Object *value, float *outFloat) {
-    if (!IsClass(value, "Single")) return NO;
-    float v = *(const float *)unity.object_unbox(value);
-    if (!isfinite(v)) return NO;
-    if (outFloat) *outFloat = v;
-    return YES;
-}
-
-static NSString *ManagedStr(Object *object) {
-    if (!IsClass(object, "String")) return nil;
-    int32_t length = cs.string_length(object);
-    const uint16_t *chars = cs.string_chars(object);
-    return chars && length >= 0 && length <= 16384
-        ? [[NSString alloc] initWithCharacters:chars length:(NSUInteger)length] : nil;
-}
-
-static Object *FieldObj(Object *object, const char *name) {
-    if (!object) return NULL;
-    FieldInfo *field = unity.class_get_field_from_name(unity.object_get_class(object), name);
-    return field ? unity.field_get_value_object(field, object) : NULL;
-}
-
-static Object *StaticFieldObj(ClassInfo *klass, const char *name) {
-    for (ClassInfo *cur = klass; cur; cur = cs.class_get_parent(cur)) {
-        if (!cs.class_is_inited(cur) && Method(cur, ".cctor", 0)) continue;
-        FieldInfo *field = unity.class_get_field_from_name(cur, name);
-        if (!field || !(cs.field_get_flags(field) & 0x10)) continue;
-        const Type *type = cs.field_get_type(field);
-        ClassInfo *fieldClass = type ? unity.class_from_type(type) : NULL;
-        if (!fieldClass || cs.class_is_valuetype(fieldClass)) continue;
-        Object *val = NULL;
-        cs.field_static_get_value(field, &val);
-        if (val) return val;
-    }
-    return NULL;
-}
-
-static Object *StaticGetter(ClassInfo *klass, const char *name) {
-    for (ClassInfo *cur = klass; cur; cur = cs.class_get_parent(cur)) {
-        if (!cs.class_is_inited(cur) && Method(cur, ".cctor", 0)) continue;
-        const MethodInfo *m = Method(cur, name, 0);
-        if (m && (cs.method_get_flags(m, NULL) & 0x10)) return Call(m, NULL, NULL, NULL);
-    }
-    return NULL;
-}
-
-static BOOL StaticSetter1(ClassInfo *klass, const char *name, void *arg) {
-    if (!klass) return NO;
-    if (!cs.class_is_inited(klass) && Method(klass, ".cctor", 0)) return NO;
-    const MethodInfo *m = Method(klass, name, 1);
-    if (!m || !(cs.method_get_flags(m, NULL) & 0x10)) return NO;
-    BOOL ok = NO;
-    void *args[] = {arg};
-    Call(m, NULL, args, &ok);
-    return ok;
-}
-
-static BOOL IsActiveInHierarchy(Object *component) {
-    if (!component) return NO;
-    Object *go = Get(component, "get_gameObject");
-    return go && BoxedTrue(Get(go, "get_activeInHierarchy"));
-}
 
 static Object *FindSingletonOrObject(ClassInfo *klass) {
     if (!klass) return NULL;
-    Object *inst = StaticFieldObj(klass, "Instance") ?: StaticGetter(klass, "get_Instance");
+    Object *inst = UnityStaticFieldObject(klass, "Instance") ?: UnityStaticGetter(klass, "get_Instance");
     if (inst && Get(inst, "get_gameObject")) return inst;
     ClassInfo *unityObj = FindClass("UnityEngine", "Object");
     ClassInfo *sysType = FindClass("System", "Type");
     Object *typeObj = (unityObj && sysType) ? unity.type_get_object(unity.class_get_type(klass)) : NULL;
     const MethodInfo *find = typeObj ? (Overload(unityObj, "FindFirstObjectByType", 1, 0, sysType)
         ?: Overload(unityObj, "FindObjectOfType", 1, 0, sysType)) : NULL;
-    if (!find || !(cs.method_get_flags(find, NULL) & 0x10)) return NULL;
+    if (!find || !(unity.method_get_flags(find, NULL) & 0x10)) return NULL;
     Object *found = Call(find, NULL, (void *[]){typeObj}, NULL);
-    return (found && unity.class_is_assignable_from(klass, unity.object_get_class(found))) ? found : NULL;
+    return (found && UnityIsKind(found, klass)) ? found : NULL;
 }
 
 static float NormalizeSpeedStep(float speed) {
@@ -201,8 +93,6 @@ static NSString *FormatElapsedMs(double ms) {
 @property(nonatomic) BOOL hasVaultRect;
 @property(nonatomic) CGRect pendingVaultRect;
 @property(nonatomic) int pendingVaultReads;
-@property(nonatomic) int vaultReadCounter;
-@property(nonatomic) int vaultMissCounter;
 
 @property(nonatomic) BOOL hasLastUi;
 @property(nonatomic) BOOL lastUiVisible;
@@ -245,11 +135,14 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     @autoreleasepool { [SharedController() onCombatSpeedChanged:speed]; }
 }
 
-@implementation CombatStatusController
+@implementation CombatStatusController {
+    GameFrameScheduler _throttle;
+}
 
 - (instancetype)init {
     self = [super init];
     if (self) {
+        GameFrameSchedulerInit(&_throttle);
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         _enabled = [defaults objectForKey:CombatEnabledPreference] == nil
             ? YES : [defaults boolForKey:CombatEnabledPreference];
@@ -258,6 +151,10 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
         _speedMultiplier = NormalizeSpeedStep(savedSpeed);
     }
     return self;
+}
+
+- (void)noteSpeedEnforcedAtNow:(NSTimeInterval)now {
+    GameFrameScheduleShouldEnforceSpeed(&_throttle, now, _speedEventSubscribed, YES);
 }
 
 - (void)writeDiagnostics:(NSString *)reason {
@@ -289,7 +186,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     }
     if (now < _nextGsmSearch) return NULL;
     _nextGsmSearch = now + 0.5;
-    ClassInfo *gsmClass = FindClass("", "GameServiceManager") ?: FindClass("TheBazaar", "GameServiceManager");
+    ClassInfo *gsmClass = FindClassIn2("", "TheBazaar", "GameServiceManager");
     Object *found = FindSingletonOrObject(gsmClass);
     if (found) _gsmHandle = unity.gchandle_new(found, false);
     return found;
@@ -304,11 +201,11 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     }
     if (now < _nextBoardSearch) return NULL;
     _nextBoardSearch = now + 0.5;
-    ClassInfo *boardClass = FindClass("", "BoardManager") ?: FindClass("TheBazaar", "BoardManager");
+    ClassInfo *boardClass = FindClassIn2("", "TheBazaar", "BoardManager");
     Object *found = FindSingletonOrObject(boardClass);
     if (!found) {
         Object *gsm = [self resolveGameServiceManager:now];
-        Object *candidate = FieldObj(gsm, "boardManager");
+        Object *candidate = UnityFieldObject(gsm, "boardManager");
         if (candidate && Get(candidate, "get_gameObject")) found = candidate;
     }
     if (found) _boardHandle = unity.gchandle_new(found, false);
@@ -327,7 +224,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     BOOL called = NO;
     Call(pauseMethod, gsm, (void *[]){&flag}, &called);
     if (!called) return NO;
-    _isPaused = BoxedTrue(Get(gsm, "get_GamePaused"));
+    _isPaused = UnityUnboxBool(Get(gsm, "get_GamePaused"));
     return YES;
 }
 
@@ -342,9 +239,10 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     _lastFrameArg = 0;
     _combatStartedAt = now;
     ClassInfo *timeClass = FindClass("UnityEngine", "Time");
-    NSNumber *fc = timeClass ? BoxedInt(StaticGetter(timeClass, "get_frameCount")) : nil;
+    NSNumber *fc = timeClass ? UnityBoxedInt(UnityStaticGetter(timeClass, "get_frameCount")) : nil;
     _lastTimeFrameCount = fc ? fc.intValue : -1;
     _lastFallbackTickNow = now;
+    [self noteSpeedEnforcedAtNow:now];
     [self enforceSpeedAtNow:now];
     [self writeDiagnostics:@"combat_started"];
     [self publishStateIfVisibleChanged:_lastHiddenByHud];
@@ -379,47 +277,14 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     _lastCombatElapsedMs = 0.0;
 }
 
-- (Object *)createDelegateOfType:(ClassInfo *)delegateType
-                     invokeArity:(int)arity
-            expectedInstructions:(const uint32_t *)expected
-                        callback:(void *)fn {
-    if (!delegateType || !expected || !fn) return NULL;
-    const MethodInfo *placeholder = Method(FindClass("System.Threading", "Thread"), "MemoryBarrier", 0);
-    const MethodInfo *invoke = Method(delegateType, "Invoke", arity);
-    const MethodInfo *init = Method(delegateType, ".ctor", 2);
-    if (!placeholder || !(cs.method_get_flags(placeholder, NULL) & 0x10) || !invoke || !init) return NULL;
-
-    const uint32_t *instructions = NULL;
-    memcpy(&instructions, invoke, sizeof(instructions));
-    Dl_info image;
-    if (!instructions || !dladdr(instructions, &image) || !strstr(image.dli_fname ?: "", "UnityFramework") ||
-        memcmp(instructions, expected, 5 * sizeof(uint32_t))) return NULL;
-
-    ClassInfo *base = FindClass("System", "Delegate");
-    FieldInfo *methodPtr = base ? unity.class_get_field_from_name(base, "method_ptr") : NULL;
-    FieldInfo *invokeImpl = base ? unity.class_get_field_from_name(base, "invoke_impl") : NULL;
-    if (!methodPtr || !invokeImpl || cs.field_get_offset(methodPtr) != 0x10 ||
-        cs.field_get_offset(invokeImpl) != 0x18) return NULL;
-
-    Object *delegate = unity.object_new(delegateType);
-    if (!delegate) return NULL;
-    void *args[] = {NULL, &placeholder};
-    BOOL constructed = NO;
-    Call(init, delegate, args, &constructed);
-    if (!constructed) return NULL;
-    memcpy((uint8_t *)delegate + 0x10, &fn, sizeof(fn));
-    memcpy((uint8_t *)delegate + 0x18, &fn, sizeof(fn));
-    return delegate;
-}
-
 - (void)ensureEventsSubscribed:(NSTimeInterval)now {
     if (_eventsSubscribed || now < _nextEventAttempt) return;
     _nextEventAttempt = now + 0.5;
     ClassInfo *events = FindClass("TheBazaar", "Events");
-    if (!events || (!cs.class_is_inited(events) && Method(events, ".cctor", 0))) return;
+    if (!events || (!unity.class_is_inited(events) && Method(events, ".cctor", 0))) return;
 
-    Object *startedEvent = StaticFieldObj(events, "CombatStarted");
-    Object *endedEvent = StaticFieldObj(events, "CombatEnded");
+    Object *startedEvent = UnityStaticFieldObject(events, "CombatStarted");
+    Object *endedEvent = UnityStaticFieldObject(events, "CombatEnded");
     if (!startedEvent || !endedEvent) return;
 
     const MethodInfo *addStart = Method(unity.object_get_class(startedEvent), "AddListener", 2);
@@ -432,10 +297,8 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     static const uint32_t zeroArgExpected[5] = {0xf9400c02, 0xf9402008, 0xf9401401, 0xaa0803e0, 0xd61f0040};
     ClassInfo *startDelType = unity.class_from_type(unity.method_get_param(addStart, 0));
     ClassInfo *endDelType = unity.class_from_type(unity.method_get_param(addEnd, 0));
-    Object *startDel = [self createDelegateOfType:startDelType invokeArity:0
-                             expectedInstructions:zeroArgExpected callback:(void *)OnCombatStartedNative];
-    Object *endDel = [self createDelegateOfType:endDelType invokeArity:0
-                           expectedInstructions:zeroArgExpected callback:(void *)OnCombatEndedNative];
+    Object *startDel = UnityCreateInvokeDelegate(startDelType, 0, zeroArgExpected, (void *)OnCombatStartedNative);
+    Object *endDel = UnityCreateInvokeDelegate(endDelType, 0, zeroArgExpected, (void *)OnCombatEndedNative);
     if (!startDel || !endDel) {
         _eventHookDiag = @"delegate_abi_mismatch";
         [self writeDiagnostics:@"events_abi_mismatch"];
@@ -459,12 +322,11 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 }
 
 - (void)subscribeFrameEvent:(ClassInfo *)events {
-    Object *frameEv = StaticFieldObj(events, "CombatSimFrameAdvanced");
+    Object *frameEv = UnityStaticFieldObject(events, "CombatSimFrameAdvanced");
     const MethodInfo *addFrame = frameEv ? Method(unity.object_get_class(frameEv), "AddListener", 2) : NULL;
     ClassInfo *delType = addFrame ? unity.class_from_type(unity.method_get_param(addFrame, 0)) : NULL;
     static const uint32_t oneArgExpected[5] = {0xf9400c03, 0xf9402008, 0xf9401402, 0xaa0803e0, 0xd61f0060};
-    Object *frameDel = [self createDelegateOfType:delType invokeArity:1
-                             expectedInstructions:oneArgExpected callback:(void *)OnCombatFrameAdvancedNative];
+    Object *frameDel = UnityCreateInvokeDelegate(delType, 1, oneArgExpected, (void *)OnCombatFrameAdvancedNative);
     if (frameDel) {
         _frameAdvancedDelegate = unity.gchandle_new(frameDel, false);
         BOOL okFrame = NO;
@@ -484,75 +346,20 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     }
 }
 
-- (Object *)createTriggerDelegateOfType:(ClassInfo *)delegateType
-                          triggerMethod:(const MethodInfo *)trigger
-                               callback:(void *)fn
-                                  error:(NSString **)outError {
-    if (!delegateType || !trigger || !fn) {
-        if (outError) *outError = @"missing_meta";
-        return NULL;
-    }
-    const MethodInfo *placeholder = Method(FindClass("System.Threading", "Thread"), "MemoryBarrier", 0);
-    const MethodInfo *init = Method(delegateType, ".ctor", 2);
-    if (!placeholder || !(cs.method_get_flags(placeholder, NULL) & 0x10) || !init) {
-        if (outError) *outError = @"ctor_missing";
-        return NULL;
-    }
-    const uint32_t *triggerInsns = NULL;
-    memcpy(&triggerInsns, trigger, sizeof(triggerInsns));
-    Dl_info image;
-    if (!triggerInsns || !dladdr(triggerInsns, &image) || !strstr(image.dli_fname ?: "", "UnityFramework")) {
-        if (outError) *outError = @"trigger_outside_uf";
-        return NULL;
-    }
-    // Event<float>.Trigger+0x64 (25 instructions) loads invoke_impl, method_code, method, moves float s8 -> s0, blr x9.
-    static const uint32_t expectedAt25[6] = {
-        0xf9400c09, 0xf9402008, 0xf9401401, 0xaa0803e0, 0x1e204100, 0xd63f0120
-    };
-    if (memcmp(triggerInsns + 25, expectedAt25, sizeof(expectedAt25)) != 0) {
-        if (outError) {
-            *outError = [NSString stringWithFormat:@"trig25=%08x_%08x_%08x_%08x_%08x_%08x",
-                triggerInsns[25], triggerInsns[26], triggerInsns[27],
-                triggerInsns[28], triggerInsns[29], triggerInsns[30]];
-        }
-        return NULL;
-    }
-
-    ClassInfo *base = FindClass("System", "Delegate");
-    FieldInfo *methodPtr = base ? unity.class_get_field_from_name(base, "method_ptr") : NULL;
-    FieldInfo *invokeImpl = base ? unity.class_get_field_from_name(base, "invoke_impl") : NULL;
-    if (!methodPtr || !invokeImpl || cs.field_get_offset(methodPtr) != 0x10 ||
-        cs.field_get_offset(invokeImpl) != 0x18) {
-        if (outError) *outError = @"delegate_layout";
-        return NULL;
-    }
-
-    Object *delegate = unity.object_new(delegateType);
-    if (!delegate) {
-        if (outError) *outError = @"alloc_failed";
-        return NULL;
-    }
-    void *args[] = {NULL, &placeholder};
-    BOOL constructed = NO;
-    Call(init, delegate, args, &constructed);
-    if (!constructed) {
-        if (outError) *outError = @"ctor_failed";
-        return NULL;
-    }
-    memcpy((uint8_t *)delegate + 0x10, &fn, sizeof(fn));
-    memcpy((uint8_t *)delegate + 0x18, &fn, sizeof(fn));
-    return delegate;
-}
-
 - (void)subscribeSpeedEvent:(ClassInfo *)events {
-    Object *speedEv = StaticFieldObj(events, "CombatSpeedChanged");
+    Object *speedEv = UnityStaticFieldObject(events, "CombatSpeedChanged");
     ClassInfo *evClass = speedEv ? unity.object_get_class(speedEv) : NULL;
     const MethodInfo *addSpeed = evClass ? Method(evClass, "AddListener", 2) : NULL;
     const MethodInfo *triggerSpeed = evClass ? Method(evClass, "Trigger", 1) : NULL;
     ClassInfo *delType = addSpeed ? unity.class_from_type(unity.method_get_param(addSpeed, 0)) : NULL;
+    // Event<float>.Trigger+0x64 (25 instructions) loads invoke_impl, method_code, method, moves float s8 -> s0, blr x9.
+    static const uint32_t expectedAt25[6] = {
+        0xf9400c09, 0xf9402008, 0xf9401401, 0xaa0803e0, 0x1e204100, 0xd63f0120
+    };
     NSString *err = nil;
-    Object *speedDel = [self createTriggerDelegateOfType:delType triggerMethod:triggerSpeed
-                                              callback:(void *)OnCombatSpeedChangedNative error:&err];
+    Object *speedDel = UnityCreateTriggerDelegate(delType, triggerSpeed, 25, expectedAt25,
+                                                  sizeof(expectedAt25) / sizeof(expectedAt25[0]),
+                                                  (void *)OnCombatSpeedChangedNative, &err);
     if (speedDel) {
         _speedChangedDelegate = unity.gchandle_new(speedDel, false);
         BOOL okSpeed = NO;
@@ -569,13 +376,14 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     ClassInfo *timeClass = FindClass("UnityEngine", "Time");
     ClassInfo *events = FindClass("TheBazaar", "Events");
     float val = speed;
-    if (simClass) StaticSetter1(simClass, "set_SpeedMultiplier", &val);
+    if (simClass) UnityStaticSetter1(simClass, "set_SpeedMultiplier", &val);
 
     Object *gsm = [self resolveGameServiceManager:now];
-    BOOL lerping = gsm && BoxedTrue(FieldObj(gsm, "IsTimeLerping"));
-    if (timeClass && !lerping) StaticSetter1(timeClass, "set_timeScale", &val);
+    BOOL lerping = NO;
+    if (gsm) UnityFieldBool(gsm, "IsTimeLerping", &lerping);
+    if (timeClass && !lerping) UnityStaticSetter1(timeClass, "set_timeScale", &val);
 
-    Object *speedEv = events ? StaticFieldObj(events, "CombatSpeedChanged") : NULL;
+    Object *speedEv = events ? UnityStaticFieldObject(events, "CombatSpeedChanged") : NULL;
     const MethodInfo *trigger = speedEv ? Method(unity.object_get_class(speedEv), "Trigger", 1) : NULL;
     if (trigger) {
         _inSpeedBroadcast = YES;
@@ -592,7 +400,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     ClassInfo *simClass = FindClass("TheBazaar", "CombatSimHandler");
     if (!simClass) return;
     float simSpeed = 1.0f;
-    if (!ReadFloat(StaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed)) return;
+    if (!UnityUnboxFloat(UnityStaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed)) return;
     if (simSpeed > 1.0001f) return;
     [self broadcastSpeed:_speedMultiplier now:NSProcessInfo.processInfo.systemUptime];
 }
@@ -610,7 +418,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     if (!simClass) return;
     float val = desired;
     // Synchronously restore SpeedMultiplier before CombatSimHandler.SetSpeed returns to Simulate.MoveNext.
-    if (StaticSetter1(simClass, "set_SpeedMultiplier", &val)) {
+    if (UnityStaticSetter1(simClass, "set_SpeedMultiplier", &val)) {
         _speedOverrides++;
     }
     if (!_pendingSpeedBroadcast) {
@@ -623,11 +431,11 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 
 - (int32_t)readFinalBlowState {
     ClassInfo *fb = FindClass("TheBazaar", "FinalBlowSlowDownController");
-    if (!fb || (!cs.class_is_inited(fb) && Method(fb, ".cctor", 0))) return 0;
+    if (!fb || (!unity.class_is_inited(fb) && Method(fb, ".cctor", 0))) return 0;
     FieldInfo *field = unity.class_get_field_from_name(fb, "_currentState");
-    if (!field || !(cs.field_get_flags(field) & 0x10)) return 0;
+    if (!field || !(unity.field_get_flags(field) & 0x10)) return 0;
     int32_t state = 0;
-    cs.field_static_get_value(field, &state);
+    unity.field_static_get_value(field, &state);
     return state;
 }
 
@@ -635,7 +443,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     if (!_isCombatPlaybackActive) return;
     Object *gsm = [self resolveGameServiceManager:now];
     if (gsm) {
-        _isPaused = BoxedTrue(Get(gsm, "get_GamePaused"));
+        _isPaused = UnityUnboxBool(Get(gsm, "get_GamePaused"));
         if (_isPaused) return;
     } else if (_isPaused) {
         return;
@@ -650,7 +458,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     if (!simClass || !timeClass) return;
 
     float simSpeed = 1.0f;
-    if (!ReadFloat(StaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed)) return;
+    if (!UnityUnboxFloat(UnityStaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed)) return;
 
     float desired = _speedMultiplier;
     if (simSpeed <= 1.0001f && fabsf(simSpeed - desired) > 0.001f) {
@@ -659,13 +467,14 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     }
 
     if (fabsf(simSpeed - desired) <= 0.001f) {
-        BOOL lerping = gsm && BoxedTrue(FieldObj(gsm, "IsTimeLerping"));
+        BOOL lerping = NO;
+        if (gsm) UnityFieldBool(gsm, "IsTimeLerping", &lerping);
         if (lerping) return;
         float currentScale = 1.0f;
-        if (ReadFloat(StaticGetter(timeClass, "get_timeScale"), &currentScale) &&
+        if (UnityUnboxFloat(UnityStaticGetter(timeClass, "get_timeScale"), &currentScale) &&
             currentScale > 0.01f && fabsf(currentScale - desired) > 0.001f) {
             float val = desired;
-            StaticSetter1(timeClass, "set_timeScale", &val);
+            UnityStaticSetter1(timeClass, "set_timeScale", &val);
         }
     }
 }
@@ -686,7 +495,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
         if (wallDt <= 0.0) return;
         if (wallDt > 0.25) wallDt = 0.25;
         float scale = 1.0f;
-        if (!ReadFloat(StaticGetter(timeClass, "get_timeScale"), &scale)) scale = 1.0f;
+        if (!UnityUnboxFloat(UnityStaticGetter(timeClass, "get_timeScale"), &scale)) scale = 1.0f;
         if (scale < 0.0f) scale = 0.0f;
         _logicalElapsedMs += wallDt * (double)scale * 1000.0;
         return;
@@ -694,14 +503,14 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 
     _lastBeforeCanvasNow = now;
     _lastFallbackTickNow = now;
-    NSNumber *fc = BoxedInt(StaticGetter(timeClass, "get_frameCount"));
+    NSNumber *fc = UnityBoxedInt(UnityStaticGetter(timeClass, "get_frameCount"));
     if (fc) {
         int32_t frameCount = fc.intValue;
         if (frameCount == _lastTimeFrameCount) return;
         _lastTimeFrameCount = frameCount;
     }
     float dt = 0.0f;
-    if (ReadFloat(StaticGetter(timeClass, "get_deltaTime"), &dt) && dt > 0.0f) {
+    if (UnityUnboxFloat(UnityStaticGetter(timeClass, "get_deltaTime"), &dt) && dt > 0.0f) {
         if (dt > 0.1f) dt = 0.1f;
         _logicalElapsedMs += (double)dt * 1000.0;
     }
@@ -750,13 +559,13 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 - (BOOL)readVaultNormRect:(CGRect *)outRect now:(NSTimeInterval)now {
     if (outRect) *outRect = CGRectZero;
     Object *board = [self resolveBoardManager:now];
-    Object *anchor = FieldObj(board, "playerBankAnchor");
-    if (!anchor || !IsActiveInHierarchy(anchor)) {
+    Object *anchor = UnityFieldObject(board, "playerBankAnchor");
+    if (!anchor || !UnityIsActiveInHierarchy(anchor)) {
         [self clearVaultCache];
         return NO;
     }
     ClassInfo *camType = FindClass("UnityEngine", "Camera");
-    Object *camera = StaticGetter(camType, "get_main");
+    Object *camera = UnityStaticGetter(camType, "get_main");
     if (!camera) return NO;
 
     ClassInfo *sysType = FindClass("System", "Type");
@@ -779,7 +588,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
                 if (getInChild1) bank = Call(getInChild1, anchor, (void *[]){bankTypeObj}, NULL);
             }
         }
-        if (bank && unity.class_is_assignable_from(FindClass("TheBazaar", "BankToyController"), unity.object_get_class(bank))) {
+        if (bank && UnityIsKind(bank, FindClass("TheBazaar", "BankToyController"))) {
             _bankHandle = unity.gchandle_new(bank, false);
             ClassInfo *meshType = FindClass("UnityEngine", "MeshRenderer");
             Object *meshTypeObj = meshType ? unity.type_get_object(unity.class_get_type(meshType)) : NULL;
@@ -787,13 +596,13 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
             if (getComps) {
                 bool includeInactive = true;
                 Object *arr = Call(getComps, bank, (void *[]){meshTypeObj, &includeInactive}, NULL);
-                if (arr && cs.class_get_rank(unity.object_get_class(arr)) == 1) {
+                if (arr && unity.class_get_rank(unity.object_get_class(arr)) == 1) {
                     uint32_t len = unity.array_length(arr);
                     Object *const *items = (Object *const *)((uint8_t *)arr + unity.array_object_header_size());
                     for (uint32_t i = 0; i < len; i++) {
                         Object *r = items[i];
                         if (!r) continue;
-                        NSString *name = ManagedStr(Get(Get(r, "get_gameObject"), "get_name"));
+                        NSString *name = UnityManagedString(Get(Get(r, "get_gameObject"), "get_name"));
                         if (name && [name containsString:@"Platform"] && ![name containsString:@"Shadow"]) {
                             _platformHandle = unity.gchandle_new(r, false);
                             break;
@@ -805,7 +614,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
             bank = NULL;
         }
     }
-    if (!bank || !IsActiveInHierarchy(bank)) return NO;
+    if (!bank || !UnityIsActiveInHierarchy(bank)) return NO;
 
     ClassInfo *vec3Type = FindClass("UnityEngine", "Vector3");
     if (!vec3Type) return NO;
@@ -815,12 +624,12 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     float minX = INFINITY, minY = INFINITY, maxX = -INFINITY, maxY = -INFINITY;
     Object *platform = _platformHandle ? unity.gchandle_get_target(_platformHandle) : NULL;
     BOOL projected = NO;
-    if (platform && BoxedTrue(Get(platform, "get_enabled")) && IsActiveInHierarchy(platform)) {
+    if (platform && UnityUnboxBool(Get(platform, "get_enabled")) && UnityIsActiveInHierarchy(platform)) {
         Object *boundsObj = Get(platform, "get_bounds");
         ClassInfo *boundsType = FindClass("UnityEngine", "Bounds");
         uint32_t align = 0;
         if (boundsObj && boundsType && unity.object_get_class(boundsObj) == boundsType &&
-            cs.class_value_size(boundsType, &align) == 24) {
+            unity.class_value_size(boundsType, &align) == 24) {
             const float *be = (const float *)unity.object_unbox(boundsObj);
             projected = [self projectBoxCenter:be extents:be + 3 transform:NULL camera:camera
                 vec3Type:vec3Type worldToScreen:wts minX:&minX minY:&minY maxX:&maxX maxY:&maxY];
@@ -832,8 +641,8 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
         BOOL ok = YES;
         BOOL hadCollider = NO;
         for (size_t i = 0; i < sizeof(colliders) / sizeof(colliders[0]); i++) {
-            Object *box = FieldObj(bank, colliders[i]);
-            if (!box || !IsActiveInHierarchy(box)) continue;
+            Object *box = UnityFieldObject(bank, colliders[i]);
+            if (!box || !UnityIsActiveInHierarchy(box)) continue;
             Object *centerObj = Get(box, "get_center");
             Object *sizeObj = Get(box, "get_size");
             Object *space = Get(box, "get_transform");
@@ -858,8 +667,8 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     if (!projected || !isfinite(minX) || !isfinite(minY) || maxX <= minX || maxY <= minY) return NO;
 
     ClassInfo *screenType = FindClass("UnityEngine", "Screen");
-    int w = BoxedInt(StaticGetter(screenType, "get_width")).intValue;
-    int h = BoxedInt(StaticGetter(screenType, "get_height")).intValue;
+    int w = UnityBoxedInt(UnityStaticGetter(screenType, "get_width")).intValue;
+    int h = UnityBoxedInt(UnityStaticGetter(screenType, "get_height")).intValue;
     if (w <= 0 || h <= 0) {
         CGRect bounds = UIScreen.mainScreen.nativeBounds;
         w = (int)lround(MAX(bounds.size.width, bounds.size.height));
@@ -884,10 +693,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 }
 
 - (void)observeVaultAtNow:(NSTimeInterval)now appearing:(BOOL)appearing {
-    BOOL shouldRead = !_hasVaultRect
-        ? (appearing || (_vaultMissCounter++ % VaultMissIntervalFrames == 0))
-        : (appearing || (_vaultReadCounter++ % VaultReadIntervalFrames == 0));
-    if (!shouldRead) return;
+    if (!GameFrameScheduleShouldReadVault(&_throttle, now, appearing, _hasVaultRect)) return;
 
     CGRect rect = CGRectZero;
     if (![self readVaultNormRect:&rect now:now]) {
@@ -987,7 +793,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 - (void)tickBackground:(BOOL)background hasPopup:(BOOL)hasPopup inspecting:(BOOL)inspecting
               changing:(BOOL)changing endOfRun:(BOOL)endOfRun inRun:(BOOL)inRun
               isReplay:(BOOL)isReplay isInCombat:(BOOL)isInCombat now:(NSTimeInterval)now {
-    if (!BindCombatAPI()) return;
+    if (!BindUnity()) return;
     [self ensureEventsSubscribed:now];
 
     // Reconcile combat boundaries in case an event wasn't subscribed yet or a run aborted.
@@ -1005,7 +811,9 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     }
 
     if (_isCombatPlaybackActive) {
-        [self enforceSpeedAtNow:now];
+        if (GameFrameScheduleShouldEnforceSpeed(&_throttle, now, _speedEventSubscribed, NO)) {
+            [self enforceSpeedAtNow:now];
+        }
         [self advanceClockWithBackground:background now:now];
     }
 
@@ -1042,7 +850,7 @@ void BPPCombatStatusSetEnabled(BOOL enabled) {
             ClassInfo *simClass = FindClass("TheBazaar", "CombatSimHandler");
             float simSpeed = 1.0f;
             if ((fbState == 0 || fbState == 5) && simClass &&
-                ReadFloat(StaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed) &&
+                UnityUnboxFloat(UnityStaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed) &&
                 simSpeed <= 1.0001f && fabsf(simSpeed - 1.0f) > 0.001f) {
                 [ctrl broadcastSpeed:1.0f now:now];
             }
@@ -1073,7 +881,8 @@ void BPPCombatStatusCycleSpeed(void) {
         ClassInfo *simClass = FindClass("TheBazaar", "CombatSimHandler");
         float simSpeed = 1.0f;
         if ((fbState == 0 || fbState == 5) && simClass &&
-            ReadFloat(StaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed) && simSpeed <= 1.0001f) {
+            UnityUnboxFloat(UnityStaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed) && simSpeed <= 1.0001f) {
+            [ctrl noteSpeedEnforcedAtNow:now];
             [ctrl broadcastSpeed:ctrl.speedMultiplier now:now];
         }
     }
@@ -1086,8 +895,12 @@ void BPPCombatStatusTogglePause(void) {
     if (!ctrl.isCombatPlaybackActive) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     Object *gsm = [ctrl resolveGameServiceManager:now];
-    BOOL current = gsm ? BoxedTrue(Get(gsm, "get_GamePaused")) : ctrl.isPaused;
+    BOOL current = gsm ? UnityUnboxBool(Get(gsm, "get_GamePaused")) : ctrl.isPaused;
     [ctrl trySetPaused:!current now:now];
+    if (!ctrl.isPaused) {
+        [ctrl noteSpeedEnforcedAtNow:now];
+        [ctrl enforceSpeedAtNow:now];
+    }
     [ctrl writeDiagnostics:@"pause_toggled"];
     [ctrl publishStateIfVisibleChanged:!ctrl.lastUiVisible];
 }

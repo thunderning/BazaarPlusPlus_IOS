@@ -1,5 +1,4 @@
 #import "ItemPreviewView.h"
-#include <dlfcn.h>
 #include <math.h>
 
 typedef struct { float x, y; } PreviewVector;
@@ -20,23 +19,6 @@ static void RebuildContentLayout(Object *content) {
     Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1), NULL, args, NULL);
 }
 
-static BOOL UnboxInt32(Object *boxed, int32_t *outValue) {
-    if (!boxed || unity.object_get_class(boxed) != FindClass("System", "Int32")) return NO;
-    if (outValue) *outValue = *(const int32_t *)unity.object_unbox(boxed);
-    return YES;
-}
-
-static BOOL UnboxFloat(Object *boxed, float *outValue) {
-    if (!boxed || unity.object_get_class(boxed) != FindClass("System", "Single")) return NO;
-    if (outValue) *outValue = *(const float *)unity.object_unbox(boxed);
-    return YES;
-}
-
-static BOOL UnboxBool(Object *boxed) {
-    return boxed && unity.object_get_class(boxed) == FindClass("System", "Boolean") &&
-        *(const bool *)unity.object_unbox(boxed);
-}
-
 static BOOL ChildIgnoresLayout(Object *child) {
     if (!child) return NO;
     ClassInfo *leType = FindClass("UnityEngine.UI", "LayoutElement");
@@ -53,22 +35,13 @@ static BOOL ChildIgnoresLayout(Object *child) {
         const MethodInfo *getComp = Overload(compType, "GetComponent", 1, 0, sysType);
         if (getComp) le = Call(getComp, child, (void *[]){typeObj}, NULL);
     }
-    return le ? UnboxBool(Get(le, "get_ignoreLayout")) : NO;
+    return le ? UnityUnboxBool(Get(le, "get_ignoreLayout")) : NO;
 }
 
 static NSString *ManagedObjectName(Object *obj) {
     if (!obj) return @"?";
-    Object *str = Get(obj, "get_name");
-    if (!str || unity.object_get_class(str) != FindClass("System", "String")) return @"?";
-    static int32_t (*strLen)(Object *);
-    static const uint16_t *(*strChars)(Object *);
-    if (!strLen) strLen = (__typeof__(strLen))dlsym(RTLD_DEFAULT, "il2cpp_string_length");
-    if (!strChars) strChars = (__typeof__(strChars))dlsym(RTLD_DEFAULT, "il2cpp_string_chars");
-    if (!strLen || !strChars) return @"?";
-    int32_t len = strLen(str);
-    const uint16_t *chars = strChars(str);
-    return (chars && len >= 0 && len <= 256)
-        ? [[NSString alloc] initWithCharacters:chars length:(NSUInteger)len] : @"?";
+    NSString *name = UnityManagedString(Get(obj, "get_name"));
+    return (name && name.length <= 256) ? name : @"?";
 }
 
 static void ContentHorizontalPadding(Object *content, float *outLeft, float *outRight) {
@@ -92,8 +65,8 @@ static void ContentHorizontalPadding(Object *content, float *outLeft, float *out
     Object *padding = lg ? Get(lg, "get_padding") : NULL;
     if (!padding) return;
     int32_t left = 0, right = 0;
-    if (UnboxInt32(Get(padding, "get_left"), &left) && outLeft) *outLeft = (float)left;
-    if (UnboxInt32(Get(padding, "get_right"), &right) && outRight) *outRight = (float)right;
+    if (UnityUnboxInt32(Get(padding, "get_left"), &left) && outLeft) *outLeft = (float)left;
+    if (UnityUnboxInt32(Get(padding, "get_right"), &right) && outRight) *outRight = (float)right;
 }
 
 static void MixSignature(NSUInteger *hash, NSUInteger value) {
@@ -101,9 +74,7 @@ static void MixSignature(NSUInteger *hash, NSUInteger value) {
 }
 
 static void SetValue(Object *object, const char *name, void *value) {
-    if (!object) return;
-    void *args[] = {value};
-    Call(Method(unity.object_get_class(object), name, 1), object, args, NULL);
+    UnitySetArg(object, name, value);
 }
 
 static void Place(Object *rect, PreviewVector min, PreviewVector max, PreviewVector pivot,
@@ -136,10 +107,7 @@ static Object *NewChild(Object *parent, const char *name) {
     ClassInfo *rect = FindClass("UnityEngine", "RectTransform");
     ClassInfo *systemType = FindClass("System", "Type");
     if (!parent || !type || !rect || !systemType) return NULL;
-    static Object *(*makeArray)(ClassInfo *, uintptr_t);
-    if (!makeArray) makeArray = (__typeof__(makeArray))dlsym(RTLD_DEFAULT, "il2cpp_array_new");
-    if (!makeArray) return NULL;
-    Object *components = makeArray(systemType, 1);
+    Object *components = unity.array_new(systemType, 1);
     if (!components) return NULL;
     const MethodInfo *setItem = Overload(FindClass("System", "Array"), "SetValue", 2, 1,
         FindClass("System", "Int32"));
@@ -376,9 +344,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
         (PreviewVector){width, 10000.0f}, (PreviewVector){_inset, -top});
 
     const MethodInfo *forceBase = tmpBase ? Method(tmpBase, "ForceMeshUpdate", 2) : NULL;
-    static const MethodInfo *(*getVirtualMethod)(Object *, const MethodInfo *);
-    if (!getVirtualMethod) getVirtualMethod = (__typeof__(getVirtualMethod))dlsym(RTLD_DEFAULT, "il2cpp_object_get_virtual_method");
-    const MethodInfo *forceImpl = (forceBase && getVirtualMethod) ? getVirtualMethod(label, forceBase) : NULL;
+    const MethodInfo *forceImpl = forceBase ? unity.object_get_virtual_method(label, forceBase) : NULL;
     if (!forceImpl) forceImpl = Method(unity.object_get_class(label), "ForceMeshUpdate", 2);
     BOOL fmuOk = NO;
     if (forceImpl) {
@@ -388,14 +354,14 @@ static BOOL ToggleOn(PreviewSwitch control) {
     }
     if (!fmuOk) {
         const MethodInfo *force0Base = tmpBase ? Method(tmpBase, "ForceMeshUpdate", 0) : NULL;
-        const MethodInfo *force0Impl = (force0Base && getVirtualMethod) ? getVirtualMethod(label, force0Base) : NULL;
+        const MethodInfo *force0Impl = force0Base ? unity.object_get_virtual_method(label, force0Base) : NULL;
         if (!force0Impl) force0Impl = Method(unity.object_get_class(label), "ForceMeshUpdate", 0);
         if (force0Impl) Call(force0Impl, label, NULL, &fmuOk);
     }
 
     float renderedH = 0, preferredH = 0, boundsReach = 0, boundsBox = 0;
-    UnboxFloat(Get(label, "get_renderedHeight"), &renderedH);
-    UnboxFloat(Get(label, "get_preferredHeight"), &preferredH);
+    UnityUnboxFloat(Get(label, "get_renderedHeight"), &renderedH);
+    UnityUnboxFloat(Get(label, "get_preferredHeight"), &preferredH);
     Object *tbObj = Get(label, "get_textBounds");
     ClassInfo *boundsType = FindClass("UnityEngine", "Bounds");
     if (tbObj && boundsType && unity.object_get_class(tbObj) == boundsType) {
@@ -423,7 +389,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
 
 - (NSString *)contentChildrenDiag:(Object *)content {
     int32_t count = 0;
-    if (!UnboxInt32(Get(content, "get_childCount"), &count) || count <= 0) return @"";
+    if (!UnityUnboxInt32(Get(content, "get_childCount"), &count) || count <= 0) return @"";
     const MethodInfo *getChild = Method(unity.object_get_class(content), "GetChild", 1);
     if (!getChild) return @"";
     NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
@@ -432,7 +398,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
         Object *child = Call(getChild, content, args, NULL);
         if (!child) continue;
         NSString *name = ManagedObjectName(Get(child, "get_gameObject"));
-        BOOL active = UnboxBool(Get(Get(child, "get_gameObject"), "get_activeSelf"));
+        BOOL active = UnityUnboxBool(Get(Get(child, "get_gameObject"), "get_activeSelf"));
         BOOL ignore = ChildIgnoresLayout(child);
         Object *rObj = Get(child, "get_rect");
         Object *pObj = Get(child, "get_localPosition");
@@ -519,7 +485,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
 - (NSUInteger)siblingSignatureForContent:(Object *)content rootTransform:(Object *)rootTransform overhang:(float *)outOverhang {
     if (outOverhang) *outOverhang = 0;
     int32_t count = 0;
-    if (!UnboxInt32(Get(content, "get_childCount"), &count) || count <= 0) return 0;
+    if (!UnityUnboxInt32(Get(content, "get_childCount"), &count) || count <= 0) return 0;
     const MethodInfo *getChild = Method(unity.object_get_class(content), "GetChild", 1);
     if (!getChild) return 0;
 
@@ -546,7 +512,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
             MixSignature(&signature, (NSUInteger)(i + 1));
             break;
         }
-        BOOL active = UnboxBool(Get(Get(child, "get_gameObject"), "get_activeSelf"));
+        BOOL active = UnityUnboxBool(Get(Get(child, "get_gameObject"), "get_activeSelf"));
         MixSignature(&signature, active ? 1u : 0u);
         if (!active) continue;
         if (ChildIgnoresLayout(child)) {
@@ -588,7 +554,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
 
     int32_t count = 0;
     BOOL moved = NO;
-    if (UnboxInt32(Get(content, "get_childCount"), &count) && count > 0) {
+    if (UnityUnboxInt32(Get(content, "get_childCount"), &count) && count > 0) {
         const MethodInfo *getChild = Method(unity.object_get_class(content), "GetChild", 1);
         int32_t lastIndex = count - 1;
         void *args[] = {&lastIndex};

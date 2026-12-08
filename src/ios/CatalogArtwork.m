@@ -7,16 +7,9 @@ static Object *HandleCall(Object *handle, const char *method) {
                          unity.object_unbox(handle), NULL, NULL) : NULL;
 }
 
-static BOOL BoxedBool(Object *value) {
-    return value && *(const bool *)unity.object_unbox(value);
-}
-
 static int Integer(Object *value) {
-    return value ? *(const int32_t *)unity.object_unbox(value) : 0;
-}
-
-static BOOL IsKind(Object *object, ClassInfo *klass) {
-    return object && klass && unity.class_is_assignable_from(klass, unity.object_get_class(object));
+    int32_t v = 0;
+    return UnityReadInt32(value, &v) ? v : 0;
 }
 
 typedef struct { float x, y, width, height; } ArtRect;
@@ -25,9 +18,9 @@ typedef struct { float x, y; } ArtVector;
 static NSData *EncodeTexture(Object *asset, BOOL skill) {
     ClassInfo *textureClass = FindClass("UnityEngine", "Texture");
     ClassInfo *spriteClass = FindClass("UnityEngine", "Sprite");
-    BOOL sprite = IsKind(asset, spriteClass);
+    BOOL sprite = UnityIsKind(asset, spriteClass);
     Object *texture = sprite ? Get(asset, "get_texture") : asset;
-    if (!IsKind(texture, textureClass)) return nil;
+    if (!UnityIsKind(texture, textureClass)) return nil;
     int sourceWidth = Integer(Get(texture, "get_width"));
     int sourceHeight = Integer(Get(texture, "get_height"));
     if (sourceWidth <= 0 || sourceHeight <= 0) return nil;
@@ -161,7 +154,7 @@ typedef void (^ArtCompletion)(NSData *image);
         return;
     }
     Object *instance = Call(Method(FindClass("TheBazaar", "GameInstance"), "get_Instance", 0), NULL, NULL, NULL);
-    if (!BoxedBool(Get(instance, "get_IsInitialized"))) {
+    if (!UnityUnboxBool(Get(instance, "get_IsInitialized"))) {
         completion(nil);
         return;
     }
@@ -178,11 +171,11 @@ typedef void (^ArtCompletion)(NSData *image);
 
 - (void)pollLocation:(BOOL)location material:(BOOL)material sprite:(BOOL)sprite completion:(ArtCompletion)completion {
     Object *handle = unity.gchandle_get_target(_handles[_handleCount - 1]);
-    if (NSProcessInfo.processInfo.systemUptime >= self.deadline || !BoxedBool(HandleCall(handle, "IsValid"))) {
+    if (NSProcessInfo.processInfo.systemUptime >= self.deadline || !UnityUnboxBool(HandleCall(handle, "IsValid"))) {
         [self finish:completion image:nil];
         return;
     }
-    if (!BoxedBool(HandleCall(handle, "get_IsDone"))) {
+    if (!UnityUnboxBool(HandleCall(handle, "get_IsDone"))) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             [self pollLocation:location material:material sprite:sprite completion:completion];
         });
@@ -193,7 +186,7 @@ typedef void (^ArtCompletion)(NSData *image);
         [self pollLocation:NO material:material sprite:sprite completion:completion];
         return;
     }
-    if (!location && IsKind(result, _desiredType)) {
+    if (!location && UnityIsKind(result, _desiredType)) {
         if (self.skill || material) {
             Object *texture = result;
             if (material) {
@@ -205,8 +198,7 @@ typedef void (^ArtCompletion)(NSData *image);
             [self finish:completion image:EncodeTexture(texture, self.skill)];
             return;
         }
-        FieldInfo *field = unity.class_get_field_from_name(unity.object_get_class(result), "cardMaterialReference");
-        Object *reference = field ? unity.field_get_value_object(field, result) : NULL;
+        Object *reference = UnityFieldObject(result, "cardMaterialReference");
         Object *guid = Get(reference, "get_AssetGUID");
         if ([self locate:guid type:FindClass("UnityEngine", "Material")]) {
             [self pollLocation:YES material:YES sprite:NO completion:completion];
