@@ -2555,9 +2555,9 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 - (BOOL)composePreview:(NSString *)preview on:(Object *)controller state:(TooltipPresentation *)state
                   text:(NSString *)original level:(BOOL)level {
     if (!preview.length || preview.length > 8192) return YES;
-    NSString *formatted = [[preview stringByReplacingOccurrencesOfString:@"<line-height=1.4em>" withString:@"<line-height=1.2em>"]
-        stringByReplacingOccurrencesOfString:@"<line-height=1.9em>" withString:@"<line-height=1.35em>"];
-    NSString *combined = [NSString stringWithFormat:@"%@<size=85%%>%@</size>",
+    NSString *formatted = [[preview stringByReplacingOccurrencesOfString:@"<line-height=1.4em>" withString:@"<line-height=1.55em>"]
+        stringByReplacingOccurrencesOfString:@"<line-height=1.9em>" withString:@"<line-height=1.85em>"];
+    NSString *combined = [NSString stringWithFormat:@"%@<size=85%%><line-height=1.55em>%@</line-height></size>",
         level ? @"" : [original stringByAppendingString:@"\n"], formatted];
     if (level) {
         state.passiveVisible = BoxedTrue(Get(Field(controller, "passiveEffectParentVisibilityControl"), "IsVisible"));
