@@ -4,3 +4,5 @@
 __pycache__/
 *.ipa
 /selfIdentity.plist
+/参考图/
+/.scratch/
