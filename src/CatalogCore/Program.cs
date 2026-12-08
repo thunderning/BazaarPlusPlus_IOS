@@ -16,7 +16,6 @@ namespace BazaarCatalog;
 
 public static partial class Program
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static CatalogSession? session;
 
     public static void Main()
@@ -34,6 +33,9 @@ public static partial class Program
     }
 
     [JSExport]
+    public static void SyncSearch(string value) => Session.SyncSearch(value);
+
+    [JSExport]
     public static string Update(string action, string value) => Session.Update(action, value);
 
     [JSExport]
@@ -45,44 +47,52 @@ public static partial class Program
     [JSExport]
     public static string Detail(string json)
     {
-        var card = JsonSerializer.Deserialize<DetailInput>(json, Json) ?? throw new JsonException("Missing card details");
-        var starting = card.Preview.Take(1).ToArray();
-        var details = new
-        {
-            effects = MergeEffects(card.Preview),
-            cooldown = MergeStat(card.Preview, tier => tier.Cooldown is > 0 ? tier.Cooldown / 1000 : null),
-            ammo = MergeStat(card.Preview, tier => tier.Ammo is > 0 ? tier.Ammo : null),
-            starting = new
-            {
-                effects = MergeEffects(starting),
-                cooldown = MergeStat(starting, tier => tier.Cooldown is > 0 ? tier.Cooldown / 1000 : null),
-                ammo = MergeStat(starting, tier => tier.Ammo is > 0 ? tier.Ammo : null),
-            },
-            hasHigherTier = card.Preview.Length > 1,
-            enchantments = card.Enchantments.OrderBy(entry =>
-                TryFacet(entry.Key, out CardEnchantment type) ? (int)type : int.MaxValue).Select(entry => new
-            {
-                name = entry.Key,
-                color = "#" + ItemEnchantPreviewText.ColorHex(entry.Key),
-                effects = MergeEffects(entry.Value),
-            }).Where(entry => entry.effects.Length > 0),
-        };
-        return JsonSerializer.Serialize(details, Json);
+        var card = JsonSerializer.Deserialize(json, CatalogJsonContext.Default.DetailInput)
+            ?? throw new JsonException("Missing card details");
+        var starting = card.Preview.Length > 0 ? new[] { card.Preview[0] } : [];
+        var enchantments = card.Enchantments
+            .OrderBy(entry => TryFacet(entry.Key, out CardEnchantment type) ? (int)type : int.MaxValue)
+            .Select(entry => new DetailEnchantmentOutput(
+                entry.Key,
+                "#" + ItemEnchantPreviewText.ColorHex(entry.Key),
+                MergeEffects(entry.Value)))
+            .Where(entry => entry.Effects.Length > 0)
+            .ToArray();
+        var details = new DetailOutput(
+            MergeEffects(card.Preview),
+            MergeStat(card.Preview, tier => tier.Cooldown is > 0 ? tier.Cooldown / 1000 : null),
+            MergeStat(card.Preview, tier => tier.Ammo is > 0 ? tier.Ammo : null),
+            new DetailStatsOutput(
+                MergeEffects(starting),
+                MergeStat(starting, tier => tier.Cooldown is > 0 ? tier.Cooldown / 1000 : null),
+                MergeStat(starting, tier => tier.Ammo is > 0 ? tier.Ammo : null)),
+            card.Preview.Length > 1,
+            enchantments);
+        return JsonSerializer.Serialize(details, CatalogJsonContext.Default.DetailOutput);
     }
 
     [JSExport]
     public static string Close() => Session.Close();
+
+    [JSExport]
+    public static void ClearCatalog() => session = null;
 
     private static CatalogSession Session =>
         session ?? throw new InvalidOperationException("Catalog has not been opened.");
 
     private sealed class CatalogSession
     {
+        private static readonly EmbeddedCollectionSourceCatalog SharedSourceCatalog =
+            new(CollectionPanelHeroPreference.IsSupportedHero);
+        private static readonly NoDayTier SharedNoDayTier = new();
+
         private IReadOnlyList<CollectionCardVm> cards = [];
         private readonly Grid grid = new();
         private readonly Preference preference;
         private CollectionViewState view;
-        private Dictionary<Guid, Identity> identities = new();
+        private Dictionary<Guid, CatalogIdentity> identities = new();
+        private IReadOnlyList<CollectionKeywordFacetOption> lastKeywordOptions = [];
+        private bool pendingSearchSync;
 
         public CatalogSession(string json, string savedHero)
         {
@@ -91,17 +101,18 @@ public static partial class Program
             view = CreateView();
         }
 
-        private CollectionViewState CreateView() => new(grid,
-            new EmbeddedCollectionSourceCatalog(CollectionPanelHeroPreference.IsSupportedHero), new NoDayTier(), preference);
+        private CollectionViewState CreateView() => new(grid, SharedSourceCatalog, SharedNoDayTier, preference);
 
         public string Reopen()
         {
+            pendingSearchSync = false;
             view = CreateView();
             return Open();
         }
 
         public string Open()
         {
+            pendingSearchSync = false;
             view.Open(CollectionOpenFacts.OutOfRun(cards, []));
             view.ToggleSearch();
             return Render(view.AcceptCatalog(cards));
@@ -109,24 +120,37 @@ public static partial class Program
 
         public string Refresh(string json)
         {
+            pendingSearchSync = false;
             SetCards(json);
             view.ResetCatalog();
             return Render(view.AcceptCatalog(cards));
         }
 
+        public void SyncSearch(string value)
+        {
+            view.SetSearchQuery(value);
+            pendingSearchSync = true;
+        }
+
         private void SetCards(string json)
         {
-            var snapshot = JsonSerializer.Deserialize<Catalog>(json, Json)
+            var snapshot = JsonSerializer.Deserialize(json, CatalogJsonContext.Default.CatalogInput)
                 ?? throw new JsonException("Missing catalog");
-            var projected = snapshot.Cards.Select(Project).OfType<CollectionCardVm>().ToArray();
-            if (projected.Length == 0)
+            var projected = new List<CollectionCardVm>(snapshot.Cards.Length);
+            foreach (var row in snapshot.Cards)
+            {
+                if (Project(row) is { } card)
+                    projected.Add(card);
+            }
+            if (projected.Count == 0)
                 throw new JsonException("Missing eligible cards");
-            cards = projected;
+            cards = projected.ToArray();
             identities = snapshot.Identities;
         }
 
         public string Close()
         {
+            pendingSearchSync = false;
             view.Close();
             return preference.Value;
         }
@@ -150,6 +174,13 @@ public static partial class Program
                 "search" => Search(value),
                 _ => throw new ArgumentOutOfRangeException(nameof(action)),
             };
+            if (action is "search" or "reset")
+                pendingSearchSync = false;
+            else if (pendingSearchSync)
+            {
+                pendingSearchSync = false;
+                outcome ??= view.TickSearch(0.17f, false);
+            }
             return Render(outcome ?? view.Rebuild());
         }
 
@@ -161,60 +192,114 @@ public static partial class Program
 
         private CollectionRenderOutcome? Keyword(string value)
         {
-            var option = view.Rebuild().Model.AvailableKeywordOptions.First(option => option.ToString() == value);
-            return view.ToggleKeyword(option);
+            var options = lastKeywordOptions.Count > 0
+                ? lastKeywordOptions
+                : view.Rebuild().Model.AvailableKeywordOptions;
+            CollectionKeywordFacetOption? found = null;
+            foreach (var option in options)
+            {
+                if (option.ToString() == value)
+                {
+                    found = option;
+                    break;
+                }
+            }
+            found ??= view.Rebuild().Model.AvailableKeywordOptions.First(option => option.ToString() == value);
+            return view.ToggleKeyword(found.Value);
         }
 
         private string Render(CollectionRenderOutcome outcome)
         {
             var model = outcome.Model;
-            return JsonSerializer.Serialize(new
+            lastKeywordOptions = model.AvailableKeywordOptions;
+            var sources = new CatalogSourceOutput[model.AvailableSources.Count];
+            for (var i = 0; i < model.AvailableSources.Count; i++)
             {
-                tab = model.ActiveTab.ToString(),
-                hero = model.AllHeroesSelected ? "All" : (model.SelectedHero ?? CardHero.Common).ToString(),
-                heroes = Names(model.AvailableHeroes),
-                source = model.SelectedSourceKey,
+                var source = model.AvailableSources[i];
+                sources[i] = new CatalogSourceOutput(
+                    source.SourceKey,
+                    identities.GetValueOrDefault(source.RepresentativeTemplateId)?.Name ?? source.DisplayName);
+            }
+            var selectedKeywords = new string[model.SelectedKeywords.Count + model.SelectedMechanics.Count];
+            var keywordIndex = 0;
+            foreach (var keyword in model.SelectedKeywords)
+                selectedKeywords[keywordIndex++] = EnumName(keyword);
+            foreach (var mechanic in model.SelectedMechanics)
+                selectedKeywords[keywordIndex++] = EnumName(mechanic);
+            var ids = new Guid[grid.Cards.Count];
+            for (var i = 0; i < grid.Cards.Count; i++)
+                ids[i] = grid.Cards[i].Id;
+
+            var output = new CatalogModelOutput(
+                EnumName(model.ActiveTab),
+                model.AllHeroesSelected ? "All" : EnumName(model.SelectedHero ?? CardHero.Common),
+                Names(model.AvailableHeroes),
+                model.SelectedSourceKey ?? string.Empty,
                 model.SourceSelectorEnabled,
-                sources = model.AvailableSources.Select(source => new
-                {
-                    key = source.SourceKey,
-                    name = identities.GetValueOrDefault(source.RepresentativeTemplateId)?.Name ?? source.DisplayName,
-                }),
-                query = model.SearchQuery,
-                sizes = Names(model.AvailableSizes),
-                selectedSizes = Names(model.SelectedSizes),
-                tiers = Names(model.AvailableTiers),
-                selectedTiers = Names(model.SelectedTiers),
-                tags = Names(model.AvailableTags),
-                selectedTags = Names(model.SelectedTags),
-                tagMode = model.TagMatchMode.ToString(),
-                keywords = Names(model.AvailableKeywordOptions),
-                selectedKeywords = Names(model.SelectedKeywords).Concat(Names(model.SelectedMechanics)),
-                keywordMode = model.KeywordMatchMode.ToString(),
-                sort = model.SortPriority.ToString(),
+                sources,
+                model.SearchQuery,
+                Names(model.AvailableSizes),
+                Names(model.SelectedSizes),
+                Names(model.AvailableTiers),
+                Names(model.SelectedTiers),
+                Names(model.AvailableTags),
+                Names(model.SelectedTags),
+                EnumName(model.TagMatchMode),
+                Names(model.AvailableKeywordOptions),
+                selectedKeywords,
+                EnumName(model.KeywordMatchMode),
+                EnumName(model.SortPriority),
                 outcome.ResetScroll,
                 outcome.ResetControlsScroll,
-                ids = grid.Cards.Select(card => card.Id),
-            }, Json);
+                ids);
+            return JsonSerializer.Serialize(output, CatalogJsonContext.Default.CatalogModelOutput);
         }
-
     }
 
-    private static string[] MergeEffects(PreviewTier[] tiers) =>
-        tiers.SelectMany(tier => tier.Effects.Keys).Distinct().OrderBy(int.Parse)
-            .Select(id => CollectionTierTooltipTextMerger.Merge(tiers
-                .Where(tier => tier.Effects.ContainsKey(id))
-                .Select(tier => new CollectionTierTooltipText(Facet<CardTier>(tier.Tier), tier.Effects[id]))
-                .ToArray(), keepValuesTogether: true)).Where(text => !string.IsNullOrWhiteSpace(text)).ToArray();
+    private static string[] MergeEffects(CatalogPreviewTier[] tiers)
+    {
+        if (tiers.Length == 0) return [];
+        var effectIds = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var tier in tiers)
+        {
+            foreach (var key in tier.Effects.Keys)
+            {
+                if (seen.Add(key)) effectIds.Add(key);
+            }
+        }
+        if (effectIds.Count == 0) return [];
+        effectIds.Sort((left, right) => int.Parse(left).CompareTo(int.Parse(right)));
+        var merged = new List<string>(effectIds.Count);
+        var buffer = new List<CollectionTierTooltipText>(tiers.Length);
+        foreach (var id in effectIds)
+        {
+            buffer.Clear();
+            foreach (var tier in tiers)
+            {
+                if (tier.Effects.TryGetValue(id, out var text))
+                    buffer.Add(new CollectionTierTooltipText(Facet<CardTier>(tier.Tier), text));
+            }
+            var line = CollectionTierTooltipTextMerger.Merge(buffer, keepValuesTogether: true);
+            if (!string.IsNullOrWhiteSpace(line)) merged.Add(line);
+        }
+        return merged.ToArray();
+    }
 
-    private static string MergeStat(PreviewTier[] tiers, Func<PreviewTier, double?> stat) =>
-        CollectionTierTooltipTextMerger.Merge(tiers
-            .Select(tier => (tier.Tier, Value: stat(tier)))
-            .Where(pair => pair.Value.HasValue)
-            .Select(pair => new CollectionTierTooltipText(Facet<CardTier>(pair.Tier),
-                pair.Value!.Value.ToString("0.##", CultureInfo.InvariantCulture))).ToArray());
+    private static string MergeStat(CatalogPreviewTier[] tiers, Func<CatalogPreviewTier, double?> stat)
+    {
+        if (tiers.Length == 0) return string.Empty;
+        var entries = new List<CollectionTierTooltipText>(tiers.Length);
+        foreach (var tier in tiers)
+        {
+            if (stat(tier) is { } value)
+                entries.Add(new CollectionTierTooltipText(Facet<CardTier>(tier.Tier),
+                    value.ToString("0.##", CultureInfo.InvariantCulture)));
+        }
+        return CollectionTierTooltipTextMerger.Merge(entries);
+    }
 
-    private static CollectionCardVm? Project(CardRow row)
+    private static CollectionCardVm? Project(CatalogCardRow row)
     {
         if (CollectionCardEligibility.Classify(row.Type is "Item" or "Skill", row.Never,
                 row.ArtKey, row.InternalName) != CollectionCardEligibilityReason.Accepted
@@ -225,8 +310,9 @@ public static partial class Program
         var tags = Facets<CardTag>(row.Tags);
         var hiddenTags = Facets<CardHiddenTag>(row.Hidden);
         var heroes = Facets<CardHero>(row.Heroes);
-        var mechanics = Facets<CollectionMechanic>(row.Mechanics).Aggregate(CollectionMechanic.None,
-            (all, next) => all | next);
+        var mechanics = CollectionMechanic.None;
+        foreach (var mechanic in Facets<CollectionMechanic>(row.Mechanics))
+            mechanics |= mechanic;
         foreach (var tag in hiddenTags)
             if (CollectionMechanics.TryFromHiddenTag(tag, out var mechanic))
                 mechanics |= mechanic;
@@ -237,12 +323,26 @@ public static partial class Program
                 enchantments.Add(enchantment, new CollectionCardEnchantmentFacets(enchantment,
                     Facets<CardTag>(data.Tags), Facets<CardHiddenTag>(data.Hidden)));
 
+        var displayName = string.Equals(row.Name, row.English, StringComparison.Ordinal) || string.IsNullOrEmpty(row.English)
+            ? row.Name
+            : string.IsNullOrEmpty(row.Name) ? row.English : row.Name + " " + row.English;
+        var detailLines = new List<string>(1 + row.SearchDetails.Length);
+        var seenDetail = new HashSet<string>(StringComparer.Ordinal);
+        void AddDetail(string rawText)
+        {
+            var formatted = CollectionAbilityPlaceholders.DropAuraPlaceholders(
+                CollectionAbilityPlaceholders.Format(rawText, NoValue) ?? "");
+            if (seenDetail.Add(formatted))
+                detailLines.Add(formatted);
+        }
+        AddDetail(row.Description);
+        foreach (var rawText in row.SearchDetails)
+            AddDetail(rawText);
+
         var corpus = CollectionCardSearch.BuildCorpus(new CollectionCardVm
         {
-            DisplayName = string.Join(" ", new[] { row.Name, row.English }.Distinct()),
-            Description = string.Join(" ", row.SearchDetails.Prepend(row.Description).Distinct()
-                .Select(text => CollectionAbilityPlaceholders.DropAuraPlaceholders(
-                    CollectionAbilityPlaceholders.Format(text, NoValue) ?? "")).Distinct()),
+            DisplayName = displayName,
+            Description = string.Join(" ", detailLines),
             InternalName = row.InternalName,
             Type = type, Size = size, StartingTier = tier, Tags = tags, Heroes = heroes,
             HiddenTags = hiddenTags, Mechanics = mechanics, ArtKey = row.ArtKey,
@@ -264,16 +364,69 @@ public static partial class Program
         return false;
     }
 
-    private static bool TryFacet<T>(string value, out T facet) where T : struct, Enum =>
-        Enum.TryParse(value, out facet) && Enum.IsDefined(facet);
+    private static class EnumLookup<T> where T : struct, Enum
+    {
+        public static readonly Dictionary<string, T> ByName;
+        public static readonly Dictionary<T, string> Names;
 
-    private static T Facet<T>(string value) where T : struct, Enum => Enum.Parse<T>(value);
+        static EnumLookup()
+        {
+            var names = Enum.GetNames<T>();
+            var values = Enum.GetValues<T>();
+            ByName = new Dictionary<string, T>(names.Length, StringComparer.Ordinal);
+            Names = new Dictionary<T, string>(values.Length);
+            for (var i = 0; i < names.Length; i++)
+            {
+                ByName[names[i]] = values[i];
+                Names.TryAdd(values[i], names[i]);
+            }
+        }
+    }
 
-    private static T[] Facets<T>(IEnumerable<string> values) where T : struct, Enum =>
-        values.Where(value => TryFacet<T>(value, out _)).Select(Facet<T>).Distinct().ToArray();
+    private static bool TryFacet<T>(string value, out T facet) where T : struct, Enum
+    {
+        if (EnumLookup<T>.ByName.TryGetValue(value, out facet))
+            return true;
+        return Enum.TryParse(value, out facet) && Enum.IsDefined(facet);
+    }
 
-    private static IEnumerable<string> Names<T>(IEnumerable<T> values) =>
-        values.Select(value => value!.ToString()!);
+    private static T Facet<T>(string value) where T : struct, Enum =>
+        EnumLookup<T>.ByName.TryGetValue(value, out var facet) ? facet : Enum.Parse<T>(value);
+
+    private static T[] Facets<T>(string[] values) where T : struct, Enum
+    {
+        if (values.Length == 0) return [];
+        var list = new List<T>(values.Length);
+        var seen = new HashSet<T>();
+        foreach (var value in values)
+        {
+            if (TryFacet(value, out T facet) && seen.Add(facet))
+                list.Add(facet);
+        }
+        return list.Count == 0 ? [] : list.ToArray();
+    }
+
+    private static string EnumName<T>(T value) where T : struct, Enum =>
+        EnumLookup<T>.Names.TryGetValue(value, out var name) ? name : value.ToString();
+
+    private static string[] Names<T>(IReadOnlyCollection<T> values) where T : struct, Enum
+    {
+        if (values.Count == 0) return [];
+        var result = new string[values.Count];
+        var i = 0;
+        foreach (var value in values)
+            result[i++] = EnumName(value);
+        return result;
+    }
+
+    private static string[] Names(IReadOnlyList<CollectionKeywordFacetOption> values)
+    {
+        if (values.Count == 0) return [];
+        var result = new string[values.Count];
+        for (var i = 0; i < values.Count; i++)
+            result[i] = values[i].ToString();
+        return result;
+    }
 
     private sealed class Grid : ICollectionGridPort
     {
@@ -302,14 +455,4 @@ public static partial class Program
         public void Save(CardHero hero) => Value = CollectionPanelHeroPreference.Serialize(hero);
         public void Flush() { }
     }
-
-    private sealed record Catalog(CardRow[] Cards, Dictionary<Guid, Identity> Identities);
-    private sealed record Identity(string Name);
-    private sealed record CardRow(Guid Id, string Name, string English, string InternalName, string ArtKey,
-        string Type, string Size, string Tier, string[] Heroes, string[] Tags, string[] Hidden,
-        string[] Mechanics, bool Never, string Description, string[] SearchDetails,
-        Dictionary<string, Enchantment> Enchantments);
-    private sealed record PreviewTier(string Tier, double? Cooldown, double? Ammo, Dictionary<string, string> Effects);
-    private sealed record Enchantment(string[] Tags, string[] Hidden);
-    private sealed record DetailInput(PreviewTier[] Preview, Dictionary<string, PreviewTier[]> Enchantments);
 }

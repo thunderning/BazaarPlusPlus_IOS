@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN" class="catalog-page">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>BazaarPlusPlus · Host</title>
+  <link rel="stylesheet" href="panel.css">
+  <link rel="stylesheet" href="ten-win.css">
+  <script type="module" src="host.mjs"></script>
+</head>
+<body>
+  <div id="catalog-root" hidden>
+    <main id="catalog">
+      <header>
+        <h1>图鉴</h1>
+        <button class="plate" type="button" id="items">物品</button>
+        <button class="plate" type="button" id="skills">技能</button>
+        <input id="search" type="search" placeholder="搜索物品" aria-label="搜索图鉴" autocomplete="off">
+        <button class="plate back" type="button" id="close">返回</button>
+      </header>
+      <aside class="panel" id="filters" aria-label="筛选"></aside>
+      <section id="results" aria-label="卡牌" tabindex="0">
+        <p id="catalog-source" role="status" hidden></p>
+        <p id="status" role="status">正在加载图鉴…</p>
+        <div id="cards"></div>
+      </section>
+    </main>
+    <dialog id="inspection" aria-labelledby="card-name">
+      <div class="inspection-art"></div>
+      <section class="panel description">
+        <div class="detail-head">
+          <h2 id="card-name"></h2>
+          <button class="plate back" type="button" id="back">返回</button>
+        </div>
+        <div class="detail-body"></div>
+      </section>
+    </dialog>
+  </div>
+
+  <div id="ten-win-root" hidden>
+    <main id="ten-win">
+      <div class="ten-win-title">
+        <h1 id="title">十胜推荐</h1>
+        <button class="ten-win-plate" id="include-tiny" type="button" aria-pressed="true" disabled>包含 Tiny</button>
+      </div>
+      <div class="ten-win-controls">
+        <button class="ten-win-plate" id="ten-win-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <section class="ten-win-tray" id="recommendation" aria-label="推荐阵容">
+        <div class="ten-win-scroll">
+          <p id="guidance" role="status">正在加载阵容库…</p>
+          <div id="build" class="ten-win-cards" hidden></div>
+        </div>
+      </section>
+      <aside class="ten-win-overview">
+        <div class="ten-win-library">
+          <p id="library-status" role="status">正在读取阵容库</p>
+          <button class="ten-win-plate" id="refresh-library" type="button" disabled>更新</button>
+        </div>
+        <div id="stats" aria-live="polite"></div>
+      </aside>
+      <section class="ten-win-tray" id="inventory" aria-label="当前区域物品">
+        <div class="ten-win-scroll">
+          <p id="empty-region" hidden></p>
+          <div id="candidates" class="ten-win-cards"></div>
+        </div>
+      </section>
+      <aside class="ten-win-actions">
+        <div class="browse" aria-label="阵容翻页">
+          <button class="ten-win-plate" type="button" id="previous" aria-label="上一套阵容" disabled>‹</button>
+          <span id="rank" aria-live="polite">0 / 0</span>
+          <button class="ten-win-plate" type="button" id="next" aria-label="下一套阵容" disabled>›</button>
+        </div>
+        <button class="ten-win-plate" id="cycle-region" type="button" disabled>
+          <span id="region-label">棋盘</span><span aria-hidden="true"> ›</span>
+          <small id="region-selection" hidden></small>
+        </button>
+      </aside>
+    </main>
+  </div>
+</body>
+</html>

@@ -44,7 +44,7 @@ def platform_version(commands):
 
 def build_host(sdk, llvm, stage, version, marker):
     objects = []
-    for filename in ("Launcher.m", "CatalogServer.m", "GameCatalog.m", "CatalogArtwork.m", "UnityRuntime.m",
+    for filename in ("Launcher.m", "CoreWebHost.m", "CatalogServer.m", "GameCatalog.m", "CatalogArtwork.m", "UnityRuntime.m",
                      "GameEncounters.m", "ItemPreviewView.m", "CombatStatus.m", "CombatClockView.m"):
         obj = stage / (filename + ".o")
         subprocess.run([
@@ -78,9 +78,12 @@ def package(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     panel = args.panel.resolve()
     framework = panel / "_framework"
-    for required in (panel / "index.html", panel / "app.mjs", panel / "catalog-close.js", panel / "catalog.json", panel / "catalog-shortcut.png",
-                     panel / "encounter-core.html", panel / "encounter-core.mjs", panel / "card-art.mjs",
-                     panel / "ten-win.html", panel / "ten-win.mjs", panel / "ten-win.css",
+    for required in (panel / "index.html", panel / "app.mjs", panel / "catalog-panel.mjs", panel / "catalog-close.js",
+                     panel / "catalog.json", panel / "catalog-shortcut.png",
+                     panel / "host.html", panel / "host.mjs", panel / "core-runtime.mjs",
+                     panel / "encounter-core.html", panel / "encounter-core.mjs", panel / "encounter-client.mjs",
+                     panel / "card-art.mjs",
+                     panel / "ten-win.html", panel / "ten-win.mjs", panel / "ten-win-panel.mjs", panel / "ten-win.css",
                      panel / "ten-win-shortcut.png", panel / "ten-win-close.js",
                      panel / "art/control-normal.png", panel / "art/control-selected.png",
                      panel / "ten-win-builds.json", framework / "dotnet.js"):

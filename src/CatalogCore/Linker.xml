@@ -1,0 +1,9 @@
+<linker>
+  <assembly fullname="BazaarPlusPlus.Core">
+    <type fullname="BazaarPlusPlus.Game.CollectionPanel.Sources.CollectionSourceCatalogDto" preserve="all" />
+    <type fullname="BazaarPlusPlus.Game.CollectionPanel.Sources.CollectionSourceEntryDto" preserve="all" />
+    <type fullname="BazaarPlusPlus.Game.CollectionPanel.Sources.CollectionSourceOfferSegmentDto" preserve="all" />
+    <type fullname="BazaarPlusPlus.Game.CollectionPanel.Sources.CollectionSourceOfferRuleDto" preserve="all" />
+    <type fullname="BazaarPlusPlus.Game.CollectionPanel.Sources.CollectionSourceStartingTierRuleDto" preserve="all" />
+  </assembly>
+</linker>

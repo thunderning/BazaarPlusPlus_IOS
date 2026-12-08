@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory)] [string] $Dotnet,
     [Parameter(Mandatory)] [string] $Upstream,
     [Parameter(Mandatory)] [string] $Ipa,
@@ -40,7 +40,11 @@ if ($TenWinCorpus) {
 $framework = Join-Path $panel '_framework'
 New-Item -ItemType Directory -Path $framework | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $wasm 'wwwroot/_framework') -File |
-    Where-Object { $_.Extension -notin '.br', '.gz' } | Copy-Item -Destination $framework
+    Where-Object {
+        $_.Extension -notin '.br', '.gz' -and
+        $_.Name -notlike 'icudt_EFIGS*' -and
+        $_.Name -notlike 'icudt_no_CJK*'
+    } | Copy-Item -Destination $framework
 Copy-Item -LiteralPath (Join-Path $Upstream 'LICENSE') -Destination (Join-Path $panel 'BazaarPlusPlus-LICENSE.txt')
 python -B (Join-Path $PSScriptRoot 'panel_manifest.py') $panel $revision
 if ($LASTEXITCODE -ne 0) { throw '图鉴构建输入记录失败。' }

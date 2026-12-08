@@ -1,4 +1,4 @@
-.ten-win-page {
+.ten-win-page, .ten-win-page body {
   background: #0e0a07;
   color: #f2e4c6;
 }
@@ -7,6 +7,7 @@
   --rail: clamp(144px, 27%, 260px);
   --gap: clamp(7px, 1.35dvh, 12px);
   display: grid;
+  width: 100%;
   height: 100dvh;
   grid-template: minmax(44px, 12dvh) repeat(2, minmax(0, 1fr)) / minmax(0, 1fr) var(--rail);
   gap: var(--gap);
@@ -42,7 +43,7 @@
 }
 .ten-win-plate:active, .ten-win-plate[aria-pressed="true"] { border-image-source: url("art/control-selected.png"); }
 .ten-win-plate:disabled { opacity: .49; cursor: default; }
-#close { width: clamp(44px, 29%, 68px); font-size: 28px; line-height: 1; }
+#ten-win-close, .ten-win-page #close { width: clamp(44px, 29%, 68px); font-size: 28px; line-height: 1; }
 .ten-win-tray {
   --corner: clamp(9px, 1.45vw, 16px);
   --outline: polygon(var(--corner) 0, calc(100% - var(--corner)) 0, 100% var(--corner),

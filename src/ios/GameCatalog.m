@@ -81,7 +81,7 @@ static BOOL ReadRows(NSString *path, const char *sql, NSString *identityKey, Cla
         const void *bytes = sqlite3_column_blob(statement, 0);
         int length = sqlite3_column_bytes(statement, 0);
         if (!bytes || length <= 0) return NO;
-        id row = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:(NSUInteger)length]
+        id row = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytesNoCopy:(void *)bytes length:(NSUInteger)length freeWhenDone:NO]
                                                  options:0 error:nil];
         if (![row isKindOfClass:NSDictionary.class] || ![row[identityKey] isKindOfClass:identityType]) return NO;
         consume(row);
@@ -202,7 +202,7 @@ static NSData *ReadEncounters(NSString *directory, BOOL hasTranslations) {
         NSString *directory = [documents stringByAppendingPathComponent:@"prod/cache"];
         NSArray<NSString *> *before = CacheRevision(directory);
         if ([before[0] isEqual:@"-"] || ![before[2] isEqual:@"-"] || ![before[6] isEqual:@"-"]) return nil;
-        if (![_encounterFiles isEqual:before]) {
+        if (!_encounterSnapshot || ![_encounterFiles isEqual:before]) {
             NSData *snapshot = ReadEncounters(directory, ![before[4] isEqual:@"-"]);
             if (!snapshot || ![before isEqual:CacheRevision(directory)]) return nil;
             _encounterFiles = before;
@@ -223,7 +223,7 @@ static NSData *ReadEncounters(NSString *directory, BOOL hasTranslations) {
         NSArray<NSString *> *before = CacheRevision(directory);
         NSArray<NSString *> *artwork = ArtworkRevision(documents);
         if ([before[0] isEqual:@"-"]) return nil;
-        if ([before[2] isEqual:@"-"] && [before[6] isEqual:@"-"] && [_fileRevision isEqual:before] &&
+        if (_snapshot && [before[2] isEqual:@"-"] && [before[6] isEqual:@"-"] && [_fileRevision isEqual:before] &&
             [_artworkRevision isEqual:artwork]) {
             *currentRevision = _revision;
             return [revision isEqual:_revision] ? nil : _snapshot;
@@ -250,6 +250,15 @@ static NSData *ReadEncounters(NSString *directory, BOOL hasTranslations) {
         if (!entry) return nil;
         *skill = [entry[1] boolValue];
         return entry[0];
+    }
+}
+
+- (void)purgeCachedSnapshots {
+    @synchronized (self) {
+        _fileRevision = nil;
+        _snapshot = nil;
+        _encounterFiles = nil;
+        _encounterSnapshot = nil;
     }
 }
 @end

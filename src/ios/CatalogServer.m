@@ -15,6 +15,7 @@ static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
 @implementation CatalogServer {
     NSMapTable<id<WKURLSchemeTask>, id> *_tasks;
     NSOperationQueue *_artRequests;
+    dispatch_queue_t _corpusWriteQueue;
 }
 
 - (NSURL *)tenWinCacheURL {
@@ -24,10 +25,19 @@ static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
 }
 
 - (void)saveTenWinCorpus:(NSString *)corpus {
-    NSData *data = [corpus dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data.length || data.length > TenWinCorpusLimit) return;
-    if (![data writeToURL:self.tenWinCacheURL atomically:YES])
-        NSLog(@"BPP ten-win corpus cache could not be written");
+    if (!corpus.length) return;
+    NSString *copy = [corpus copy];
+    NSURL *target = self.tenWinCacheURL;
+    dispatch_async(_corpusWriteQueue, ^{
+        NSData *data = [copy dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data.length || data.length > TenWinCorpusLimit) return;
+        if (![data writeToURL:target atomically:YES])
+            NSLog(@"BPP ten-win corpus cache could not be written");
+    });
+}
+
+- (void)purgeMemoryCaches {
+    [self.catalog purgeCachedSnapshots];
 }
 
 - (instancetype)initWithDirectory:(NSString *)directory {
@@ -41,6 +51,8 @@ static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
         _artRequests = [NSOperationQueue new];
         _artRequests.maxConcurrentOperationCount = 4;
         _artRequests.qualityOfService = NSQualityOfServiceUserInitiated;
+        _corpusWriteQueue = dispatch_queue_create("com.bazaar.bpp.tenwin-corpus",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     }
     return self;
 }
@@ -59,8 +71,11 @@ static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
 }
 
 - (void)complete:(id<WKURLSchemeTask>)task status:(NSInteger)status type:(NSString *)type
-            body:(NSData *)body revision:(NSString *)revision databaseTime:(NSString *)databaseTime {
-    NSMutableDictionary *headers = [@{@"Content-Type": type, @"Cache-Control": @"no-store",
+            body:(NSData *)body revision:(NSString *)revision databaseTime:(NSString *)databaseTime
+       cacheable:(BOOL)cacheable {
+    NSString *cacheControl = (cacheable && status == 200 && body.length > 0)
+        ? @"public, max-age=31536000, immutable" : @"no-store";
+    NSMutableDictionary *headers = [@{@"Content-Type": type, @"Cache-Control": cacheControl,
         @"Content-Length": @(body.length).stringValue, @"X-Content-Type-Options": @"nosniff"} mutableCopy];
     if (revision) headers[@"ETag"] = [NSString stringWithFormat:@"\"%@\"", revision];
     if (databaseTime) headers[@"X-Catalog-Database-Ms"] = databaseTime;
@@ -79,7 +94,7 @@ static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
     if ([relative isEqual:@"cached-ten-win.json"]) {
         NSData *body = [NSData dataWithContentsOfURL:self.tenWinCacheURL options:NSDataReadingMappedIfSafe error:nil];
         if (body.length > TenWinCorpusLimit) body = nil;
-        [self complete:task status:body ? 200 : 404 type:@"application/json" body:body revision:nil databaseTime:nil];
+        [self complete:task status:body ? 200 : 404 type:@"application/json" body:body revision:nil databaseTime:nil cacheable:NO];
         return;
     }
     if ([relative isEqual:@"current-encounters.json"]) {
@@ -87,7 +102,7 @@ static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
         NSData *body = [self.catalog encountersAfterRevision:[task.request valueForHTTPHeaderField:@"X-Encounter-Revision"]
                                              currentRevision:&revision];
         [self complete:task status:!revision ? 503 : body ? 200 : 304
-                   type:@"application/json" body:body revision:revision databaseTime:nil];
+                   type:@"application/json" body:body revision:revision databaseTime:nil cacheable:NO];
         return;
     }
     if ([relative isEqual:@"current-catalog.json"]) {
@@ -97,7 +112,7 @@ static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
                                              currentRevision:&revision];
         NSString *databaseTime = [NSString stringWithFormat:@"%.2f", (NSProcessInfo.processInfo.systemUptime - start) * 1000];
         [self complete:task status:!revision ? 503 : body ? 200 : 304
-                   type:@"application/json" body:body revision:revision databaseTime:databaseTime];
+                   type:@"application/json" body:body revision:revision databaseTime:databaseTime cacheable:NO];
         return;
     }
     if ([relative hasPrefix:@"current-art/"]) {
@@ -109,19 +124,23 @@ static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
             NSString *key = [self.catalog artKeyForCard:parts[2] revision:parts[1] skill:&skill];
             if (key) image = [self.artwork imageForKey:key skill:skill revision:parts[1]];
         }
-        [self complete:task status:image ? 200 : 404 type:@"image/png" body:image revision:nil databaseTime:nil];
+        [self complete:task status:image ? 200 : 404 type:@"image/png" body:image revision:nil databaseTime:nil cacheable:YES];
         return;
     }
-    NSDictionary<NSString *, NSString *> *types = @{
-        @"html": @"text/html; charset=utf-8", @"css": @"text/css; charset=utf-8",
-        @"js": @"text/javascript; charset=utf-8", @"mjs": @"text/javascript; charset=utf-8",
-        @"json": @"application/json", @"wasm": @"application/wasm",
-        @"webp": @"image/webp", @"png": @"image/png",
-    };
+    static NSDictionary<NSString *, NSString *> *types;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        types = @{
+            @"html": @"text/html; charset=utf-8", @"css": @"text/css; charset=utf-8",
+            @"js": @"text/javascript; charset=utf-8", @"mjs": @"text/javascript; charset=utf-8",
+            @"json": @"application/json", @"wasm": @"application/wasm",
+            @"webp": @"image/webp", @"png": @"image/png", @"dat": @"application/octet-stream",
+        };
+    });
     NSString *file = [self.directory stringByAppendingPathComponent:relative];
     NSData *body = [NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:nil];
     [self complete:task status:body ? 200 : 404 type:types[relative.pathExtension] ?: @"application/octet-stream"
-               body:body revision:nil databaseTime:nil];
+               body:body revision:nil databaseTime:nil cacheable:YES];
 }
 
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
@@ -134,7 +153,7 @@ static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
                 NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (id)response : nil;
                 BOOL valid = !error && http.statusCode == 200 && data.length > 0 && data.length <= TenWinCorpusLimit;
                 [self complete:task status:valid ? 200 : 502 type:@"application/json"
-                    body:valid ? data : nil revision:nil databaseTime:nil];
+                    body:valid ? data : nil revision:nil databaseTime:nil cacheable:NO];
             }];
         [_tasks setObject:load forKey:task];
         [load resume];
@@ -142,7 +161,7 @@ static const NSUInteger TenWinCorpusLimit = 8 * 1024 * 1024;
     }
     NSBlockOperation *load = [NSBlockOperation blockOperationWithBlock:^{
         if (relative) [self serve:task path:relative];
-        else [self complete:task status:404 type:@"text/plain" body:nil revision:nil databaseTime:nil];
+        else [self complete:task status:404 type:@"text/plain" body:nil revision:nil databaseTime:nil cacheable:NO];
     }];
     [_tasks setObject:load forKey:task];
     if ([relative hasPrefix:@"current-art/"]) {

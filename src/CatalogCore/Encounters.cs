@@ -1,5 +1,5 @@
-using System.Runtime.InteropServices.JavaScript;
 using System.Globalization;
+using System.Runtime.InteropServices.JavaScript;
 using System.Text.Json;
 using BazaarPlusPlus.Core.Cards;
 using BazaarPlusPlus.Core.GameState;
@@ -17,9 +17,12 @@ public static partial class Program
     public static void LoadEncounters(string json) => encounters = new EncounterCatalog(JObject.Parse(json));
 
     [JSExport]
+    public static void ClearEncounters() => encounters = null;
+
+    [JSExport]
     public static string DescribeEncounterTooltip(string json)
     {
-        var query = JsonSerializer.Deserialize<EncounterQuery>(json, Json)
+        var query = JsonSerializer.Deserialize(json, CatalogJsonContext.Default.EncounterQuery)
             ?? throw new JsonException("Missing encounter tooltip query");
         return encounters?.DescribeTooltip(query) ?? string.Empty;
     }
@@ -27,14 +30,11 @@ public static partial class Program
     [JSExport]
     public static string EncounterTooltipTemplates(string json)
     {
-        var query = JsonSerializer.Deserialize<EncounterQuery>(json, Json)
+        var query = JsonSerializer.Deserialize(json, CatalogJsonContext.Default.EncounterQuery)
             ?? throw new JsonException("Missing encounter tooltip query");
-        return JsonSerializer.Serialize(encounters?.NativeDescriptionsNeeded(query) ?? [], Json);
+        var ids = encounters?.NativeDescriptionsNeeded(query) ?? [];
+        return JsonSerializer.Serialize(ids, CatalogJsonContext.Default.GuidArray);
     }
-
-    private sealed record InventoryCard(Guid Id, string[] Tags, string? Enchantment);
-    private sealed record EncounterQuery(Guid Id, string NativeText, int? Day, string? Hero, Guid? Mode,
-        int? Level, InventoryCard[]? Inventory, Dictionary<Guid, string>? NativeDescriptions);
 
     private sealed class EncounterCatalog
     {
@@ -42,6 +42,7 @@ public static partial class Program
         private static readonly EncounterPreviewCardReader Reader = new((_, name) => name, ParseTemplateHero);
         private static readonly EncounterChoicePlanParser Choices = new((_, name) => name);
         private static readonly EncounterRewardFilterParser Rewards = new((_, name) => name);
+        private static readonly CardTier[] AllCardTiers = Enum.GetValues<CardTier>();
         private static readonly Dictionary<string, string> RewardFacetNames = new(StringComparer.Ordinal)
         {
             ["Weapon"] = "武器", ["Property"] = "地产", ["Food"] = "食物", ["Potion"] = "药剂",
@@ -76,17 +77,53 @@ public static partial class Program
         private readonly Dictionary<Guid, JObject> cards;
         private readonly Dictionary<Guid, JToken> modes;
         private readonly Dictionary<int, LevelUpPreviewPlan> levels = new();
-        private readonly JObject translations;
+        private readonly Dictionary<string, string> translations;
+        private readonly Dictionary<Guid, EncounterPreviewTemplatePlan?> templateCache = new();
+        private readonly Dictionary<Guid, EncounterPreviewEventPlan?> eventCache = new();
+        private readonly Dictionary<Guid, Guid?> packageMerchantCache = new();
+        private readonly Dictionary<Guid, string[]> baseTagsCache = new();
 
         public EncounterCatalog(JObject data)
         {
             cards = Index(data["cards"]);
             modes = Index(data["modes"]).ToDictionary(entry => entry.Key, entry =>
                 entry.Value["ItemSkillSpawnTierPercantagesByDay"] ?? JValue.CreateNull());
-            translations = data["translations"] as JObject ?? new JObject();
+            translations = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (data["translations"] is JObject translationObj)
+            {
+                foreach (var prop in translationObj.Properties())
+                {
+                    if (prop.Value.Value<string>() is { } text)
+                        translations[prop.Name] = text;
+                }
+            }
             foreach (var row in (data["levelUps"] as JArray ?? []).OfType<JObject>())
                 if (row["Level"]?.Value<int>() is { } level && Choices.TryParseLevelUp(level, row, ParseHero) is { } plan)
                     levels[level] = plan;
+        }
+
+        private EncounterPreviewTemplatePlan? ReadTemplateCached(Guid id, JObject raw)
+        {
+            if (templateCache.TryGetValue(id, out var cached)) return cached;
+            var parsed = Reader.ReadTemplate(raw);
+            templateCache[id] = parsed;
+            return parsed;
+        }
+
+        private EncounterPreviewEventPlan? ReadEventCached(Guid id, JObject raw)
+        {
+            if (eventCache.TryGetValue(id, out var cached)) return cached;
+            var parsed = Reader.ReadEvent(raw);
+            eventCache[id] = parsed;
+            return parsed;
+        }
+
+        private Guid? ReadPackageMerchantCached(Guid id, JObject raw)
+        {
+            if (packageMerchantCache.TryGetValue(id, out var cached)) return cached;
+            var parsed = Choices.TryParsePackageMerchant(raw);
+            packageMerchantCache[id] = parsed;
+            return parsed;
         }
 
         public Guid[] NativeDescriptionsNeeded(EncounterQuery query)
@@ -95,16 +132,17 @@ public static partial class Program
                 return rewards.Groups.SelectMany(group => group.TemplateIds).Distinct().Where(id => HasDynamicDescription(id, true)).ToArray();
             if (!cards.TryGetValue(query.Id, out var raw))
                 return [];
-            if (Choices.TryParsePackageMerchant(raw) is { } merchant)
+            if (ReadPackageMerchantCached(query.Id, raw) is { } merchant)
                 return [merchant];
-            if (Reader.Classify(raw.Value<string>("Type")) == EncounterPreviewTemplateKind.Event && Reader.ReadEvent(raw) is { } plan)
+            if (Reader.Classify(raw.Value<string>("Type")) == EncounterPreviewTemplateKind.Event &&
+                ReadEventCached(query.Id, raw) is { } plan)
                 return RelatedTemplates(plan).Where(id => HasDynamicDescription(id, false)).ToArray();
             return [];
         }
 
         private bool HasDynamicDescription(Guid id, bool levelPreview)
         {
-            if (!cards.TryGetValue(id, out var card) || Reader.ReadTemplate(card) is not { } template ||
+            if (!cards.TryGetValue(id, out var card) || ReadTemplateCached(id, card) is not { } template ||
                 template.Kind == EncounterPreviewTemplateKind.CombatEncounter)
                 return false;
             var description = AuthoredDescription(card, template, levelPreview);
@@ -133,11 +171,11 @@ public static partial class Program
             if (string.IsNullOrWhiteSpace(query.NativeText) || !cards.TryGetValue(query.Id, out var raw))
                 return null;
 
-            if (Choices.TryParsePackageMerchant(raw) is { } merchantId && PresentTemplate(merchantId, query) is { } target)
+            if (ReadPackageMerchantCached(query.Id, raw) is { } merchantId && PresentTemplate(merchantId, query) is { } target)
                 return PackageMerchantSummaryText.Format(target.Title.FallbackText,
                     EncounterPreviewLocalization.ResolveDescription(target, ResolveFixedTemplateValue));
 
-            var template = Reader.ReadTemplate(raw)!;
+            var template = ReadTemplateCached(query.Id, raw)!;
             if (template.Kind is not (EncounterPreviewTemplateKind.Event or EncounterPreviewTemplateKind.EncounterStep))
                 return null;
 
@@ -145,7 +183,7 @@ public static partial class Program
             if (template.Kind == EncounterPreviewTemplateKind.EncounterStep && template.RewardFilter is { } filter)
                 return EncounterPreviewTextFormatter.BuildRewardQualityLine(filter, query.NativeText, dayTiers);
 
-            if (Reader.ReadEvent(raw) is { } plan && template.Kind == EncounterPreviewTemplateKind.Event)
+            if (template.Kind == EncounterPreviewTemplateKind.Event && ReadEventCached(query.Id, raw) is { } plan)
             {
                 if (plan.Merchant is { } merchant)
                     return DescribeMerchant(raw, template, query.NativeText, merchant, dayTiers);
@@ -182,13 +220,23 @@ public static partial class Program
             }).Concat(warnings).Distinct());
         }
 
-        private string[] InventoryTags(InventoryCard owned)
+        private string[] InventoryTags(EncounterOwnedCard owned)
         {
             static IEnumerable<string> Tags(JToken? entry, string name) =>
                 entry?[name] is JArray tags ? tags.Values<string>().OfType<string>() : [];
+
             cards.TryGetValue(owned.Id, out var template);
+            if (!baseTagsCache.TryGetValue(owned.Id, out var baseTags))
+            {
+                baseTags = template is null
+                    ? []
+                    : Tags(template, "Tags").Concat(Tags(template, "HiddenTags")).Distinct().ToArray();
+                baseTagsCache[owned.Id] = baseTags;
+            }
             var enchantment = owned.Enchantment is { } key ? (template?["Enchantments"] as JObject)?[key] : null;
-            return (owned.Tags ?? []).Concat(Tags(template, "Tags")).Concat(Tags(template, "HiddenTags"))
+            if (enchantment is null && (owned.Tags is null || owned.Tags.Length == 0))
+                return baseTags;
+            return (owned.Tags ?? []).Concat(baseTags)
                 .Concat(Tags(enchantment, "Tags")).Concat(Tags(enchantment, "HiddenTags")).Distinct().ToArray();
         }
 
@@ -200,7 +248,7 @@ public static partial class Program
 
             // Fixed ID lists bypass the day's item sampling. A specific tier in the game's own
             // description can still identify the range even without a top-level tier behavior.
-            var tiersInDescription = Enum.GetValues<CardTier>().Where(tier =>
+            var tiersInDescription = AllCardTiers.Where(tier =>
             {
                 var (english, mainland, traditional) = EncounterPreviewText.TierForms(tier);
                 return mainland.Length > 0 && (nativeText.Contains(mainland + "级", StringComparison.Ordinal) ||
@@ -295,7 +343,7 @@ public static partial class Program
                     var kind = Reader.Classify(rewardCard["Type"]?.Value<string>());
                     if (kind is EncounterPreviewTemplateKind.Item or EncounterPreviewTemplateKind.Skill)
                     {
-                        var rewardTemplate = Reader.ReadTemplate(rewardCard)!;
+                        var rewardTemplate = ReadTemplateCached(id, rewardCard)!;
                         fixedCards.Add(Localize(rewardTemplate.Title) ?? rewardTemplate.InternalName);
                     }
                 }
@@ -370,7 +418,7 @@ public static partial class Program
 
         private EncounterPreviewTemplatePlan? PresentTemplate(Guid id, EncounterQuery query)
         {
-            if (!cards.TryGetValue(id, out var raw) || Reader.ReadTemplate(raw) is not { } template)
+            if (!cards.TryGetValue(id, out var raw) || ReadTemplateCached(id, raw) is not { } template)
                 return null;
             var authored = AuthoredDescription(raw, template, query.Level.HasValue);
             var description = ClarifyOffer(raw, authored);
@@ -420,8 +468,7 @@ public static partial class Program
 
         private string? Localize(EncounterPreviewLocalizedText text)
         {
-            var translated = text.Key is { } key ? translations[key]?.Value<string>() : null;
-            if (!string.IsNullOrWhiteSpace(translated))
+            if (text.Key is { } key && translations.TryGetValue(key, out var translated) && !string.IsNullOrWhiteSpace(translated))
                 return translated;
             if (text.FallbackText is { Length: > 0 } fallback)
                 return MissingGameTranslations.GetValueOrDefault(fallback, fallback);

@@ -6,10 +6,14 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <PublishTrimmed>false</PublishTrimmed>
+    <PublishTrimmed>true</PublishTrimmed>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
     <WasmBuildNative>false</WasmBuildNative>
     <WasmEnableThreads>false</WasmEnableThreads>
   </PropertyGroup>
+  <ItemGroup>
+    <TrimmerRootDescriptor Include="Linker.xml" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../SharedCatalog/SharedCatalog.csproj" />
   </ItemGroup>

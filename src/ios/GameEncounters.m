@@ -1,6 +1,6 @@
 #import "GameEncounters.h"
-#import "CatalogServer.h"
 #import "CombatStatus.h"
+#import "CoreWebHost.h"
 #import "ItemPreviewView.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/CADisplayLink.h>
@@ -2604,10 +2604,7 @@ static BOOL FinishItemTooltipFadeIn(Object *controller) {
     return completed;
 }
 
-@interface EncounterTooltip : NSObject <WKNavigationDelegate>
-@property(nonatomic) CatalogServer *server;
-@property(nonatomic) WKWebView *worker;
-@property(nonatomic) BOOL loaded;
+@interface EncounterTooltip : NSObject
 @property(nonatomic) PreviewSettings *previewSettings;
 @property(nonatomic) ItemPreviews *itemPreviews;
 @property(nonatomic) BOOL attemptedCanvas;
@@ -2810,8 +2807,18 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         _inFlight = [NSMutableSet set];
         _itemPreviews = [ItemPreviews new];
         _previewSettings = [PreviewSettings new];
+        [NSNotificationCenter.defaultCenter addObserver:self
+                                               selector:@selector(hostDidReset:)
+                                                   name:BPPWebHostDidResetNotification
+                                                 object:nil];
     }
     return self;
+}
+
+- (void)hostDidReset:(NSNotification *)notification {
+    [self.inFlight removeAllObjects];
+    self.warmQuery = nil;
+    self.retryAt = NSProcessInfo.processInfo.systemUptime + 1;
 }
 
 - (TooltipCanvasGate *)gateForController:(Object *)controller {
@@ -2853,71 +2860,38 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     [record writeToURL:[caches URLByAppendingPathComponent:@"BPPEncounterTooltips.json"] atomically:YES];
 }
 
-- (void)startWorker {
-    NSString *directory = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"BPPCatalog"];
-    self.server = [[CatalogServer alloc] initWithDirectory:directory];
-    WKWebViewConfiguration *config = [WKWebViewConfiguration new];
-    config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
-    [config setURLSchemeHandler:self.server forURLScheme:self.server.pageURL.scheme];
-    self.worker = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
-    self.worker.navigationDelegate = self;
-    NSURL *url = [NSURL URLWithString:@"encounter-core.html" relativeToURL:self.server.pageURL].absoluteURL;
-    [self.worker loadRequest:[NSURLRequest requestWithURL:url]];
-}
-
-- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
-    if (view == self.worker) self.loaded = YES;
-}
-
-- (void)resetWorker:(WKWebView *)view {
-    if (view != self.worker) return;
-    self.worker = nil;
-    self.server = nil;
-    self.loaded = NO;
-    [self.inFlight removeAllObjects];
-    self.warmQuery = nil;
-    self.retryAt = NSProcessInfo.processInfo.systemUptime + 1;
-}
-
-- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [self record:@"worker-load-error" query:nil preview:error.localizedDescription];
-    [self resetWorker:view];
-}
-
-- (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [self record:@"worker-load-error" query:nil preview:error.localizedDescription];
-    [self resetWorker:view];
-}
-
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
-    [self resetWorker:view];
-}
-
 - (void)request:(NSDictionary *)query warm:(BOOL)warm {
-    if (!self.loaded || [self.inFlight containsObject:query] || [self.previews objectForKey:query] ||
+    WKWebView *worker = [CoreWebHost sharedHost].encounterWebView;
+    if (!worker || [self.inFlight containsObject:query] || [self.previews objectForKey:query] ||
         (warm && (self.warmQuery || self.inFlight.count)) || self.inFlight.count >= 4 ||
         NSProcessInfo.processInfo.systemUptime < self.retryAt) return;
     [self.inFlight addObject:query];
     if (warm) self.warmQuery = query;
-    WKWebView *worker = self.worker;
     [worker callAsyncJavaScript:@"return await globalThis.encounterTooltipTemplates(query);"
         arguments:@{@"query": query} inFrame:nil inContentWorld:WKContentWorld.pageWorld
         completionHandler:^(id ids, NSError *error) {
-            if (worker != self.worker) return;
-            if (error) { [self resetWorker:worker]; return; }
+            if (worker != [CoreWebHost sharedHost].encounterWebView) return;
+            if (error) {
+                [self.inFlight removeObject:query];
+                if ([self.warmQuery isEqual:query]) self.warmQuery = nil;
+                self.retryAt = NSProcessInfo.processInfo.systemUptime + 1;
+                [[CoreWebHost sharedHost] reportEncounterBridgeErrorForWebView:worker];
+                return;
+            }
             NSMutableDictionary *payload = [query mutableCopy];
             if ([ids isKindOfClass:NSArray.class] && [ids count] && [ids count] <= 96)
                 payload[@"nativeDescriptions"] = NativeDescriptions(ids);
             [worker callAsyncJavaScript:@"return await globalThis.describeEncounterTooltip(payload);"
                 arguments:@{@"payload": payload} inFrame:nil inContentWorld:WKContentWorld.pageWorld
                 completionHandler:^(id text, NSError *failure) {
-                    if (worker != self.worker) return;
+                    if (worker != [CoreWebHost sharedHost].encounterWebView) return;
                     [self.inFlight removeObject:query];
                     if ([self.warmQuery isEqual:query]) self.warmQuery = nil;
                     if ([text isKindOfClass:NSString.class]) {
                         [self.previews setObject:text forKey:query];
                     } else if (failure) {
-                        [self resetWorker:worker];
+                        self.retryAt = NSProcessInfo.processInfo.systemUptime + 1;
+                        [[CoreWebHost sharedHost] reportEncounterBridgeErrorForWebView:worker];
                     } else {
                         self.retryAt = NSProcessInfo.processInfo.systemUptime + .8;
                         [self record:@"data-unavailable" query:query preview:nil];
@@ -2954,7 +2928,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 }
 
 - (void)prepareDetails:(ClassInfo *)data player:(Object *)player role:(NSString *)role {
-    if (!self.loaded || !self.context || self.inFlight.count || self.warmQuery) return;
+    if (![CoreWebHost sharedHost].encounterWebView || !self.context || self.inFlight.count || self.warmQuery) return;
     NSNumber *level = PlayerLevel(player);
     if (level.intValue > 0) {
         NSDictionary *query = [self queryFor:nil nativeText:nil level:level player:player includeInventory:NO];
@@ -3681,7 +3655,8 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     if (background) {
         [self.previewSettings update];
         [self updateShortcutHudWithData:data now:now];
-        if (role && !combat && !self.worker && now >= self.retryAt) [self startWorker];
+        [[CoreWebHost sharedHost] setInRun:(role != nil || isInCombat || self.settingsInRun)];
+        if (role && !combat && now >= self.retryAt) [[CoreWebHost sharedHost] ensureHostForRun];
         if (role && !self.attemptedCanvas) {
             self.attemptedCanvas = YES;
             self.hasCanvas = InstallItemCanvasCallback();
@@ -3793,7 +3768,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         self.itemController = (uintptr_t)primary;
         self.itemCard = (uintptr_t)primaryCard;
         [self.itemPreviews updateWithData:data role:combat ? nil : role run:run player:player controller:primary
-            worker:self.loaded ? self.worker : nil];
+            worker:[CoreWebHost sharedHost].encounterWebView];
     }
     if (!background || !self.hasCanvas) [self presentDetails:parent player:player combat:combat];
     if (background && !combat) [self prepareDetails:data player:player role:role];

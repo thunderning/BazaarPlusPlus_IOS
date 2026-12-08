@@ -81,12 +81,22 @@ const localized = (text, translations) => translations[text?.Key] || text?.Text 
 const tooltips = (localization, translations) =>
   (localization?.Tooltips ?? []).map(entry => localized(entry?.Content, translations));
 
+function sameEffects(a, b) {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
 function preview(card, localization, translations, enchantment) {
   let lines = tooltips(localization, translations);
   const description = localized(localization?.Description, translations);
   if (!lines.length && !enchantment && description) lines = [description];
   const attributes = {};
-  return tiers.filter(tier => card.Tiers[tier]).map(tier => {
+  const result = tiers.filter(tier => card.Tiers[tier]).map(tier => {
     const data = card.Tiers[tier];
     Object.assign(attributes, data.Attributes);
     const values = { ...attributes, ...enchantment?.Attributes };
@@ -96,8 +106,52 @@ function preview(card, localization, translations, enchantment) {
     for (const index of indices) {
       if (typeof lines[index] === "string") effects[index] = resolveValues(lines[index], values, card, enchantment);
     }
-    return { tier, cooldown: values.CooldownMax, ammo: values.AmmoMax, effects };
+    return enchantment
+      ? { tier, effects }
+      : { tier, cooldown: values.CooldownMax, ammo: values.AmmoMax, effects };
   });
+  if (enchantment && result.length > 1) {
+    const firstEffects = result[0].effects;
+    if (result.every(entry => sameEffects(entry.effects, firstEffects))) {
+      return [result[0]];
+    }
+  }
+  return result;
+}
+
+export function extractSeedMeta(seed) {
+  if (seed?.artByKey instanceof Map) return seed;
+  const artByKey = new Map();
+  for (const card of seed?.cards ?? []) {
+    if (card.art && card.artKey) artByKey.set(card.artKey.toLowerCase(), card.art);
+  }
+  return {
+    labels: seed?.labels ?? {},
+    labelKeys: seed?.labelKeys ?? {},
+    portraits: seed?.portraits ?? {},
+    artByKey,
+  };
+}
+
+export function stripCoreOnlyFields(card) {
+  const enchantments = {};
+  for (const [key, value] of Object.entries(card.enchantments ?? {})) {
+    enchantments[key] = { preview: value.preview };
+  }
+  return {
+    id: card.id,
+    name: card.name,
+    artKey: card.artKey,
+    type: card.type,
+    size: card.size,
+    tier: card.tier,
+    tags: card.tags,
+    badge: card.badge,
+    art: card.art,
+    currentArt: card.currentArt,
+    preview: card.preview,
+    enchantments,
+  };
 }
 
 export function projectTemplates(templates, translations) {
@@ -145,18 +199,55 @@ export function catalogRevision(response) {
   return response.headers.get("ETag")?.replace(/^"|"$/g, "");
 }
 
-export function liveCatalog(seed, snapshot, revision) {
-  const { cards, identities } = projectTemplates(snapshot.templates, snapshot.translations);
-  if (!cards.some(card => !card.never && card.artKey)) throw new Error("游戏缓存没有可用卡牌");
-  const labels = { ...seed.labels };
-  for (const [name, key] of Object.entries(seed.labelKeys ?? {})) {
-    const translation = snapshot.translations[key];
+function resolveLabels(meta, translations) {
+  const labels = { ...meta.labels };
+  for (const [name, key] of Object.entries(meta.labelKeys)) {
+    const translation = translations[key];
     if (translation && !translation.includes("<")) labels[name] = translation;
   }
-  const art = new Map(seed.cards.filter(card => card.art).map(card => [card.artKey.toLowerCase(), card.art]));
+  return labels;
+}
+
+export function liveCatalog(seedOrMeta, snapshot, revision) {
+  const { cards, identities } = projectTemplates(snapshot.templates, snapshot.translations);
+  if (!cards.some(card => !card.never && card.artKey)) throw new Error("游戏缓存没有可用卡牌");
+  const meta = extractSeedMeta(seedOrMeta);
+  const encodedRevision = encodeURIComponent(revision);
   for (const card of cards) {
-    card.art = art.get(card.artKey.toLowerCase());
-    card.currentArt = `current-art/${encodeURIComponent(revision)}/${encodeURIComponent(card.id)}`;
+    card.art = meta.artByKey.get(card.artKey.toLowerCase());
+    card.currentArt = `current-art/${encodedRevision}/${encodeURIComponent(card.id)}`;
   }
-  return { cards, identities, labels, portraits: seed.portraits };
+  return { cards, identities, labels: resolveLabels(meta, snapshot.translations), portraits: meta.portraits };
+}
+
+export function projectTenWinCatalog(seedOrMeta, snapshot, revision) {
+  const meta = extractSeedMeta(seedOrMeta);
+  const translations = snapshot.translations ?? {};
+  const cards = [];
+  const identities = {};
+  let hasEligibleArt = false;
+  const encodedRevision = encodeURIComponent(revision);
+  for (const card of snapshot.templates ?? []) {
+    const id = card.Id.toLowerCase();
+    const localization = card.Localization;
+    const name = localized(localization?.Title, translations) || card.InternalName || "";
+    if (card.$type !== "TCardItem" && card.$type !== "TCardSkill") {
+      if (card.ArtKey && name) identities[id] = { name };
+      continue;
+    }
+    if (!card.Tiers || !Object.keys(card.Tiers).length) continue;
+    const artKey = card.ArtKey ?? "";
+    if (card.SpawningEligibility !== "Never" && artKey) hasEligibleArt = true;
+    cards.push({
+      id,
+      name,
+      type: card.Type,
+      size: card.Size,
+      tier: card.StartingTier,
+      art: meta.artByKey.get(artKey.toLowerCase()),
+      currentArt: `current-art/${encodedRevision}/${encodeURIComponent(id)}`,
+    });
+  }
+  if (!hasEligibleArt) throw new Error("游戏缓存没有可用卡牌");
+  return { cards, identities, labels: resolveLabels(meta, translations) };
 }
