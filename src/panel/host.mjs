@@ -82,4 +82,5 @@ globalThis.trimMemory = async (mode = "inRun") => {
 };
 
 // Warm only the shared .NET WASM runtime; data bundles load strictly on demand.
+native?.postMessage({ action: "hostReady" });
 void getCore().catch(() => {});

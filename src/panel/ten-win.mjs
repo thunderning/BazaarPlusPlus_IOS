@@ -4,6 +4,7 @@ import { createTenWinPanel } from "./ten-win-panel.mjs";
 const panel = createTenWinPanel({
   root: document,
   getCore: startCore,
+  standalone: true,
 });
 
 globalThis.reopenTenWin = nextRun => {

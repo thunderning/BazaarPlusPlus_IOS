@@ -81,6 +81,10 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 @property(nonatomic) WKWebView *webView;
 @property(nonatomic) NSURL *hostURL;
 @property(nonatomic) BOOL hostLoaded;
+@property(nonatomic) BOOL hostScriptReady;
+@property(nonatomic) BOOL hasLoadError;
+@property(nonatomic) NSUInteger panelRetryCount;
+@property(nonatomic) uint64_t navigationGeneration;
 @property(nonatomic) BOOL pendingRunEncounters;
 
 @property(nonatomic) BPPHostPanel activePanel;
@@ -134,7 +138,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 }
 
 - (WKWebView *)encounterWebView {
-    return self.hostLoaded ? self.webView : nil;
+    return (self.hostLoaded && self.hostScriptReady) ? self.webView : nil;
 }
 
 - (NSString *)pageTitleForTenWin:(BOOL)tenWin {
@@ -143,7 +147,63 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 
 - (void)showLoadStatus:(NSString *)message {
     self.loadingStatus.text = message;
+    [self.loadingCover setNeedsLayout];
+    [self.loadingCover layoutIfNeeded];
     os_log_error(OS_LOG_DEFAULT, "BPP catalog load: %{public}@", message);
+}
+
+- (void)recordLoadError:(NSString *)stage panel:(NSString *)panel error:(NSError *)error {
+    NSString *domain = error.domain ?: @"Unknown";
+    NSInteger code = error.code;
+    NSString *desc = error.localizedDescription ?: @"";
+    id rawJsMessage = error.userInfo[@"WKJavaScriptExceptionMessage"];
+    NSString *jsException = [rawJsMessage isKindOfClass:NSString.class]
+        ? rawJsMessage
+        : ([rawJsMessage respondsToSelector:@selector(description)] ? [rawJsMessage description] : @"");
+    id rawJsLine = error.userInfo[@"WKJavaScriptExceptionLineNumber"];
+    NSNumber *jsLine = [rawJsLine isKindOfClass:NSNumber.class] ? rawJsLine : nil;
+
+    os_log_error(OS_LOG_DEFAULT,
+        "BPP web host error stage=%{public}@ panel=%{public}@ domain=%{public}@ code=%ld desc=%{public}@ js=%{public}@",
+        stage ?: @"", panel ?: @"", domain, (long)code, desc, jsException ?: @"");
+
+    NSMutableDictionary *entry = [@{
+        @"build": @BPP_BUILD_MARKER,
+        @"stage": stage ?: @"",
+        @"panel": panel ?: @"",
+        @"domain": domain,
+        @"code": @(code),
+        @"description": desc,
+        @"jsException": jsException ?: @"",
+        @"hostLoaded": @(self.hostLoaded),
+        @"hostScriptReady": @(self.hostScriptReady),
+        @"catalogReady": @(self.catalogReady),
+        @"tenWinReady": @(self.tenWinReady),
+        @"inRun": @(self.inRun),
+        @"openCount": @(self.openCount),
+        @"retryCount": @(self.panelRetryCount),
+        @"unixTime": @(NSDate.date.timeIntervalSince1970),
+    } mutableCopy];
+    if (jsLine) entry[@"jsLine"] = jsLine;
+
+    dispatch_async(self.logQueue, ^{
+        NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
+            inDomains:NSUserDomainMask].firstObject;
+        if (!caches) return;
+        NSURL *path = [caches URLByAppendingPathComponent:@"BPPCatalogLoadError.json"];
+        NSDictionary *existing = [NSJSONSerialization JSONObjectWithData:
+            [NSData dataWithContentsOfURL:path] ?: [NSData data] options:0 error:nil];
+        NSMutableArray *errors = [[existing isKindOfClass:NSDictionary.class] &&
+            [existing[@"errors"] isKindOfClass:NSArray.class] ? existing[@"errors"] : @[] mutableCopy];
+        if (errors.count >= 16) [errors removeObjectsInRange:NSMakeRange(0, errors.count - 15)];
+        [errors addObject:entry];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:@{
+            @"build": @BPP_BUILD_MARKER,
+            @"latest": entry,
+            @"errors": errors,
+        } options:NSJSONWritingPrettyPrinted error:nil];
+        [data writeToURL:path atomically:YES];
+    });
 }
 
 - (UIButton *)fallbackButton:(NSString *)title action:(SEL)action {
@@ -190,6 +250,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     [self.loadingCover removeFromSuperview];
     self.loadingCover = nil;
     self.loadingStatus = nil;
+    self.hasLoadError = NO;
 }
 
 - (void)showLoadingCover:(NSString *)text forTenWin:(BOOL)tenWin {
@@ -272,6 +333,9 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 
     self.webView = web;
     self.hostLoaded = NO;
+    self.hostScriptReady = NO;
+    self.hasLoadError = NO;
+    self.navigationGeneration++;
     self.catalogReady = NO;
     self.catalogOpening = NO;
     self.tenWinReady = NO;
@@ -289,6 +353,10 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 - (void)resetWebView {
     self.activePanel = BPPHostPanelNone;
     self.hostLoaded = NO;
+    self.hostScriptReady = NO;
+    self.hasLoadError = NO;
+    self.panelRetryCount = 0;
+    self.navigationGeneration++;
     self.catalogReady = NO;
     self.catalogOpening = NO;
     self.tenWinReady = NO;
@@ -341,7 +409,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 }
 
 - (void)invokeEnsureEncounters {
-    if (!self.hostLoaded || !self.webView) return;
+    if (!self.hostLoaded || !self.hostScriptReady || !self.webView) return;
     [self.webView evaluateJavaScript:@"globalThis.ensureEncounters?.()" completionHandler:nil];
 }
 
@@ -349,7 +417,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     self.pendingRunEncounters = YES;
     if (!self.webView) {
         [self ensureWebView];
-    } else if (self.hostLoaded) {
+    } else if (self.hostLoaded && self.hostScriptReady) {
         [self invokeEnsureEncounters];
     }
 }
@@ -367,10 +435,61 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     if (self.onPanelVisibilityChanged) self.onPanelVisibilityChanged();
 }
 
+- (void)handleWebViewFailureForPanel:(BPPHostPanel)panel
+                               stage:(NSString *)stage
+                               error:(NSError *)error
+                      fallbackStatus:(NSString *)fallbackStatus {
+    NSString *panelName = panel == BPPHostPanelTenWin ? @"tenWin"
+        : panel == BPPHostPanelCatalog ? @"catalog" : @"host";
+    [self recordLoadError:stage panel:panelName error:error];
+    if (panel == BPPHostPanelNone) {
+        [self resetWebView];
+        [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
+        return;
+    }
+    NSUInteger currentRetry = self.panelRetryCount;
+    NSDictionary *runSnapshot = self.tenWinRun;
+    if (currentRetry < 1) {
+        [self resetWebView];
+        [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
+        if (panel == BPPHostPanelCatalog) {
+            [self openCatalogWithRetryCount:currentRetry + 1];
+        } else if (panel == BPPHostPanelTenWin) {
+            [self openTenWinWithRun:runSnapshot ?: @{} retryCount:currentRetry + 1];
+        }
+        return;
+    }
+    self.hasLoadError = YES;
+    BOOL isTenWin = (panel == BPPHostPanelTenWin);
+    NSString *message = fallbackStatus;
+    if (!message.length) {
+        NSString *domain = error.domain ?: @"Unknown";
+        message = [NSString stringWithFormat:@"%@页面未能打开 (%@ %ld)",
+            [self pageTitleForTenWin:isTenWin], domain, (long)error.code];
+        id rawJs = error.userInfo[@"WKJavaScriptExceptionMessage"];
+        NSString *jsMessage = [rawJs isKindOfClass:NSString.class] ? rawJs : nil;
+        if (jsMessage.length) {
+            NSString *shortJs = jsMessage.length > 80 ? [[jsMessage substringToIndex:80] stringByAppendingString:@"…"] : jsMessage;
+            message = [message stringByAppendingFormat:@": %@", shortJs];
+        }
+    }
+    [self showLoadStatus:message];
+    if (!self.loadingCover) [self showErrorBackForTenWin:isTenWin];
+}
+
+- (void)markHostScriptReadyForWebView:(WKWebView *)webView {
+    if (webView != self.webView) return;
+    self.hostLoaded = YES;
+    self.hostScriptReady = YES;
+    if (self.pendingRunEncounters) [self invokeEnsureEncounters];
+    if (self.activePanel == BPPHostPanelCatalog) [self invokeOpenCatalog];
+    else if (self.activePanel == BPPHostPanelTenWin) [self invokeOpenTenWin];
+}
+
 - (void)invokeOpenCatalog {
-    if (!self.hostLoaded || !self.webView || self.activePanel != BPPHostPanelCatalog || self.catalogOpening) return;
+    if (!self.hostLoaded || !self.hostScriptReady || !self.webView ||
+        self.activePanel != BPPHostPanelCatalog || self.catalogOpening) return;
     WKWebView *web = self.webView;
-    BOOL wasReady = self.catalogReady;
     NSString *hero = [NSUserDefaults.standardUserDefaults stringForKey:HeroPreference] ?: @"";
     self.catalogOpening = YES;
     [web callAsyncJavaScript:@"await globalThis.openCatalog(hero);"
@@ -379,15 +498,10 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
             self.catalogOpening = NO;
             if (self.webView != web || self.activePanel != BPPHostPanelCatalog) return;
             if (error) {
-                if (wasReady) {
-                    [self resetWebView];
-                    [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
-                    [self openCatalog];
-                    return;
-                }
-                [self showLoadStatus:[NSString stringWithFormat:@"图鉴页面未能打开 (%@ %ld)",
-                    error.domain, (long)error.code]];
-                if (!self.loadingCover) [self showErrorBackForTenWin:NO];
+                [self handleWebViewFailureForPanel:BPPHostPanelCatalog
+                                             stage:@"callAsyncJavaScript"
+                                             error:error
+                                    fallbackStatus:nil];
                 return;
             }
             [self revealPanelWebView];
@@ -395,9 +509,9 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 }
 
 - (void)invokeOpenTenWin {
-    if (!self.hostLoaded || !self.webView || self.activePanel != BPPHostPanelTenWin || self.tenWinOpening) return;
+    if (!self.hostLoaded || !self.hostScriptReady || !self.webView ||
+        self.activePanel != BPPHostPanelTenWin || self.tenWinOpening) return;
     WKWebView *web = self.webView;
-    BOOL wasReady = self.tenWinReady;
     NSDictionary *run = self.tenWinRun ?: @{};
     self.tenWinOpening = YES;
     [web callAsyncJavaScript:@"await globalThis.openTenWin(run);"
@@ -406,61 +520,72 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
             self.tenWinOpening = NO;
             if (self.webView != web || self.activePanel != BPPHostPanelTenWin) return;
             if (error) {
-                if (wasReady) {
-                    [self resetWebView];
-                    [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
-                    [self openTenWinWithRun:run];
-                    return;
-                }
-                [self showLoadStatus:[NSString stringWithFormat:@"十胜推荐页面未能打开 (%@ %ld)",
-                    error.domain, (long)error.code]];
-                if (!self.loadingCover) [self showErrorBackForTenWin:YES];
+                [self handleWebViewFailureForPanel:BPPHostPanelTenWin
+                                             stage:@"callAsyncJavaScript"
+                                             error:error
+                                    fallbackStatus:nil];
                 return;
             }
             [self revealPanelWebView];
         }];
 }
 
-- (void)openCatalog {
+- (void)openCatalogWithRetryCount:(NSUInteger)retryCount {
     if (!self.window || self.catalogOpening || self.tenWinOpening || self.isAnyPanelVisible) return;
-    self.openedAt = NSProcessInfo.processInfo.systemUptime;
-    self.documentMs = nil;
-    self.openCount++;
+    if (retryCount == 0) {
+        self.openedAt = NSProcessInfo.processInfo.systemUptime;
+        self.documentMs = nil;
+        self.openCount++;
+    }
+    self.panelRetryCount = retryCount;
+    self.hasLoadError = NO;
     self.activePanel = BPPHostPanelCatalog;
     if (!self.catalogReady) [self showLoadingCover:@"正在打开图鉴页面…" forTenWin:NO];
     if (self.onPanelVisibilityChanged) self.onPanelVisibilityChanged();
     [self ensureWebView];
-    if (self.hostLoaded) [self invokeOpenCatalog];
+    if (self.hostLoaded && self.hostScriptReady) [self invokeOpenCatalog];
 }
 
-- (void)openTenWinWithRun:(NSDictionary *)run {
+- (void)openCatalog {
+    [self openCatalogWithRetryCount:0];
+}
+
+- (void)openTenWinWithRun:(NSDictionary *)run retryCount:(NSUInteger)retryCount {
     if (!self.window || self.catalogOpening || self.tenWinOpening || self.isAnyPanelVisible) return;
     self.tenWinRun = run ?: @{};
     self.tenWinQueries = [NSMutableArray array];
+    self.panelRetryCount = retryCount;
+    self.hasLoadError = NO;
     self.activePanel = BPPHostPanelTenWin;
     if (!self.tenWinReady) [self showLoadingCover:@"正在打开十胜推荐…" forTenWin:YES];
     if (self.onPanelVisibilityChanged) self.onPanelVisibilityChanged();
     [self ensureWebView];
-    if (self.hostLoaded) [self invokeOpenTenWin];
+    if (self.hostLoaded && self.hostScriptReady) [self invokeOpenTenWin];
+}
+
+- (void)openTenWinWithRun:(NSDictionary *)run {
+    [self openTenWinWithRun:run retryCount:0];
 }
 
 - (void)closeActivePanel {
     self.activePanel = BPPHostPanelNone;
     self.catalogOpening = NO;
     self.tenWinOpening = NO;
+    self.panelRetryCount = 0;
+    self.hasLoadError = NO;
     [self clearCovers];
     [self.webView endEditing:YES];
     [UIView performWithoutAnimation:^{
         self.webView.hidden = YES;
     }];
-    if (self.hostLoaded) {
+    if (self.hostLoaded && self.hostScriptReady) {
         [self.webView evaluateJavaScript:@"globalThis.hidePanels?.()" completionHandler:nil];
     }
     if (self.onPanelVisibilityChanged) self.onPanelVisibilityChanged();
 }
 
 - (void)cancelPendingPanel {
-    BOOL hadLoadFailure = !self.hostLoaded && !self.inRun;
+    BOOL hadLoadFailure = self.hasLoadError || (!self.hostLoaded && !self.inRun);
     [self closeActivePanel];
     if (hadLoadFailure) [self resetWebView];
 }
@@ -548,32 +673,49 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     if (webView != self.webView) return;
     self.hostLoaded = YES;
-    if (self.pendingRunEncounters) [self invokeEnsureEncounters];
-    if (self.activePanel == BPPHostPanelCatalog) [self invokeOpenCatalog];
-    else if (self.activePanel == BPPHostPanelTenWin) [self invokeOpenTenWin];
+    if (self.hostScriptReady) {
+        [self markHostScriptReadyForWebView:webView];
+        return;
+    }
+    WKWebView *expectedWeb = webView;
+    uint64_t expectedGen = self.navigationGeneration;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.webView != expectedWeb || self.navigationGeneration != expectedGen || self.hostScriptReady) return;
+        [expectedWeb evaluateJavaScript:@"typeof globalThis.openCatalog === 'function' && typeof globalThis.openTenWin === 'function'"
+            completionHandler:^(id readyValue, NSError *evalError) {
+                if (self.webView != expectedWeb || self.navigationGeneration != expectedGen || self.hostScriptReady) return;
+                if (!evalError && [readyValue respondsToSelector:@selector(boolValue)] && [readyValue boolValue]) {
+                    [self markHostScriptReadyForWebView:expectedWeb];
+                    return;
+                }
+                NSError *timeoutError = evalError ?: [NSError errorWithDomain:@"BPPCoreWebHost" code:1001
+                    userInfo:@{NSLocalizedDescriptionKey: @"Host module did not initialize in time"}];
+                [self handleWebViewFailureForPanel:self.activePanel
+                                             stage:@"host-module-timeout"
+                                             error:timeoutError
+                                    fallbackStatus:nil];
+            }];
+    });
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (webView != self.webView || error.code == NSURLErrorCancelled) return;
     self.hostLoaded = NO;
-    if (self.activePanel != BPPHostPanelNone) {
-        BOOL isTenWin = (self.activePanel == BPPHostPanelTenWin);
-        [self showLoadStatus:[NSString stringWithFormat:@"%@页面未能打开 (%@ %ld)",
-            [self pageTitleForTenWin:isTenWin], error.domain, (long)error.code]];
-        if (!self.loadingCover) [self showErrorBackForTenWin:isTenWin];
-    } else {
-        [self resetWebView];
-        [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
-    }
+    self.hostScriptReady = NO;
+    [self handleWebViewFailureForPanel:self.activePanel
+                                 stage:@"didFailProvisionalNavigation"
+                                 error:error
+                        fallbackStatus:nil];
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (webView != self.webView || error.code == NSURLErrorCancelled) return;
     self.hostLoaded = NO;
-    if (self.activePanel == BPPHostPanelNone) {
-        [self resetWebView];
-        [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
-    }
+    self.hostScriptReady = NO;
+    [self handleWebViewFailureForPanel:self.activePanel
+                                 stage:@"didFailNavigation"
+                                 error:error
+                        fallbackStatus:nil];
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)navigation
@@ -612,6 +754,8 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     NSString *action = payload[@"action"];
     if ([action isEqual:@"document"]) {
         self.documentMs = @((NSProcessInfo.processInfo.systemUptime - self.openedAt) * 1000);
+    } else if ([action isEqual:@"hostReady"]) {
+        [self markHostScriptReadyForWebView:message.webView];
     } else if ([action isEqual:@"timing"] && [payload[@"timing"] isKindOfClass:NSDictionary.class]) {
         [self saveTiming:payload[@"timing"]];
     } else if ([action isEqual:@"ready"]) {
@@ -621,6 +765,8 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         else self.catalogReady = YES;
         if ((isTenWin && self.activePanel == BPPHostPanelTenWin) ||
             (!isTenWin && self.activePanel == BPPHostPanelCatalog)) {
+            self.panelRetryCount = 0;
+            self.hasLoadError = NO;
             [UIView performWithoutAnimation:^{
                 [self clearCovers];
             }];

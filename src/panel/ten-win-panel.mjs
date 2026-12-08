@@ -62,6 +62,7 @@ export function createTenWinPanel({
   getCore,
   sharedCatalog = null,
   native = globalThis.webkit?.messageHandlers?.catalog,
+  standalone = false,
 }) {
   const $ = id => root.querySelector(`#${id}`);
   const closeButton = root.querySelector("#ten-win-close") ?? $("close");
@@ -400,7 +401,7 @@ export function createTenWinPanel({
       initPromise = init(nextRun).catch(error => {
         initPromise = undefined;
         guidanceEl.textContent = "十胜推荐加载失败，请返回后重试。";
-        notifyReady();
+        if (standalone) notifyReady();
         throw error;
       });
     }

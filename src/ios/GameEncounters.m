@@ -369,14 +369,12 @@ static NSDictionary *NativeDescriptions(NSArray *ids) {
 static Object *PassiveEffect(Object *controller) {
     if (!controller) return NULL;
     ClassInfo *controllerType = FindClass("TheBazaar.UI.Tooltips", "CardTooltipController");
-    FieldInfo *passive = controllerType ? unity.class_get_field_from_name(controllerType, "passiveEffectText") : NULL;
-    return passive ? unity.field_get_value_object(passive, controller) : NULL;
+    if (!UnityIsKind(controller, controllerType)) return NULL;
+    return Field(controller, "passiveEffectText");
 }
 
 static Object *PassiveText(Object *effect) {
-    if (!effect) return NULL;
-    FieldInfo *text = unity.class_get_field_from_name(unity.object_get_class(effect), "textObject");
-    return text ? unity.field_get_value_object(text, effect) : NULL;
+    return Field(effect, "textObject");
 }
 
 static Object *LevelRewardStrip(Object *controller) {
@@ -2755,6 +2753,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     ClassInfo *heroType = FindClass("TheBazaar.Tooltips", "HeroLevelTooltipData");
     ClassInfo *hiddenTag = FindClass("BazaarGameShared.Domain.Core.Types", "EHiddenTag");
     ClassInfo *itemType = FindClass("BazaarGameClient.Domain.Models.Cards", "ItemCard");
+    ClassInfo *cardTooltipType = FindClass("TheBazaar.UI.Tooltips", "CardTooltipController");
     Object *primaryTooltipData = Get(primaryController, "get_CurrentTooltipData");
     Object *primaryCard = snapshot.primaryCurrentCard ?: Get(primaryTooltipData, "get_CardInstance");
     NSString *primaryIdentity = TooltipItemIdentity(primaryCard, itemType);
@@ -2793,8 +2792,11 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             continue;
         }
         void *args[] = {controller};
-        Object *tooltip = Call(Method(unity.object_get_class(parent), "GetCurrentTooltipDataFromCardTooltipController", 1),
-            parent, args, NULL) ?: nativeTooltip;
+        Object *tooltip = UnityIsKind(controller, cardTooltipType)
+            ? Call(Method(unity.object_get_class(parent), "GetCurrentTooltipDataFromCardTooltipController", 1),
+                parent, args, NULL)
+            : NULL;
+        if (!tooltip) tooltip = nativeTooltip;
         if (deferred && nativeTooltip) tooltip = nativeTooltip;
         Object *card = nativeCard ?: Get(tooltip, "get_CardInstance");
         uint32_t openingMark = TooltipOpeningMark(controller);

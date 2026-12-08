@@ -505,7 +505,7 @@ export function createCatalogPanel({
     if (!native) return;
     const timing = startupTiming;
     const post = () => {
-      if (initial) native.postMessage({ action: "ready", panel: "catalog" });
+      native.postMessage({ action: "ready", panel: "catalog" });
       native.postMessage({ action: "timing", timing });
     };
     if (initial) requestAnimationFrame(() => requestAnimationFrame(post));
@@ -619,7 +619,9 @@ export function createCatalogPanel({
         initPromise = undefined;
         ui.status.hidden = false;
         ui.status.textContent = "图鉴加载失败，请返回后重试。";
-        if (native) requestAnimationFrame(() => requestAnimationFrame(() => native.postMessage({ action: "ready", panel: "catalog" })));
+        if (standalone && native) {
+          requestAnimationFrame(() => requestAnimationFrame(() => native.postMessage({ action: "ready", panel: "catalog" })));
+        }
         throw error;
       });
     }
