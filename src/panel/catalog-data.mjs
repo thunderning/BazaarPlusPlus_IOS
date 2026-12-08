@@ -8,7 +8,14 @@ const actionAttributes = {
   TActionPlayerBurnApply: "BurnApplyAmount",
   TActionPlayerRegenApply: "RegenApplyAmount",
   TActionPlayerTempoApply: "TempoApplyAmount",
-  ...Object.fromEntries(["Freeze", "Charge", "Haste", "Slow"].map(name => [`TActionCard${name}`, `${name}Amount`])),
+  TActionPlayerRageApply: "RageApplyAmount",
+  ...Object.fromEntries(["Freeze", "Charge", "Haste", "Slow", "Reload"].map(name => [`TActionCard${name}`, `${name}Amount`])),
+};
+const actionTargetAttributes = {
+  TActionCardFlyingStart: "FlyingTargets",
+  TActionCardFlyingStop: "FlyingTargets",
+  TActionCardDisable: "DisableTargets",
+  TActionCardUpgrade: "UpgradeTargets",
 };
 const destroyEffects = new Set([
   "TActionCardDestroy", "TActionCardRepair", "TActionCardTransformDestroyed",
@@ -56,24 +63,38 @@ function staticValue(value, attributes) {
   return result - floor === 0.5 && floor % 2 === 0 ? floor : Math.round(result);
 }
 
+function resolveReference(reference, attributes, card, enchantment) {
+  const match = /^(ability|aura)\.([^.\s]+)(?:\.([^.\s]+))?$/.exec(reference);
+  if (!match) return undefined;
+  const [, kind, id, accessor = ""] = match;
+  const section = kind === "ability" ? "Abilities" : "Auras";
+  const action = (enchantment?.[section]?.[id] ?? card[section]?.[id])?.Action;
+  const value = action?.Value ?? action?.ReferenceValue ?? action?.SpawnContext?.Limit;
+  const attribute = actionAttributes[action?.$type] ?? action?.AttributeType;
+  if (accessor === "mod") return staticValue(value?.Modifier?.Value, attributes);
+  if (accessor === "targets" || accessor === "target") {
+    const targetAttribute = actionTargetAttributes[action?.$type] ??
+      (attribute?.endsWith("Amount") ? attribute.slice(0, -6) + "Targets" : "");
+    return staticValue(action?.TargetCount, attributes) ?? attributes[targetAttribute];
+  }
+  if (accessor) return undefined;
+  const number = value ? staticValue(value, attributes) : attributes[attribute];
+  if (number == null) return undefined;
+  return timeAttributes.has(attribute) ? number / 1000 : number;
+}
+
 function resolveValues(text, attributes, card, enchantment) {
-  return text.replace(/\{(ability|aura)\.([^}]+)\}/g, (_, kind, token) => {
-    const section = kind === "ability" ? "Abilities" : "Auras";
-    const dot = token.indexOf(".");
-    const id = dot < 0 ? token : token.slice(0, dot);
-    const accessor = dot < 0 ? "" : token.slice(dot + 1);
-    const action = (enchantment?.[section]?.[id] ?? card[section]?.[id])?.Action;
-    const value = action?.Value ?? action?.ReferenceValue;
-    const attribute = actionAttributes[action?.$type] ?? action?.AttributeType;
-    if (accessor === "mod") return staticValue(value?.Modifier?.Value, attributes) ?? "?";
-    if (accessor === "targets") {
-      const targetAttribute = attribute?.endsWith("Amount") ? attribute.slice(0, -6) + "Targets" : "";
-      return staticValue(action?.TargetCount, attributes) ?? attributes[targetAttribute] ?? "?";
+  return text.replace(/\{((?:ability|aura)\.[^}]+)\}/g, (whole, expression) => {
+    const terms = expression.split(/\s*\?\?\s*/);
+    let fallback;
+    for (const term of terms) {
+      if (!/^(?:ability|aura)\.([^.\s]+)(?:\.([^.\s]+))?$/.test(term)) return whole;
+      const resolved = resolveReference(term, attributes, card, enchantment);
+      if (resolved == null) continue;
+      if (resolved !== 0) return resolved;
+      fallback ??= resolved;
     }
-    if (accessor) return "?";
-    const number = value ? staticValue(value, attributes) : attributes[attribute];
-    if (number == null) return "?";
-    return timeAttributes.has(attribute) ? number / 1000 : number;
+    return fallback ?? "?";
   });
 }
 

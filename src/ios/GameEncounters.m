@@ -834,11 +834,22 @@ static NSArray<NSString *> *EnchantmentCandidates(Object *card, Object *template
     return list;
 }
 
-static NSString *FormatEnchantmentRows(NSArray<NSDictionary *> *rows, NSDictionary *scene) {
+static NSString *EnchantmentColorHex(NSDictionary *colors, NSString *name) {
+    NSString *hex = colors[name];
+    if ([hex isKindOfClass:NSString.class] && hex.length) return hex;
+    return @{@"Deadly": @"F4523C", @"Ethereal": @"2177E2", @"Fiery": @"FB943E",
+        @"Golden": @"F5D021", @"Shielded": @"F5D021", @"Heavy": @"CDA06E",
+        @"Icy": @"3EC8F8", @"Mystical": @"FF6DFA", @"Obsidian": @"B44177",
+        @"Radiant": @"A5FF82", @"Restorative": @"8FE930", @"Mossy": @"8FE930",
+        @"Shiny": @"FFFFFF", @"Tiny": @"F09FFF", @"Toxic": @"0EBE4E",
+        @"Turbo": @"00EAC2"}[name] ?: @"FFFFFF";
+}
+
+static NSString *FormatEnchantmentRows(NSArray<NSDictionary *> *rows, NSDictionary *colors) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     for (NSDictionary *row in rows) {
         NSString *name = row[@"name"];
-        NSString *hex = scene[@"colors"][name] ?: @"FFFFFF";
+        NSString *hex = EnchantmentColorHex(colors, name);
         [lines addObject:[NSString stringWithFormat:@"<color=#%@>%@</color>：%@", hex, row[@"label"], row[@"effect"]]];
     }
     return lines.count ? [lines componentsJoinedByString:@"\n"] : @"此物品没有可预览的附魔";
@@ -1520,12 +1531,13 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
         return;
     }
     NSArray<NSDictionary *> *rows = [self.enchantmentRows copy];
+    NSDictionary *colors = [self.scene[@"colors"] copy];
     BOOL hasCandidates = self.enchantmentNames != nil;
     NSUInteger generation = self.enchantmentGeneration;
     [self.enchantmentTimer invalidate];
     self.enchantmentTimer = nil;
     dispatch_async(self.enchantmentQueue, ^{
-        NSString *text = hasCandidates ? FormatEnchantmentRows(rows, job[@"scene"]) : @"暂时无法读取附魔效果";
+        NSString *text = hasCandidates ? FormatEnchantmentRows(rows, colors) : @"暂时无法读取附魔效果";
         dispatch_async(dispatch_get_main_queue(), ^{
             if (generation != self.enchantmentGeneration) return;
             [self.enchantmentCache setObject:text forKey:job];
@@ -1539,7 +1551,8 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
 }
 
 - (NSDictionary *)enchantmentKeyFor:(Object *)card ownItem:(BOOL)ownItem {
-    return @{@"card": EnchantmentSnapshot(card), @"scene": ownItem ? self.scene ?: @{} : @{}};
+    NSArray *allowed = ownItem ? (self.scene[@"enchantments"] ?: @[]) : @[];
+    return @{@"card": EnchantmentSnapshot(card), @"enchantments": allowed};
 }
 
 - (void)prepareEnchantment:(NSDictionary *)key card:(Object *)card template:(Object *)template background:(BOOL)background {
@@ -1550,7 +1563,7 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
     self.enchantmentJob = key;
     self.enchantmentBackground = background;
     self.enchantmentNames = EnchantmentCandidates(card, template);
-    NSArray<NSString *> *allowed = key[@"scene"][@"enchantments"];
+    NSArray<NSString *> *allowed = key[@"enchantments"];
     if (allowed.count && self.enchantmentNames) {
         NSMutableArray<NSString *> *eligible = [NSMutableArray array];
         NSSet *names = [NSSet setWithArray:[allowed valueForKey:@"lowercaseString"]];
