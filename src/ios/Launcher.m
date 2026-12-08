@@ -2,15 +2,9 @@
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
 #import "GameEncounters.h"
+#import "PluginBundle.h"
 #import <UIKit/UIKit.h>
-#import <mach-o/ldsyms.h>
 #import <os/log.h>
-
-@protocol UnityLaunch
-+ (id<UnityLaunch>)getInstance;
-- (void)setExecuteHeader:(const struct mach_header_64 *)header;
-- (void)runUIApplicationMainWithArgc:(int)argc argv:(char **)argv;
-@end
 
 static const CGFloat CatalogShortcutTarget = 44;
 static const CGFloat CatalogShortcutArtwork = 32;
@@ -176,7 +170,17 @@ static const CGFloat CatalogShortcutArtwork = 32;
         }
     }
     // Unity can still use a non-scene application delegate.
-    if ([self isGameWindow:self.window]) [self attach:self.window];
+    if ([self isGameWindow:self.window]) {
+        [self attach:self.window];
+        return;
+    }
+    id<UIApplicationDelegate> delegate = UIApplication.sharedApplication.delegate;
+    if ([delegate respondsToSelector:@selector(window)]) {
+        UIWindow *delegateWindow = delegate.window;
+        if ([self isGameWindow:delegateWindow]) {
+            [self attach:delegateWindow];
+        }
+    }
 }
 
 - (void)keyWindowChanged:(NSNotification *)notification {
@@ -202,7 +206,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
 }
 
 - (UIButton *)shortcut:(NSString *)resource title:(NSString *)title action:(SEL)action {
-    NSString *artPath = [NSBundle.mainBundle pathForResource:resource ofType:@"png" inDirectory:@"BPPCatalog"];
+    NSString *artPath = BPPResourcePath([resource stringByAppendingString:@".png"]);
     UIImage *art = artPath ? [UIImage imageWithContentsOfFile:artPath] : nil;
     UIButton *button = [self button:art ? @"" : title action:action];
     button.translatesAutoresizingMaskIntoConstraints = YES;
@@ -263,24 +267,24 @@ static const CGFloat CatalogShortcutArtwork = 32;
 }
 @end
 
-int main(int argc, char **argv) {
-    @autoreleasepool {
-        NSBundle *bundle = [NSBundle bundleWithURL:[NSBundle.mainBundle.privateFrameworksURL
-            URLByAppendingPathComponent:@"UnityFramework.framework"]];
-        NSError *error = nil;
-        if (!bundle.isLoaded && ![bundle loadAndReturnError:&error]) {
-            os_log_error(OS_LOG_DEFAULT, "UnityFramework load failed: %{public}@", error);
-            return 1;
-        }
-        Class<UnityLaunch> unityClass = (Class<UnityLaunch>)bundle.principalClass;
-        id<UnityLaunch> unity = [unityClass getInstance];
-        if (!unity) return 1;
+static void BPPInstallPlugin(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
         static CatalogOverlay *overlay;
         overlay = [CatalogOverlay new];
         [overlay install];
         InstallEncounterTooltips();
-        [unity setExecuteHeader:&_mh_execute_header];
-        [unity runUIApplicationMainWithArgc:argc argv:argv];
+        [overlay activated:nil];
+        os_log_info(OS_LOG_DEFAULT, "BazaarPlusPlus plugin initialized, build %{public}@", @BPP_BUILD_MARKER);
+    });
+}
+
+__attribute__((constructor))
+static void BPPPluginEntry(void) {
+    @autoreleasepool {
+        if (!BPPShouldActivateInCurrentProcess()) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BPPInstallPlugin();
+        });
     }
-    return 0;
 }

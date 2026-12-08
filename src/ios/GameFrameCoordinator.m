@@ -399,9 +399,10 @@ static BOOL InstallCanvasCallback(void) {
     if (self.started) return;
     self.started = YES;
     sharedFrameCoordinator = self;
-    [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(NSTimer *timer) {
+    NSTimer *timer = [NSTimer timerWithTimeInterval:0.10 repeats:YES block:^(NSTimer *t) {
         [self tickFromCanvas:NO];
     }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
 }
 
 - (Object *)cachedObjectInSlot:(GCHandle *)slot

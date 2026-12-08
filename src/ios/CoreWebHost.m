@@ -1,5 +1,6 @@
 #import "CoreWebHost.h"
 #import "CatalogServer.h"
+#import "PluginBundle.h"
 #import <os/log.h>
 
 NSNotificationName const BPPWebHostDidResetNotification = @"BPPWebHostDidResetNotification";
@@ -19,7 +20,7 @@ static UIImage *PlateImage(NSString *name) {
     dispatch_once(&onceToken, ^{ cache = [NSMutableDictionary dictionary]; });
     UIImage *cached = cache[name];
     if (cached) return cached;
-    NSString *path = [NSBundle.mainBundle pathForResource:name ofType:@"png" inDirectory:@"BPPCatalog/art"];
+    NSString *path = BPPResourcePath([NSString stringWithFormat:@"art/%@.png", name]);
     UIImage *raw = path ? [UIImage imageWithContentsOfFile:path] : nil;
     if (!raw || !raw.CGImage) return nil;
     UIImage *scaled = [UIImage imageWithCGImage:raw.CGImage scale:40.0 / 7.0 orientation:UIImageOrientationUp];
@@ -119,7 +120,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 
 - (instancetype)init {
     if ((self = [super init])) {
-        NSString *directory = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"BPPCatalog"];
+        NSString *directory = BPPResourceDirectory();
         _server = [[CatalogServer alloc] initWithDirectory:directory];
         _hostURL = [NSURL URLWithString:@"host.html" relativeToURL:_server.pageURL].absoluteURL;
         _dataStore = WKWebsiteDataStore.nonPersistentDataStore;

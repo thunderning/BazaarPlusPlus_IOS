@@ -1,0 +1,289 @@
+"""Build the standalone arm64 BazaarPlusPlus.dylib + BPPCatalog.bundle plugin package."""
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from macho_inject import verify_dylib
+from panel_manifest import STAMP, digest, verify
+
+ROOT = Path(__file__).resolve().parents[1]
+DYLIB_INSTALL_NAME = "@rpath/BazaarPlusPlus.dylib"
+
+C_SOURCES = ("UnityRuntimeCache.c", "GameFrameSchedule.c")
+OBJC_SOURCES = (
+    "Launcher.m",
+    "PluginBundle.m",
+    "CoreWebHost.m",
+    "CatalogServer.m",
+    "GameCatalog.m",
+    "CatalogArtwork.m",
+    "UnityRuntime.m",
+    "GameFrameCoordinator.m",
+    "GameEncounters.m",
+    "ItemPreviewView.m",
+    "CombatStatus.m",
+    "CombatClockView.m",
+)
+
+INSTALL_GUIDE = """# BazaarPlusPlus iOS 插件包 v{version} 安装说明
+
+本插件包**不包含《The Bazaar》游戏本体**，可与任意干净脱壳版《The Bazaar》IPA 配合使用，也支持游戏小更新后直接沿用。
+
+## 方式一：LiveContainer 独立插件模式（推荐）
+
+无需每次重打包游戏 IPA，游戏更新脱壳包后可直接替换游戏且保留插件与存档：
+
+1. 在手机侧载安装 **LiveContainer**（推荐配合 SideStore 免电脑续签）。
+2. 将干净脱壳版《The Bazaar》`.ipa` 导入 LiveContainer。
+3. 在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将本包内的两个条目一并放入该文件夹：
+   - `BazaarPlusPlus.dylib`
+   - `BPPCatalog.bundle`
+4. 在 Apps 列表长按《The Bazaar》→ **Settings** → **Tweak Folder** 选择刚才创建的 `BazaarPlusPlus` 文件夹，启动游戏即可。
+
+## 方式二：原脱壳 IPA + 插件包一键注入（Windows / macOS）
+
+适合使用 Sideloadly / AltStore / SideStore / Feather 等直接安装独立游戏图标的用户（无需 Xcode / LLVM）：
+
+1. 确认本机已安装 **Python 3.10+**。
+2. Windows 用户可直接把干净脱壳版 `.ipa` 拖到 `inject_ipa.bat` 上；或在命令行执行：
+   ```bash
+   python -B inject_ipa.py <你的干净脱壳游戏.ipa>
+   ```
+3. 脚本会在原 `.ipa` 同目录生成已注入插件的 `<原文件名>-BPP-v{version}.ipa` 并完成全量校验，使用你的侧载工具签名安装即可。
+
+## 方式三：签名器直接注入
+
+- **Sideloadly / ESign / Feather**：打开干净脱壳游戏 `.ipa`，开启 Tweak 注入，同时添加本包内的 `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle` 后签名安装。
+- **TrollFools（仅支持 iOS 14.0 – 17.0）**：直接在手机端选择游戏注入 `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle`。
+"""
+
+WINDOWS_BAT = r"""@echo off
+setlocal
+if "%~1"=="" (
+    echo 用法: 将干净脱壳版 The Bazaar .ipa 文件拖到此脚本上，或在命令行执行:
+    echo   inject_ipa.bat ^<path\to\TheBazaar.ipa^>
+    pause
+    exit /b 1
+)
+python -B "%~dp0inject_ipa.py" "%~1"
+if errorlevel 1 (
+    echo.
+    echo 注入失败，请检查上方错误信息。
+    pause
+    exit /b %errorlevel%
+)
+echo.
+echo 注入成功！输出文件已生成在原 IPA 同目录。
+pause
+"""
+
+
+def read_plugin_version():
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
+        raise ValueError(f"Invalid VERSION format: {version!r}")
+    return version
+
+
+def build_dylib(sdk, llvm, stage, min_ios, sdk_version, marker):
+    objects = []
+    for filename in C_SOURCES:
+        obj = stage / (filename + ".o")
+        subprocess.run([
+            str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{min_ios}",
+            "-isysroot", str(sdk), "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror",
+            "-Wno-unused-parameter", "-c", str(ROOT / "src/ios" / filename),
+            "-o", str(obj),
+        ], check=True)
+        objects.append(str(obj))
+    for filename in OBJC_SOURCES:
+        obj = stage / (filename + ".o")
+        subprocess.run([
+            str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{min_ios}",
+            "-isysroot", str(sdk), "-fobjc-arc", "-fblocks", "-Os", "-Wall", "-Wextra", "-Werror",
+            "-Wno-unused-parameter", f'-DBPP_BUILD_MARKER="{marker}"', "-c", str(ROOT / "src/ios" / filename),
+            "-o", str(obj),
+        ], check=True)
+        objects.append(str(obj))
+
+    out = stage / "BazaarPlusPlus.dylib"
+    subprocess.run([
+        str(llvm / "ld64.lld.exe"), "-dylib", "-arch", "arm64", "-platform_version", "ios", min_ios, sdk_version,
+        "-syslibroot", str(sdk), "-install_name", DYLIB_INSTALL_NAME, "-headerpad_max_install_names",
+        "-framework", "Foundation", "-framework", "UIKit", "-framework", "WebKit",
+        "-framework", "QuartzCore", "-framework", "CoreGraphics",
+        "-lSystem", "-lobjc", "-lsqlite3", "-adhoc_codesign", "-o", str(out), *objects,
+    ], check=True)
+    binary = out.read_bytes()
+    verify_dylib(binary, expected_install_name=DYLIB_INSTALL_NAME, expected_marker=marker)
+    return binary
+
+
+def validate_panel(panel):
+    framework = panel / "_framework"
+    for required in (
+        panel / "index.html", panel / "app.mjs", panel / "catalog-panel.mjs", panel / "catalog-close.js",
+        panel / "catalog.json", panel / "catalog-shortcut.png",
+        panel / "host.html", panel / "host.mjs", panel / "core-runtime.mjs",
+        panel / "encounter-core.html", panel / "encounter-core.mjs", panel / "encounter-client.mjs",
+        panel / "card-art.mjs",
+        panel / "ten-win.html", panel / "ten-win.mjs", panel / "ten-win-panel.mjs", panel / "ten-win.css",
+        panel / "ten-win-shortcut.png", panel / "ten-win-close.js",
+        panel / "art/control-normal.png", panel / "art/control-selected.png",
+        panel / "ten-win-builds.json", framework / "dotnet.js",
+    ):
+        if not required.is_file():
+            raise FileNotFoundError(required)
+    if not any(framework.glob("BazaarPlusPlus.Core*")) or not any(framework.glob("CatalogCore*")):
+        raise ValueError("Shared Core and iOS bridge must both be present")
+    catalog_path = panel / "catalog.json"
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    for card in catalog["cards"]:
+        if not (panel / card["art"]).is_file():
+            raise FileNotFoundError(card["art"])
+    inputs = verify(panel)
+    corpus_path = panel / "ten-win-builds.json"
+    corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
+    if (corpus["kind"], corpus["schema_version"]) != ("ten_win_builds", 2):
+        raise ValueError("Unsupported ten-win corpus")
+    return inputs, catalog, corpus
+
+
+def build_plugin(sdk, llvm, panel, output_dir, min_ios="15.0.0", sdk_version="26.2.0"):
+    version = read_plugin_version()
+    panel = panel.resolve()
+    sdk = sdk.resolve()
+    llvm = llvm.resolve()
+    output_dir = output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    inputs, catalog, corpus = validate_panel(panel)
+    source_revision = inputs["sourceRevision"]
+    catalog_hash = inputs["files"]["catalog.json"]
+    corpus_hash = inputs["files"]["ten-win-builds.json"]
+    marker = f"bpp-ios-{version}-{source_revision[:9]}-{catalog_hash[:9]}-{corpus_hash[:9]}"
+    if not re.fullmatch(r"[a-z0-9.-]+", marker):
+        raise ValueError(f"Invalid build marker: {marker}")
+
+    plugin_name = f"BazaarPlusPlus-iOS-v{version}-plugin"
+    plugin_dir = output_dir / plugin_name
+    zip_path = output_dir / f"{plugin_name}.zip"
+    build_json_path = output_dir / f"{plugin_name}.build.json"
+    if plugin_dir.exists():
+        shutil.rmtree(plugin_dir)
+    if zip_path.exists():
+        zip_path.unlink()
+
+    with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
+        stage = Path(temporary)
+        dylib_bytes = build_dylib(sdk, llvm, stage, min_ios, sdk_version, marker)
+
+        staged_plugin = stage / plugin_name
+        staged_plugin.mkdir(parents=True)
+        dylib_out = staged_plugin / "BazaarPlusPlus.dylib"
+        dylib_out.write_bytes(dylib_bytes)
+
+        bundle_dir = staged_plugin / "BPPCatalog.bundle"
+        bundle_dir.mkdir()
+        for rel in inputs["files"]:
+            src = panel / rel
+            dst = bundle_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        shutil.copy2(panel / STAMP, bundle_dir / STAMP)
+
+        bundle_manifest = {
+            "version": version,
+            "build": marker,
+            "sourceRevision": source_revision,
+            "coreRevision": inputs["coreRevision"],
+            "catalogSha256": catalog_hash,
+            "tenWinCorpus": {
+                "sha256": corpus_hash,
+                "generatedAt": corpus["generated_at"],
+                "window": corpus["window"],
+                "buildCount": sum(len(hero["builds"]) for hero in corpus["heroes"].values()),
+            },
+            "catalogSource": "game-cache-with-bundled-fallback",
+            "encounterSource": "game-cache",
+            "artworkSource": "unity-addressables-with-bundled-fallback",
+            "addressablesCatalog": catalog["catalogHash"],
+            "cards": len(catalog["cards"]),
+            "excludedWithoutArt": catalog["excludedWithoutArt"],
+            "gameDataSha256": catalog["gameDataSha256"],
+            "translationSha256": catalog["translationSha256"],
+        }
+        (bundle_dir / "build.json").write_text(json.dumps(bundle_manifest, indent=2), encoding="utf-8")
+
+        shutil.copy2(ROOT / "scripts/inject_ipa.py", staged_plugin / "inject_ipa.py")
+        shutil.copy2(ROOT / "scripts/macho_inject.py", staged_plugin / "macho_inject.py")
+        (staged_plugin / "inject_ipa.bat").write_text(WINDOWS_BAT, encoding="utf-8", newline="\r\n")
+        (staged_plugin / "INSTALL.md").write_text(INSTALL_GUIDE.format(version=version), encoding="utf-8")
+
+        dylib_sha256 = digest(dylib_out)
+        bundle_files = {
+            p.relative_to(bundle_dir).as_posix(): digest(p)
+            for p in sorted(bundle_dir.rglob("*")) if p.is_file()
+        }
+        plugin_meta = {
+            "name": "BazaarPlusPlus",
+            "version": version,
+            "build": marker,
+            "minIOS": min_ios,
+            "sdkVersion": sdk_version,
+            "dylib": "BazaarPlusPlus.dylib",
+            "dylibInstallName": DYLIB_INSTALL_NAME,
+            "dylibBytes": len(dylib_bytes),
+            "dylibSha256": dylib_sha256,
+            "bundle": "BPPCatalog.bundle",
+            "bundleFileCount": len(bundle_files),
+            "sourceRevision": source_revision,
+            "coreRevision": inputs["coreRevision"],
+            "bundleManifest": bundle_manifest,
+        }
+        (staged_plugin / "plugin.json").write_text(json.dumps(plugin_meta, indent=2), encoding="utf-8")
+
+        staged_zip = stage / f"{plugin_name}.zip"
+        with ZipFile(staged_zip, "w", ZIP_DEFLATED, compresslevel=6) as archive:
+            for file_path in sorted(staged_plugin.rglob("*")):
+                if file_path.is_file():
+                    archive.write(file_path, file_path.relative_to(staged_plugin).as_posix())
+        if ZipFile(staged_zip).testzip():
+            raise ValueError("Plugin ZIP integrity check failed")
+
+        shutil.move(str(staged_plugin), str(plugin_dir))
+        staged_zip.rename(zip_path)
+
+    build_record = {
+        **plugin_meta,
+        "pluginDir": str(plugin_dir),
+        "zipPath": str(zip_path),
+        "zipBytes": zip_path.stat().st_size,
+        "zipSha256": digest(zip_path),
+    }
+    build_json_path.write_text(json.dumps(build_record, indent=2), encoding="utf-8")
+    return build_record
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sdk", type=Path)
+    parser.add_argument("llvm", type=Path)
+    parser.add_argument("panel", type=Path)
+    parser.add_argument("output_dir", type=Path)
+    parser.add_argument("--min-ios", default="15.0.0")
+    parser.add_argument("--sdk-version", default="26.2.0")
+    args = parser.parse_args()
+    record = build_plugin(args.sdk, args.llvm, args.panel, args.output_dir,
+                          min_ios=args.min_ios, sdk_version=args.sdk_version)
+    print(json.dumps(record, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()
