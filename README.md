@@ -16,13 +16,13 @@
 1. **方式一：LiveContainer 独立插件模式（推荐）**
    - 在 LiveContainer 导入任意干净脱壳版《The Bazaar》IPA；
    - 在 **Tweaks** 中新建插件目录（如 `BazaarPlusPlus`），放入 `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle`，并在游戏设置中选择该 Tweak 目录即可加载。后续游戏小版本更新可直接替换脱壳 IPA 而保留插件与存档。
-2. **方式二：原脱壳 IPA + 插件包一键注入（Windows / macOS，无需 Xcode / LLVM）**
-   - 解压 `BazaarPlusPlus-iOS-v0.5.0-plugin.zip`，运行：
+2. **方式二：图形化注入工具（Windows / macOS，无需 Xcode / LLVM）**
+   - 解压 `BazaarPlusPlus-iOS-v0.5.0-plugin.zip`，双击 **`BPP-Injector.bat`**（或执行 `python -B inject_ipa_gui.py`）打开图形界面 → 点击「选择 IPA...」选中干净脱壳游戏包 → 点击「开始注入」；
+   - 命令行用户也可执行：
      ```powershell
      python -B inject_ipa.py <干净脱壳游戏.ipa>
      ```
-     （Windows 也可直接将干净脱壳 `.ipa` 拖到 `inject_ipa.bat` 上）
-   - 脚本自动向游戏主程序写入 `LC_LOAD_DYLIB`、重算 ad-hoc 代码签名，并放入 `Frameworks/BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle`，输出可直接侧载安装的 `.ipa`。
+   - 工具自动向游戏主程序写入 `LC_LOAD_DYLIB`、重算 ad-hoc 代码签名，并放入 `Frameworks/BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle`，输出可直接侧载安装的 `.ipa`。
 3. **方式三：Sideloadly / ESign / Feather / TrollFools 注入**
    - 直接在签名器或 TrollFools（iOS 14.0 – 17.0）中同时选择 `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle` 注入干净游戏本体。
 
@@ -42,8 +42,8 @@
 - `src/SharedCatalog/`（2 个文件）：`SharedCatalog.csproj`、`CatalogUnicode.cs`，按固定版本引用上游 `BazaarPlusPlus.Core`（见 `src/CatalogCore/upstream-revision.txt`：`7b58e6a1481b0a9c164b657a70e93b974a1dfe9b`），构建时通过 `scripts/adapt_wasm_search.py` 适配浏览器 NFKC 调用。
 - `src/CatalogCore/`（8 个文件）：`CatalogCore.csproj`、`Program.cs`、`Encounters.cs`、`ItemPreviews.cs`、`TenWin.cs`、`JsonContext.cs`、`Linker.xml`、`upstream-revision.txt`，编译为浏览器 WASM 并向面板暴露图鉴、事件、预览与十胜推荐接口。
 - `src/panel/`（18 个文件）：打入 `BPPCatalog.bundle/` 的 WebKit 前端资源（`host.html` / `host.mjs` / `core-runtime.mjs`、图鉴 `index.html` / `app.mjs` / `catalog-panel.mjs` / `panel.css` / `catalog-data.mjs` / `card-art.mjs` / `catalog-close.js`、十胜 `ten-win.html` / `ten-win.mjs` / `ten-win-panel.mjs` / `ten-win.css` / `ten-win-close.js`，以及测试壳 `encounter-core.html` / `encounter-core.mjs` / `encounter-client.mjs`）。
-- `scripts/`（11 个文件）：构建、导出、注入与回归脚本（`prepare_panel.ps1`、`export_catalog.py`、`project_catalog.mjs`、`adapt_wasm_search.py`、`panel_manifest.py`、`macho_inject.py`、`build_plugin.py`、`inject_ipa.py`、`package_ipa.py`、`preview_live_catalog.py`、`smoke.mjs`）。
-- `tests/`：纯 C 原生核测试（`tests/native/test_runtime_and_frame.c`）、Node 图鉴投影测试（`tests/catalog-data.test.mjs`）与 Python Mach-O 注入测试（`tests/test_macho_inject.py`）。
+- `scripts/`（12 个文件）：构建、导出、注入（含 GUI）与回归脚本（`prepare_panel.ps1`、`export_catalog.py`、`project_catalog.mjs`、`adapt_wasm_search.py`、`panel_manifest.py`、`macho_inject.py`、`build_plugin.py`、`inject_ipa.py`、`inject_ipa_gui.py`、`package_ipa.py`、`preview_live_catalog.py`、`smoke.mjs`）。
+- `tests/`：纯 C 原生核测试（`tests/native/test_runtime_and_frame.c`）、Node 图鉴投影测试（`tests/catalog-data.test.mjs`）、Python Mach-O 注入测试（`tests/test_macho_inject.py`）与 GUI/进度注入测试（`tests/test_inject_gui.py`）。
 
 ### 文档与规范
 

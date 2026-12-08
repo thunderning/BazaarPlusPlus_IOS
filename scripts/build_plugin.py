@@ -46,16 +46,19 @@ INSTALL_GUIDE = """# BazaarPlusPlus iOS 插件包 v{version} 安装说明
    - `BPPCatalog.bundle`
 4. 在 Apps 列表长按《The Bazaar》→ **Settings** → **Tweak Folder** 选择刚才创建的 `BazaarPlusPlus` 文件夹，启动游戏即可。
 
-## 方式二：原脱壳 IPA + 插件包一键注入（Windows / macOS）
+## 方式二：原脱壳 IPA + 图形化注入工具（Windows / macOS，推荐桌面用户）
 
 适合使用 Sideloadly / AltStore / SideStore / Feather 等直接安装独立游戏图标的用户（无需 Xcode / LLVM）：
 
 1. 确认本机已安装 **Python 3.10+**。
-2. Windows 用户可直接把干净脱壳版 `.ipa` 拖到 `inject_ipa.bat` 上；或在命令行执行：
+2. **Windows 用户**：直接双击插件目录内的 **`BPP-Injector.bat`**（或把原版 `.ipa` 拖到上面）打开图形界面 → 点击「选择 IPA...」选中干净脱壳游戏包 → 点击「开始注入」。
+   **macOS / 命令行用户**：也可在终端执行图形界面或命令行脚本：
    ```bash
-   python -B inject_ipa.py <你的干净脱壳游戏.ipa>
+   python3 -B inject_ipa_gui.py
+   # 或命令行：
+   python3 -B inject_ipa.py <你的干净脱壳游戏.ipa>
    ```
-3. 脚本会在原 `.ipa` 同目录生成已注入插件的 `<原文件名>-BPP-v{version}.ipa` 并完成全量校验，使用你的侧载工具签名安装即可。
+3. 工具会自动在原 `.ipa` 同目录生成已注入插件的 `<原文件名>-BPP-v{version}.ipa` 并完成全量校验，完成后点击「打开所在文件夹」使用你的侧载工具签名安装即可。
 
 ## 方式三：签名器直接注入
 
@@ -65,22 +68,29 @@ INSTALL_GUIDE = """# BazaarPlusPlus iOS 插件包 v{version} 安装说明
 
 WINDOWS_BAT = r"""@echo off
 setlocal
-if "%~1"=="" (
-    echo 用法: 将干净脱壳版 The Bazaar .ipa 文件拖到此脚本上，或在命令行执行:
-    echo   inject_ipa.bat ^<path\to\TheBazaar.ipa^>
-    pause
-    exit /b 1
+where pythonw >nul 2>nul
+if %errorlevel%==0 (
+    if "%~1"=="" (
+        start "" pythonw -B "%~dp0inject_ipa_gui.py"
+    ) else (
+        start "" pythonw -B "%~dp0inject_ipa_gui.py" "%~1"
+    )
+    exit /b 0
 )
-python -B "%~dp0inject_ipa.py" "%~1"
-if errorlevel 1 (
-    echo.
-    echo 注入失败，请检查上方错误信息。
-    pause
+where python >nul 2>nul
+if %errorlevel%==0 (
+    if "%~1"=="" (
+        python -B "%~dp0inject_ipa_gui.py"
+    ) else (
+        python -B "%~dp0inject_ipa_gui.py" "%~1"
+    )
+    if errorlevel 1 pause
     exit /b %errorlevel%
 )
-echo.
-echo 注入成功！输出文件已生成在原 IPA 同目录。
+chcp 65001 >nul
+echo 未检测到 Python 3。请先安装 Python 3.10+ 后再双击运行 BPP-Injector.bat。
 pause
+exit /b 1
 """
 
 
@@ -222,8 +232,9 @@ def build_plugin(sdk, llvm, panel, output_dir, min_ios="15.0.0", sdk_version="26
         (bundle_dir / "build.json").write_text(json.dumps(bundle_manifest, indent=2), encoding="utf-8")
 
         shutil.copy2(ROOT / "scripts/inject_ipa.py", staged_plugin / "inject_ipa.py")
+        shutil.copy2(ROOT / "scripts/inject_ipa_gui.py", staged_plugin / "inject_ipa_gui.py")
         shutil.copy2(ROOT / "scripts/macho_inject.py", staged_plugin / "macho_inject.py")
-        (staged_plugin / "inject_ipa.bat").write_text(WINDOWS_BAT, encoding="utf-8", newline="\r\n")
+        (staged_plugin / "BPP-Injector.bat").write_text(WINDOWS_BAT, encoding="utf-8", newline="\r\n")
         (staged_plugin / "INSTALL.md").write_text(INSTALL_GUIDE.format(version=version), encoding="utf-8")
 
         dylib_sha256 = digest(dylib_out)

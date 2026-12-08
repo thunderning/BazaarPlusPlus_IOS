@@ -9,7 +9,7 @@
 | 游戏输入 | 根目录干净脱壳基准 IPA（如 `1.0.10 / 13334`）。仅用于提取基准卡图/构建 `BPPCatalog.bundle` 与测试注入，不随插件包分发。 |
 | 工具链 | Windows 本机 Python 3.12.10、Node.js 24.21.0、.NET 10 SDK（`%LOCALAPPDATA%/NS Port Builder/tools/dotnet-10.0.403/dotnet.exe`）。iPhoneOS 27.2 SDK 与 LLVM `llvm-mingw-20261020` 位于 `%LOCALAPPDATA%/NS Port Builder`，用于编译独立 `BazaarPlusPlus.dylib`。 |
 | 图鉴输入 | 本机游戏缓存 `GameData.db` 与 `translations/zh-CN.bytes`，以及带 `.git` 的上游仓库检出（如 `D:/BazaarPlusPlus-upstream`，须匹配 `src/CatalogCore/upstream-revision.txt`）。 |
-| 用户侧注入工具 | `scripts/inject_ipa.py` 与 `scripts/macho_inject.py`（纯 Python 标准库），在用户电脑上无需 Xcode/LLVM/SDK 即可将独立插件包注入任意干净脱壳《The Bazaar》IPA。 |
+| 用户侧注入工具 | `scripts/inject_ipa_gui.py`、`scripts/inject_ipa.py` 与 `scripts/macho_inject.py`（纯 Python 标准库），在用户电脑上无需 Xcode/LLVM/SDK 即可通过图形界面或命令行将独立插件包注入任意干净脱壳《The Bazaar》IPA。 |
 
 ## 构建和校验顺序
 
@@ -22,7 +22,7 @@
 4. **构建独立插件包（`scripts/build_plugin.py`）。**
    - 将 `src/ios/` 全部 C / Objective-C 模块编译链接为 arm64 动态库 `BazaarPlusPlus.dylib`（`-dylib -install_name @rpath/BazaarPlusPlus.dylib -adhoc_codesign`）；
    - 通过 `macho_inject.verify_dylib()` 校验 Mach-O 类型、安装名、ad-hoc 签名、零非系统库依赖与构建标记；
-   - 组装 `BazaarPlusPlus-iOS-v<VERSION>-plugin/`、`BazaarPlusPlus-iOS-v<VERSION>-plugin.zip` 与 `.build.json`（包含 `BazaarPlusPlus.dylib`、`BPPCatalog.bundle/`、`plugin.json`、`inject_ipa.py`、`macho_inject.py`、`inject_ipa.bat` 与 `INSTALL.md`）。
+   - 组装 `BazaarPlusPlus-iOS-v<VERSION>-plugin/`、`BazaarPlusPlus-iOS-v<VERSION>-plugin.zip` 与 `.build.json`（包含 `BazaarPlusPlus.dylib`、`BPPCatalog.bundle/`、`plugin.json`、`inject_ipa_gui.py`、`inject_ipa.py`、`macho_inject.py`、`BPP-Injector.bat` 与 `INSTALL.md`）。
 5. **注入与 IPA 校验（`scripts/inject_ipa.py` 或兼容包装 `scripts/package_ipa.py`）。**
    - 校验目标 IPA 的 `CFBundleIdentifier` 与 `UnityFramework.framework`，确认主程序未加密（`cryptid == 0`）且未重复注入；
    - 向原主程序写入 `LC_LOAD_DYLIB`（`@rpath/BazaarPlusPlus.dylib`）并按 Apple Mach-O 规范重写 SHA-256 ad-hoc 代码签名，将 `BazaarPlusPlus.dylib` 放入 `Frameworks/`、`BPPCatalog.bundle/` 放入 `.app/` 根目录；

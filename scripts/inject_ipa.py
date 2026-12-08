@@ -67,11 +67,50 @@ def detect_app_prefix(namelist):
     return candidates[0]
 
 
-def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=False):
+def read_plugin_meta(plugin_path):
+    """Read plugin.json from a plugin directory or .zip without full extraction."""
+    plugin_path = Path(plugin_path).resolve()
+    if plugin_path.is_dir():
+        for candidate in [plugin_path, *[p for p in plugin_path.iterdir() if p.is_dir()]]:
+            meta_file = candidate / "plugin.json"
+            if meta_file.is_file():
+                return json.loads(meta_file.read_text(encoding="utf-8"))
+        return {}
+    if plugin_path.is_file() and plugin_path.suffix.lower() == ".zip":
+        with ZipFile(plugin_path) as archive:
+            for name in archive.namelist():
+                if name == "plugin.json" or (name.endswith("/plugin.json") and name.count("/") == 1):
+                    return json.loads(archive.read(name).decode("utf-8"))
+        return {}
+    return {}
+
+
+def default_output_path(stock_ipa, plugin_source):
+    stock_path = Path(stock_ipa).resolve()
+    version = read_plugin_meta(plugin_source).get("version", "custom")
+    return stock_path.with_name(f"{stock_path.stem}-BPP-v{version}.ipa")
+
+
+def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=False,
+               overwrite=False, progress=None):
     stock_ipa = Path(stock_ipa).resolve()
     if not stock_ipa.is_file():
         raise FileNotFoundError(stock_ipa)
 
+    last_fraction = -1.0
+    last_message = None
+
+    def report(fraction, message, force=False):
+        nonlocal last_fraction, last_message
+        if progress is None:
+            return
+        clamped = max(0.0, min(1.0, float(fraction)))
+        if force or message != last_message or clamped - last_fraction >= 0.005 or clamped >= 1.0:
+            last_fraction = clamped
+            last_message = message
+            progress(clamped, message)
+
+    report(0.02, "正在校验插件包与原版脱壳 IPA...", force=True)
     with open_plugin_source(Path(plugin_source)) as plugin_dir:
         meta_path = plugin_dir / "plugin.json"
         plugin_meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
@@ -80,8 +119,10 @@ def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=Fa
             output_ipa = stock_ipa.with_name(f"{stock_ipa.stem}-BPP-v{version}.ipa")
         else:
             output_ipa = Path(output_ipa).resolve()
-        if output_ipa.exists():
+        if output_ipa.exists() and not overwrite:
             raise FileExistsError(output_ipa)
+        if output_ipa == stock_ipa:
+            raise ValueError("输出路径不能与原版脱壳 IPA 相同")
         output_ipa.parent.mkdir(parents=True, exist_ok=True)
 
         dylib_path = plugin_dir / "BazaarPlusPlus.dylib"
@@ -108,6 +149,7 @@ def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=Fa
                 if any(entry == forbidden or entry.startswith(forbidden) for entry in names):
                     raise ValueError(f"输入 IPA 已包含插件文件（{forbidden}），请提供干净的原版脱壳 IPA。")
 
+            report(0.05, "正在向主程序写入插件加载命令并签名...", force=True)
             main_rel = app_prefix + info["CFBundleExecutable"]
             patched_main = inject_load_dylib(
                 stock.read(main_rel),
@@ -122,6 +164,15 @@ def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=Fa
                     rel = item.relative_to(bundle_dir).as_posix()
                     added_files[f"{app_prefix}{BUNDLE_DIR_NAME}/{rel}"] = item
 
+            total_write_bytes = max(
+                sum(entry.file_size for entry in stock.infolist())
+                + sum(path.stat().st_size for path in added_files.values()),
+                1,
+            )
+            written_bytes = 0
+            chunk_size = 4 * 1024 * 1024
+
+            report(0.08, "正在写入游戏资源与插件包...", force=True)
             with tempfile.TemporaryDirectory(dir=output_ipa.parent) as temporary:
                 stage_ipa = Path(temporary) / "injected.ipa"
                 with ZipFile(stage_ipa, "w", allowZip64=True) as archive:
@@ -131,16 +182,28 @@ def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=Fa
                         entry._compresslevel = 1
                         if entry.filename == main_rel:
                             archive.writestr(entry, patched_main, compresslevel=1)
+                            written_bytes += original.file_size
+                            report(0.08 + 0.64 * (written_bytes / total_write_bytes), "正在写入游戏资源与插件包...")
                         else:
                             with stock.open(original) as reader, archive.open(entry, "w") as writer:
-                                shutil.copyfileobj(reader, writer, 4 * 1024 * 1024)
+                                while True:
+                                    chunk = reader.read(chunk_size)
+                                    if not chunk:
+                                        break
+                                    writer.write(chunk)
+                                    written_bytes += len(chunk)
+                                    report(0.08 + 0.64 * (written_bytes / total_write_bytes), "正在写入游戏资源与插件包...")
                     for archive_name, local_path in added_files.items():
                         archive.write(local_path, archive_name, ZIP_DEFLATED, compresslevel=1)
+                        written_bytes += local_path.stat().st_size
+                        report(0.08 + 0.64 * (written_bytes / total_write_bytes), "正在写入游戏资源与插件包...")
 
+                report(0.74, "正在校验输出 IPA ZIP 完整性...", force=True)
                 with ZipFile(stage_ipa) as archive:
                     expected_names = names + list(added_files)
                     if archive.namelist() != expected_names or archive.testzip():
                         raise ValueError("输出 IPA ZIP 完整性校验失败")
+                    report(0.86, "正在校验原版资源与新增插件 SHA-256...", force=True)
                     for original in stock.infolist():
                         if original.filename == main_rel:
                             continue
@@ -153,12 +216,15 @@ def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=Fa
                     main_info = parse_macho(verified_main)
                     if DYLIB_INSTALL_NAME not in main_info["dylibs"] or not main_info["code_signature"]:
                         raise ValueError("注入后的主程序缺少 dylib 加载命令或代码签名")
-                    for archive_name, local_path in added_files.items():
+                    total_added = max(len(added_files), 1)
+                    for idx, (archive_name, local_path) in enumerate(added_files.items(), 1):
                         with archive.open(archive_name) as payload:
                             if hashlib.file_digest(payload, "sha256").hexdigest() != file_sha256(local_path):
                                 raise ValueError(f"写入文件校验失败: {archive_name}")
+                        report(0.86 + 0.11 * (idx / total_added), "正在校验原版资源与新增插件 SHA-256...")
 
-                stage_ipa.rename(output_ipa)
+                report(0.98, "正在生成构建记录...", force=True)
+                stage_ipa.replace(output_ipa)
 
             record = {
                 "gameBundleId": bundle_id,
@@ -174,6 +240,7 @@ def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=Fa
                 "sha256": file_sha256(output_ipa),
             }
             output_ipa.with_suffix(".build.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+            report(1.0, "注入完成", force=True)
             return record
 
 
@@ -193,13 +260,21 @@ def main():
                         help="输出 .ipa 路径（默认输出到原 IPA 同目录）")
     parser.add_argument("--allow-any-bundle-id", action="store_true",
                         help="允许非 com.playthebazaar.TheBazaar 的 Bundle ID")
+    parser.add_argument("--overwrite", action="store_true",
+                        help="覆盖已存在的输出 .ipa")
     args = parser.parse_args()
 
     plugin = args.plugin or resolve_default_plugin()
     if plugin is None:
         parser.error("请提供插件目录或 .zip 路径（脚本当前目录未找到 BazaarPlusPlus.dylib + BPPCatalog.bundle）")
 
-    record = inject_ipa(args.stock_ipa, plugin, args.output, allow_any_bundle_id=args.allow_any_bundle_id)
+    record = inject_ipa(
+        args.stock_ipa,
+        plugin,
+        args.output,
+        allow_any_bundle_id=args.allow_any_bundle_id,
+        overwrite=args.overwrite,
+    )
     print(json.dumps(record, indent=2), flush=True)
 
 
