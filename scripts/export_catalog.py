@@ -126,16 +126,39 @@ def export_shortcut(source, upstream, output):
         if name.endswith(suffixes):
             environment.load_file(source.read(name), name=PurePosixPath(name).name)
     sprites = {obj.peek_name(): obj for obj in environment.objects if obj.type.name == "Sprite"}
-    button = Image.new("RGBA", (128, 128))
-    for name in ("Btn_Rnd_Center_Trans_Active_TUI", "Btn_Rnd_Frame_TUI"):
-        image = sprites[name].read().image.convert("RGBA").resize(button.size, Image.Resampling.LANCZOS)
-        button.alpha_composite(image)
+    size = (128, 128)
+    frame_raw = sprites["Btn_Rnd_Frame_TUI"].read().image.convert("RGBA")
+    scale = min(size[0] / frame_raw.width, size[1] / frame_raw.height)
+    frame_scaled = frame_raw.resize(
+        (round(frame_raw.width * scale), round(frame_raw.height * scale)),
+        Image.Resampling.LANCZOS,
+    )
+    frame = Image.new("RGBA", size)
+    frame.alpha_composite(
+        frame_scaled,
+        ((size[0] - frame_scaled.width) // 2, (size[1] - frame_scaled.height) // 2),
+    )
+    opening = frame.getchannel("A").point(lambda value: 0 if value < 128 else 255)
+    ImageDraw.floodfill(opening, (size[0] // 2, size[1] // 2), 128)
+    opening = opening.point(lambda value: 255 if value == 128 else 0)
+    bounds = opening.getbbox()
+    if not bounds or bounds[0] == 0 or bounds[1] == 0 or bounds[2] == size[0] or bounds[3] == size[1]:
+        raise ValueError("Native round button frame opening meets its outer edge")
+    diameter = max(bounds[2] - bounds[0], bounds[3] - bounds[1]) + 6
+    cx = (bounds[0] + bounds[2]) / 2
+    cy = (bounds[1] + bounds[3]) / 2
+    center = sprites["Btn_Rnd_Center_Trans_Active_TUI"].read().image.convert("RGBA").resize(
+        (diameter, diameter), Image.Resampling.LANCZOS
+    )
+    button = Image.new("RGBA", size)
+    button.alpha_composite(center, (round(cx - diameter / 2), round(cy - diameter / 2)))
+    button.alpha_composite(frame)
     for shortcut, name in (("catalog", "collection-panel"), ("ten-win", "ten-win-builds")):
         icon = subprocess.check_output(["git", "-C", str(upstream), "show", f"HEAD:{DOCK_ART}/{name}-icon.png"])
         glyph = Image.open(io.BytesIO(icon)).convert("RGBA")
         glyph.thumbnail((80, 80), Image.Resampling.LANCZOS)
         composite = button.copy()
-        composite.alpha_composite(glyph, ((button.width - glyph.width) // 2, (button.height - glyph.height) // 2))
+        composite.alpha_composite(glyph, (round(cx - glyph.width / 2), round(cy - glyph.height / 2)))
         composite.save(output / f"{shortcut}-shortcut.png")
 
 
