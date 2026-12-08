@@ -1,88 +1,170 @@
-# BazaarPlusPlus iOS（v0.5.0）
+# BazaarPlusPlus iOS
 
-为 iPhone 版《The Bazaar》（基于 `1.0.10 / 13334` 验收，采用独立动态库解耦架构）提供与 Android / 上游 `BazaarPlusPlus.Core` 对齐的局内辅助功能，包含自研 iOS 原生动态库插件、WebAssembly Core 桥接、独立插件包构建脚本与零编译依赖的原脱壳 IPA 注入工具。
+[![Version](https://img.shields.io/badge/version-0.5.0-6dd9a0?style=flat-square)](VERSION)
+[![License](https://img.shields.io/badge/license-MIT-e8c87a?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-iOS%2015%2B%20arm64-c1875a?style=flat-square)](docs/adr/0003-standalone-dylib-plugin-distribution.md)
 
-## 已完成核心功能
+为 iPhone 版《The Bazaar》打造的独立动态库辅助插件（`BazaarPlusPlus.dylib` + `BPPCatalog.bundle`），通过 iOS 原生 IL2CPP 互操作与 WebAssembly 共享核心，将上游 [BazaarPlusPlus](https://github.com/BazaarPlusPlus/BazaarPlusPlus) 的对局辅助能力带到 iOS 平台。
 
-- **图鉴与卡图热更**：随对局或主菜单入口打开横屏图鉴，只读读取应用内缓存 `GameData.db` 与 `translations/zh-CN.bytes` 并按需从 Unity Addressables 载入卡图，缓存不可用时回退包内数据。
-- **事件与卡牌预览**：支持事件/复合事件详情与奖励展示、卡牌附魔预览与升级预览，并在游戏原生设置面板内提供对应开关。
-- **手选十胜阵容推荐**：结合共享 Core 与 `ten-win-builds.json` 语料库，支持跨棋盘、仓库、商店点选物品查询十胜推荐阵容。
-- **战斗状态栏**：锚定在金币宝箱右侧的纯 UIKit 浮层，提供基于模拟帧的 `m:ss.cc` 停表计时、`0.5× / 0.67× / 1×` 倍速切换、暂停控制以及加载/过场遮罩门控。
+> [!IMPORTANT]
+> - **非官方声明**：本项目为第三方社区移植实现，**并非 [BazaarPlusPlus](https://github.com/BazaarPlusPlus/BazaarPlusPlus) 原作者/官方团队开发或维护**；使用本项目产生的一切问题、故障或风险均与 BPP 原作者无关，遇到 iOS 端问题请勿前往上游仓库反馈或打扰原作者。
+> - 本项目**仅做信息增强与界面辅助，遵循上游 BPP 原生设计（不修改游戏平衡或网络包，战斗状态栏仅做减速、不做加速）**；二次开发与使用请遵守《The Bazaar》官方 [Mod Policy](https://www.playthebazaar.com/mod-policy)。
+> - 发布包与本仓库**不包含《The Bazaar》游戏本体 IPA**。使用前需要具备 **iOS 侧载能力**并**自行获取干净的原生脱壳版 `.ipa`**（推荐 **LiveContainer + SideStore** 组合）。
+> - 由于涉及原生 IPA 脱壳、动态库注入与侧载运行，**无法保证不封号**，请自行权衡风险（**用别怕，怕别用**）。
 
-## 安装与分发方式（v0.5.0）
+---
 
-自 v0.5.0 起，iOS 插件构建为独立的 **`BazaarPlusPlus.dylib` + `BPPCatalog.bundle`**，不再绑定游戏本体 IPA：
+## 核心功能
 
-1. **方式一：LiveContainer 独立插件模式（推荐）**
-   - 在 LiveContainer 导入任意干净脱壳版《The Bazaar》IPA；
-   - 在 **Tweaks** 中新建插件目录（如 `BazaarPlusPlus`），放入 `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle`，并在游戏设置中选择该 Tweak 目录即可加载。后续游戏小版本更新可直接替换脱壳 IPA 而保留插件与存档。
-2. **方式二：图形化注入工具（Windows / macOS，无需 Xcode / LLVM）**
-   - 解压 `BazaarPlusPlus-iOS-v0.5.0-plugin.zip`，双击 **`BPP-Injector.bat`**（或执行 `python -B inject_ipa_gui.py`）打开图形界面 → 点击「选择 IPA...」选中干净脱壳游戏包 → 点击「开始注入」；
-   - 命令行用户也可执行：
-     ```powershell
-     python -B inject_ipa.py <干净脱壳游戏.ipa>
-     ```
-   - 工具自动向游戏主程序写入 `LC_LOAD_DYLIB`、重算 ad-hoc 代码签名，并放入 `Frameworks/BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle`，输出可直接侧载安装的 `.ipa`。
-3. **方式三：Sideloadly / ESign / Feather / TrollFools 注入**
-   - 直接在签名器或 TrollFools（iOS 14.0 – 17.0）中同时选择 `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle` 注入干净游戏本体。
+- **卡牌图鉴与热更新**：在主菜单与对局内均可一键打开横屏图鉴；只读读取游戏沙盒缓存 `Documents/prod/cache/GameData.db` 与 `translations/zh-CN.bytes`（不可用时回退包内快照），并按需从 Unity Addressables 实时载入卡图，支持全角/半角兼容搜索、筛选与多品阶数值对比。
+- **事件与英雄等级预览**：长按事件选项、复合事件或英雄等级徽标时，在游戏原生右侧提示框中追加子事件、当日品阶概率（如青铜/白银概率）、指定奖励及库存条件高亮（未满足条件灰显、满足条件高亮）。
+- **物品附魔与升级预览**：在物品长按详情栏内嵌入原生的「升级预览」与「附魔预览」开关，支持查看升级前后冷却变化与效果数值对比、全附魔效果滚动浏览，以及在游戏设置中切换「附魔预览默认开启」。
+- **手选十胜阵容推荐**：结合共享 Core 与内置 `ten-win-builds.json` 语料库，在对局中点击十胜快捷入口即可跨棋盘、仓库、商店点选物品，实时匹配并排序十胜推荐阵容。
+- **战斗状态栏**：锚定在金币宝箱右侧的纯 UIKit 浮层，提供基于模拟帧的 `m:ss.cc` 停表计时、暂停/继续控制以及加载遮罩避让；遵循上游 BazaarPlusPlus 原生设计，**不做加速功能，仅支持减速（`0.5× / 0.67×`）与原速（`1×`）切换**，可在设置中随时开关。
 
-## 仓库目录结构
+---
 
-### 自研与适配代码（Git 跟踪）
+## 插件安装与使用方法
 
-所有本地开发与适配代码均位于 `src/`、`scripts/` 与 `tests/`，**未直接修改上游 `BazaarPlusPlus` 源码**：
+自 `v0.5.0` 起，插件分发形态为独立的 **`BazaarPlusPlus.dylib` + `BPPCatalog.bundle`**（附带零编译依赖的桌面注入工具），不再绑定特定完整游戏安装包。
+
+### 准备工作
+
+1. 确保自身具备 **iOS 侧载环境与能力**（强烈推荐 **LiveContainer + SideStore** 组合，可免电脑无线续签并在游戏更新时直接保留插件）。
+2. 从 Releases 下载最新的 **`BazaarPlusPlus-iOS-v0.5.0-plugin.zip`**（或自行从源码构建）。
+3. **自行获取**一份干净、未加密（原生脱壳）的《The Bazaar》iOS `.ipa` 文件（本仓库与插件包均不提供游戏本体）。
+
+---
+
+### 方式一：LiveContainer 独立插件模式（推荐）
+
+无需每次重新打包游戏 `.ipa`，游戏后续更新脱壳包时可直接替换游戏本体并保留插件与本地存档：
+
+1. 在 iPhone 上侧载安装 [LiveContainer](https://github.com/LiveContainer/LiveContainer)（建议配合 SideStore 实现无线续签）。
+2. 将干净脱壳版《The Bazaar》`.ipa` 导入 LiveContainer。
+3. 解压 `BazaarPlusPlus-iOS-v0.5.0-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
+   - `BazaarPlusPlus.dylib`
+   - `BPPCatalog.bundle`
+4. 在 LiveContainer 的 Apps 列表长按《The Bazaar》→ **Settings** → **Tweak Folder** 选择刚创建的 `BazaarPlusPlus` 文件夹，直接启动游戏即可。
+
+---
+
+### 方式二：桌面图形化 / 命令行注入工具（Windows / macOS，无需 Xcode / LLVM）
+
+适合习惯使用 Sideloadly、AltStore、SideStore、Feather 等工具直接签名安装独立图标的用户。工具仅依赖 **Python 3.10+** 标准库，无需安装 Xcode、LLVM 或 iOS SDK：
+
+- **Windows 图形界面（推荐）**：
+  1. 解压 `BazaarPlusPlus-iOS-v0.5.0-plugin.zip` 到任意文件夹。
+  2. 双击 **`BPP-Injector.bat`**（或直接把干净脱壳 `.ipa` 拖拽到 `BPP-Injector.bat` 上）启动图形界面。
+  3. 点击「选择 IPA...」选中你的干净脱壳游戏包 → 点击「开始注入」。
+  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.5.0.ipa`，使用你常用的侧载工具签名安装即可。
+
+- **macOS / Linux / 命令行**：
+  ```bash
+  # 打开图形界面
+  python3 -B inject_ipa_gui.py
+
+  # 或直接使用命令行注入（在插件目录内运行）
+  python3 -B inject_ipa.py <干净脱壳游戏.ipa>
+
+  # 也可手动指定插件压缩包或输出路径
+  python3 -B inject_ipa.py <干净脱壳游戏.ipa> <插件包.zip或目录> <输出.ipa>
+  ```
+
+注入工具会自动检查主程序是否未加密、是否尚未重复注入，随后向主程序写入 `@rpath/BazaarPlusPlus.dylib` 加载命令（及必要的 `@executable_path/Frameworks` rpath）、重写 ad-hoc 代码签名、放入 `Frameworks/BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle`，并对全包做 ZIP 与 SHA-256 校验。
+
+---
+
+### 方式三：签名器 / TrollFools 直接注入
+
+- **Sideloadly / ESign / Feather**：导入干净脱壳版 `.ipa`，在插件/Tweak 注入选项中**同时添加** `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle` 后签名安装。
+- **TrollFools（仅限支持该工具的 iOS 14.0 – 17.0 设备）**：直接在手机端选中《The Bazaar》注入 `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle`。
+
+---
+
+### 局内使用指南
+
+- **快捷入口**：游戏加载完成后，在主菜单、英雄选择页及对局内右上角「设置齿轮」旁会出现插件圆框按钮：
+  - **图鉴按钮（书页图标）**：主菜单与对局内均可点击打开横屏图鉴；点击右上角关闭或空白返回键可热隐藏（保留上次英雄与列表状态，二次打开约百毫秒级）。
+  - **十胜推荐按钮**：仅在对局内显示，点击打开手选十胜阵容推荐面板，按提示点选棋盘/仓库/商店中的物品即可筛选推荐阵容。
+- **原生提示与预览**：
+  - 长按事件卡、子选项或英雄等级徽标，即可在游戏原生提示框下方直接看到奖励与概率补充说明。
+  - 长按物品详情，在次级提示栏顶部可点击 **「升级预览」** 与 **「附魔预览」** 开关；两项开关可同时开启，关闭后物品状态自动复原。
+- **插件设置**：打开游戏原生设置面板，可在左侧导航找到 **`BazaarPlusPlus`** 分区，独立开关：
+  - **附魔预览默认开启**（`Show enchant previews by default`）
+  - **战斗状态**（`Combat status`，控制战斗状态栏显隐）
+- **战斗状态栏**：进入战斗后自动出现在金币宝箱右侧；点击计时器区域可暂停/继续战斗，点击倍速标签可在 `1×` / `0.5×` / `0.67×` 之间循环切换（仅减速，不做加速；偏好自动保存）。
+
+---
+
+## 注意事项与常见问题
+
+1. **侧载能力与干净「脱壳版」IPA 需自行解决**：本插件仅适用于已具备 iOS 侧载能力的玩家，且**不会分发游戏本体**；App Store 原版加密包（FairPlay `cryptid != 0`）无法直接注入动态库，已注入过插件的 `.ipa` 也不支持重复注入。强烈推荐使用 **LiveContainer + SideStore** 组合。
+2. **`BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle` 必须配套使用**：插件通过 `dladdr()` 定位同级或 `.app` 根目录下的 `BPPCatalog.bundle`。如果只注入 `.dylib` 而遗漏 `BPPCatalog.bundle`，图鉴、十胜面板与 WebAssembly Core 将无法加载。
+3. **遵循 BPP 原生设计（仅减速、不加速）**：与上游 BazaarPlusPlus 保持一致，战斗状态栏只提供 `0.5×` / `0.67×` 减速与 `1×` 原速，**不提供任何战斗加速功能**。
+4. **机型实测范围与多设备适配说明**：作者手头仅有 **iPhone 15 Pro Max**，目前**一切真机测试与界面适配均仅基于该设备完成**。其余 iPhone 机型或 iPad 在不同分辨率、安全区或刘海/灵动岛布局下如出现显示错位或未知 Bug，排查和修复需要时间；**建议有能力的开发者（或借助 AI 工具）自行排查适配并欢迎提交 PR**。
+5. **系统与游戏版本兼容性**：
+   - 运行环境要求 **iOS 15.0+（arm64 真机）**。
+   - 当前实现基于《The Bazaar》iOS **`1.0.10 (13334)`** 验证。游戏仅做服务端数据/卡图热更时，插件会自动读取 `Documents/prod/cache` 与 Unity Addressables，无需重装；若游戏客户端发布大版本更新并改动 `UnityFramework` 内部类型、虚表或指令布局，部分 IL2CPP 钩子会触发内置安全守卫并自动降级，需等待插件同步适配。
+6. **侧载签名与续签限制**：
+   - 使用免费个人 Apple ID 侧载时，受苹果政策限制每 7 天需要续签一次；推荐使用 **LiveContainer + SideStore** 组合实现无线续签并避免频繁重打包。
+   - 若直接修改注入版 `.ipa` 后再签名，请使用支持保留动态库与额外 Bundle 资源的签名工具（如 Sideloadly / SideStore / Feather / ESign）。
+7. **磁盘空间与耗时提示**：《The Bazaar》原包体积约 2.7 GB，桌面端执行 `inject_ipa` 时需读写并校验全量 ZIP 与 SHA-256，通常耗时 **20–40 秒**，请确保磁盘保留至少 **4–6 GB** 可用空间。
+8. **内存占用控制**：插件采用单一 `CoreWebHost` `WKWebView` 与经裁剪的 `.NET WebAssembly` 运行时（仅保留必要中文字符集），在收到系统内存警告或返回大厅时会自动回收隐藏面板，以降低 iOS 3D 游戏场景下的 Jetsam 杀后台风险。
+9. **封号与合规风险声明（用别怕，怕别用）**：由于本插件的运行前提涉及**原生 IPA 脱壳、动态库注入与第三方侧载环境**，技术上**无法保证不被官方检测或封号**；使用第三方侧载与游戏辅助插件存在苹果签名失效或游戏官方政策变动风险，请勿用于破坏游戏公平性或违反官方条款的用途，**用别怕，怕别用**，一切后果由使用者自行承担。
+
+---
+
+## 仓库目录与源码构建
+
+### 目录结构
 
 - `VERSION`：当前插件版本号（`0.5.0`）。
-- `src/ios/`（27 个文件）：iOS 原生动态库插件与 UIKit / IL2CPP 适配层
-  - 入口与资源定位：`Launcher.m`、`PluginBundle.h` / `.m`、`UnityRuntime.h` / `.m`、`UnityRuntimeCache.h` / `.c`
-  - 主循环与 Web 宿主：`GameFrameCoordinator.h` / `.m`、`GameFrameSchedule.h` / `.c`、`CoreWebHost.h` / `.m`
-  - 图鉴与资源服务：`GameCatalog.h` / `.m`、`CatalogServer.h` / `.m`、`CatalogArtwork.h` / `.m`
-  - 事件与物品预览：`GameEncounters.h` / `.m`、`ItemPreviewView.h` / `.m`
-  - 战斗状态栏：`CombatStatus.h` / `.m`、`CombatClockView.h` / `.m`
-- `src/SharedCatalog/`（2 个文件）：`SharedCatalog.csproj`、`CatalogUnicode.cs`，按固定版本引用上游 `BazaarPlusPlus.Core`（见 `src/CatalogCore/upstream-revision.txt`：`7b58e6a1481b0a9c164b657a70e93b974a1dfe9b`），构建时通过 `scripts/adapt_wasm_search.py` 适配浏览器 NFKC 调用。
-- `src/CatalogCore/`（8 个文件）：`CatalogCore.csproj`、`Program.cs`、`Encounters.cs`、`ItemPreviews.cs`、`TenWin.cs`、`JsonContext.cs`、`Linker.xml`、`upstream-revision.txt`，编译为浏览器 WASM 并向面板暴露图鉴、事件、预览与十胜推荐接口。
-- `src/panel/`（18 个文件）：打入 `BPPCatalog.bundle/` 的 WebKit 前端资源（`host.html` / `host.mjs` / `core-runtime.mjs`、图鉴 `index.html` / `app.mjs` / `catalog-panel.mjs` / `panel.css` / `catalog-data.mjs` / `card-art.mjs` / `catalog-close.js`、十胜 `ten-win.html` / `ten-win.mjs` / `ten-win-panel.mjs` / `ten-win.css` / `ten-win-close.js`，以及测试壳 `encounter-core.html` / `encounter-core.mjs` / `encounter-client.mjs`）。
-- `scripts/`（12 个文件）：构建、导出、注入（含 GUI）与回归脚本（`prepare_panel.ps1`、`export_catalog.py`、`project_catalog.mjs`、`adapt_wasm_search.py`、`panel_manifest.py`、`macho_inject.py`、`build_plugin.py`、`inject_ipa.py`、`inject_ipa_gui.py`、`package_ipa.py`、`preview_live_catalog.py`、`smoke.mjs`）。
-- `tests/`：纯 C 原生核测试（`tests/native/test_runtime_and_frame.c`）、Node 图鉴投影测试（`tests/catalog-data.test.mjs`）、Python Mach-O 注入测试（`tests/test_macho_inject.py`）与 GUI/进度注入测试（`tests/test_inject_gui.py`）。
+- `src/ios/`：iOS 原生 arm64 动态库源码（UIKit 浮层、IL2CPP 缓存互操作、`GameFrameCoordinator`、`CoreWebHost`、`CatalogServer`、`CatalogArtwork`、`GameEncounters`、`ItemPreviewView`、`CombatStatus` 等）。
+- `src/SharedCatalog/`：引用上游 `BazaarPlusPlus.Core` 的共享项目配置与 NFKC 适配。
+- `src/CatalogCore/`：WebAssembly 桥接入口（`Program.cs`、`Encounters.cs`、`ItemPreviews.cs`、`TenWin.cs` 等）与锁定的上游版本文件 `upstream-revision.txt`。
+- `src/panel/`：打包进 `BPPCatalog.bundle/` 的 WebKit 前端资源（图鉴、十胜面板与单宿主运行时）。
+- `scripts/`：面板导出、WASM 适配、插件构建（`build_plugin.py`）、Mach-O 与 IPA 注入工具（`macho_inject.py`、`inject_ipa.py`、`inject_ipa_gui.py`）以及浏览器回归脚本（`smoke.mjs`）。
+- `tests/`：纯 C 原生核单测、Node 图鉴投影测试、Python Mach-O 与 GUI 注入测试。
+- `docs/`：架构决策记录（[ADR 0001](docs/adr/0001-single-core-web-host.md) · [0002](docs/adr/0002-unity-runtime-and-frame-coordinator.md) · [0003](docs/adr/0003-standalone-dylib-plugin-distribution.md)）、[接口文档](docs/接口文档.md)、[iOS 打包流程](docs/iOS打包流程.md) 与 [图鉴切片构建](docs/图鉴切片构建.md)。
 
-### 文档与规范
-
-- [AGENTS.md](AGENTS.md) · [GLOSSARY.md](GLOSSARY.md)
-- [接口文档](docs/接口文档.md)：Android 适配层对照、iPhone 接口实测记录与验收分工
-- [iOS 打包流程](docs/iOS打包流程.md)：构建输入、独立插件包构建、IPA 注入校验与真机交接流程
-- [图鉴切片构建](docs/图鉴切片构建.md)：面板准备、热更新预览与浏览器回归说明
-- [架构决策记录](docs/adr/0003-standalone-dylib-plugin-distribution.md)：[0001](docs/adr/0001-single-core-web-host.md) · [0002](docs/adr/0002-unity-runtime-and-frame-coordinator.md) · [0003](docs/adr/0003-standalone-dylib-plugin-distribution.md)
-- [Agent 协作规范](docs/agents/domain.md)
-
-### 本地文件与 `out/`（`.gitignore` 忽略）
-
-- 根目录本地输入：`com.playthebazaar.TheBazaar_1.0.10_us_iphone_dumpipa.com.ipa`（基准脱壳 IPA）、`selfIdentity.plist`、`参考图/`、`.scratch/`。
-- `out/` 仅保留当前成品、离线构建缓存与真机验收记录：
-  - `out/v0.5.0/`：独立插件包（`BazaarPlusPlus-iOS-v0.5.0-plugin/`、`BazaarPlusPlus-iOS-v0.5.0-plugin.zip`、`.build.json`）与注入后的校验 IPA
-  - 本地构建缓存：`upstream/`、`upstream-source.tar.gz`、`catalog-export-deps/`（Python `UnityPy==1.25.4` 等导出依赖）、`nuget/`、`ten-win-builds.json`
-  - 真机验收证据：`device-*` 与 `r*-diagnostics`
-
-## 本地构建与打包速查
-
-完整环境要求与校验流程见 [图鉴切片构建](docs/图鉴切片构建.md) 与 [iOS 打包流程](docs/iOS打包流程.md)。注意：`scripts/panel_manifest.py` 要求工作区已跟踪文件无未提交修改，且 `prepare_panel.ps1` 需要指向带 `.git` 的上游目录（如 `D:/BazaarPlusPlus-upstream`）。
+### 运行本地自动化测试
 
 ```powershell
-$tools = Join-Path $env:LOCALAPPDATA 'NS Port Builder'
-$dotnet = Join-Path $tools 'tools/dotnet-10.0.403/dotnet.exe'
-$sdk = Join-Path $tools 'sdks/iPhoneOS27.2.sdk'
-$llvm = Join-Path $tools 'tools/llvm-mingw-20261020/bin'
-$cache = Join-Path $env:USERPROFILE 'AppData/LocalLow/Tempo Storm/The Bazaar/prod/cache'
-$ipa = (Resolve-Path 'com.playthebazaar.TheBazaar_1.0.10_us_iphone_dumpipa.com.ipa').Path
+# Python Mach-O 注入与 GUI 注入测试
+python -B -m unittest discover -s tests -p "test_*.py" -v
 
-# 若全局 Python 未安装 UnityPy==1.25.4，可复用本地缓存依赖：
-$env:PYTHONPATH = (Resolve-Path 'out/catalog-export-deps').Path
+# Node 图鉴数据投影测试
+node --test tests/catalog-data.test.mjs
 
-# 1. 准备面板资源与共享 Core WASM
-$panel = ./scripts/prepare_panel.ps1 $dotnet 'D:/BazaarPlusPlus-upstream' $ipa $cache -TenWinCorpus 'out/ten-win-builds.json' | Select-Object -Last 1
-
-# 2. 构建独立插件包（BazaarPlusPlus.dylib + BPPCatalog.bundle + inject_ipa.py）
-python -B scripts/build_plugin.py $sdk $llvm $panel out/v0.5.0
-
-# 3. 将插件包注入干净脱壳 IPA（也可把插件 zip 发给用户自行在无编译器环境下注入）
-python -B scripts/inject_ipa.py $ipa out/v0.5.0/BazaarPlusPlus-iOS-v0.5.0-plugin.zip out/v0.5.0/TheBazaar-1.0.10-13334-BPP-v0.5.0.ipa
+# 原生 C11 缓存与调度核心测试（需本机 clang）
+clang -std=c11 -Wall -Wextra -Werror -O2 tests/native/test_runtime_and_frame.c src/ios/UnityRuntimeCache.c src/ios/GameFrameSchedule.c -o test_native.exe
+./test_native.exe
 ```
+
+完整源码编译与插件打包流程见 [iOS 打包流程](docs/iOS打包流程.md) 与 [图鉴切片构建](docs/图鉴切片构建.md)。
+
+---
+
+## 上游项目与致谢
+
+本项目的核心逻辑、界面规范与数据体系高度依赖以下优秀的开源上游项目，在此致以诚挚感谢：
+
+- **[BazaarPlusPlus](https://github.com/BazaarPlusPlus/BazaarPlusPlus)**（by Xinyu YANG & BazaarPlusPlus Team · MIT License · [bazaarplusplus.com](https://bazaarplusplus.com)）
+  - 提供共享核心 **`BazaarPlusPlus.Core`**（本项目 `src/CatalogCore/upstream-revision.txt` 锁定上游提交 [`7b58e6a`](https://github.com/BazaarPlusPlus/BazaarPlusPlus/tree/7b58e6a1481b0a9c164b657a70e93b974a1dfe9b)），承担图鉴搜索/筛选/排序、事件解析、物品附魔/升级数值推演与十胜推荐核心算法；
+  - 提供 Android 端 `BazaarPlusPlus.Android` 适配层作为 iOS IL2CPP 接口移植的重要对照参考；
+  - 提供十胜阵容语料数据服务（`cdn.bazaarplusplus.com`）与前端视觉交互设计规范。
+- **上游社区启发与数据来源**：
+  - [BazaarHelper](https://github.com/Duangi/BazaarHelper)
+  - [BazaarPlannerMod](https://github.com/oceanseth/BazaarPlannerMod)
+  - [bazaardb.gg](https://bazaardb.gg)
+- **构建与运行生态依赖**：
+  - [LiveContainer](https://github.com/LiveContainer/LiveContainer)（iOS 免重打包独立 Tweak 运行容器）
+  - [.NET WebAssembly](https://dotnet.microsoft.com/)（将共享 C# Core 编译运行于 iOS `WKWebView`）
+  - [UnityPy](https://github.com/K0lb3/UnityPy)（离线提取游戏基准卡图资源）
+
+---
+
+## License
+
+本项目采用 [MIT License](LICENSE) 开源；其中引用或打包的上游 `BazaarPlusPlus` 组件同样遵循 MIT 协议。

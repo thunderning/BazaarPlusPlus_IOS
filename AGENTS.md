@@ -1,21 +1,13 @@
-## Agent skills
+# Repository Guidelines
 
-### Issue tracker
+### Domain Docs
 
-Read [issue tracker conventions](docs/agents/issue-tracker.md) when publishing or fetching specs and tickets in `.scratch/`.
+Read [GLOSSARY.md](GLOSSARY.md) and the architecture decision records in [docs/adr/](docs/adr/) before modifying core modules.
 
-### Triage labels
+### iOS Interop & Device Notes
 
-Read [triage labels](docs/agents/triage-labels.md) when setting or interpreting a ticket's `Status:`.
+Read [接口文档](docs/接口文档.md) before modifying IL2CPP hooks or game data adapters. It documents Android adapter counterparts and verified iOS interfaces.
 
-### Domain docs
+### iOS Packaging
 
-Read [domain docs](docs/agents/domain.md) before exploring the project. This repo uses a single glossary and decision record directory.
-
-### iOS 接口与真机验收
-
-实现 iOS 功能前，以及安排自动化真机测试时，读 [接口文档](docs/接口文档.md)。其中记录 Android 适配层对照、iPhone 接口验证和 Luna 测试分工。
-
-### iOS 打包
-
-构建或交接 IPA 前，读 [iOS 打包流程](docs/iOS打包流程.md)。其中记录构建输入、产物校验和真机交接。
+Read [iOS 打包流程](docs/iOS打包流程.md) before building or distributing `BazaarPlusPlus.dylib` and `BPPCatalog.bundle`.

@@ -2,7 +2,11 @@
 **/bin/
 **/obj/
 __pycache__/
+*.pyc
 *.ipa
+*.build.json
 /selfIdentity.plist
 /参考图/
 /.scratch/
+.DS_Store
+Thumbs.db

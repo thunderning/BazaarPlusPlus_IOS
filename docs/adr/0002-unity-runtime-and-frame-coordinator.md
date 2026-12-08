@@ -14,4 +14,4 @@
 ## Consequences
 
 - `UnityRuntimeCache.c` 与 `GameFrameSchedule.c` 作为零 Foundation/UIKit 依赖的纯 C11 核，可在本机通过 `clang` 编译自动化单元测试覆盖负缓存、双射、单循环仲裁、指数退避与门控状态转移。
-- 所有 arm64 13334 指令序列校验、`Delegate` `0x10`/`0x18` 偏移校验、`StartTooltipFadeIn` slot `12` 守卫、Unity 主线程亲和性，以及 Luna 自动化真机验收工件（`BPPEncounterTooltips.json`、`BPPCombatClock.txt`、`BPPShortcutHud.txt`、`BPPPreviewLayout.txt`、`BPPPreviewSettings.txt`、`BPPTenWin.json`）路径与格式均保持不变。
+- 所有 arm64 13334 指令序列校验、`Delegate` `0x10`/`0x18` 偏移校验、`StartTooltipFadeIn` slot `12` 守卫、Unity 主线程亲和性，以及真机诊断工件（`BPPEncounterTooltips.json`、`BPPCombatClock.txt`、`BPPShortcutHud.txt`、`BPPPreviewLayout.txt`、`BPPPreviewSettings.txt`、`BPPTenWin.json`）路径与格式均保持不变。
