@@ -17,6 +17,29 @@ const actionTargetAttributes = {
   TActionCardDisable: "DisableTargets",
   TActionCardUpgrade: "UpgradeTargets",
 };
+const modifyAttributeActions = new Set([
+  "TActionCardModifyAttribute",
+  "TAuraActionCardModifyAttribute",
+]);
+const attributeUnits = {
+  DamageAmount: { en: "Damage", zh: "伤害", zhAliases: ["伤害"] },
+  BurnApplyAmount: { en: "Burn", zh: "灼烧", zhAliases: ["灼烧"] },
+  PoisonApplyAmount: { en: "Poison", zh: "剧毒", zhAliases: ["剧毒", "毒素"] },
+  ShieldApplyAmount: { en: "Shield", zh: "护盾", zhAliases: ["护盾"] },
+  HealAmount: { en: "Heal", zh: "治疗", zhAliases: ["治疗"] },
+  RegenApplyAmount: { en: "Regen", zh: "生命再生", zhAliases: ["生命再生量", "生命再生"] },
+  CritChance: { en: "% Crit Chance", zh: "%暴击率", zhAliases: ["%暴击率", "暴击率", "暴击"] },
+  SellPrice: { en: "Value", zh: "价值", zhAliases: ["出售价值", "价值"] },
+  BuyPrice: { en: "Value", zh: "价值", zhAliases: ["购买价值", "价值"] },
+  AmmoMax: { en: "Ammo", zh: "弹药", zhAliases: ["最大弹药", "弹药"] },
+  Multicast: { en: "Multicast", zh: "多重释放", zhAliases: ["多重释放", "多重施放"] },
+  Lifesteal: { en: "Lifesteal", zh: "吸血", zhAliases: ["吸血"] },
+  RageApplyAmount: { en: "Rage", zh: "怒火", zhAliases: ["怒火"] },
+  TempoApplyAmount: { en: "Tempo", zh: "节奏", zhAliases: ["节奏"] },
+};
+const cjkPattern = /[\u2e80-\u9fff]/;
+const zhSkipAfterPattern = /^[%％倍秒次件个张点根枚发瓶颗之乘]/;
+const enSkipAfterWords = new Set(["times", "second", "seconds", "bonus", "xp"]);
 const destroyEffects = new Set([
   "TActionCardDestroy", "TActionCardRepair", "TActionCardTransformDestroyed",
   "TTriggerOnBeforeCardDestroyed", "TTriggerOnCardDestroyed", "TTriggerOnCardPerformedDestruction",
@@ -58,7 +81,7 @@ function staticValue(value, attributes) {
   const scalar = staticValue(modifier, attributes);
   if (scalar == null || (mode !== "Add" && mode !== "Multiply")) return undefined;
   const result = mode === "Add" ? number + scalar : number * scalar;
-  if (!value.ShouldRound) return result;
+  if (!value.ShouldRound) return Math.round(result * 100) / 100;
   const floor = Math.floor(result);
   return result - floor === 0.5 && floor % 2 === 0 ? floor : Math.round(result);
 }
@@ -71,30 +94,65 @@ function resolveReference(reference, attributes, card, enchantment) {
   const action = (enchantment?.[section]?.[id] ?? card[section]?.[id])?.Action;
   const value = action?.Value ?? action?.ReferenceValue ?? action?.SpawnContext?.Limit;
   const attribute = actionAttributes[action?.$type] ?? action?.AttributeType;
-  if (accessor === "mod") return staticValue(value?.Modifier?.Value, attributes);
+  const unit = modifyAttributeActions.has(action?.$type) ? attributeUnits[action?.AttributeType] : undefined;
+  if (accessor === "mod") {
+    const number = staticValue(value?.Modifier?.Value, attributes);
+    return number == null ? undefined : { value: number, unit };
+  }
   if (accessor === "targets" || accessor === "target") {
     const targetAttribute = actionTargetAttributes[action?.$type] ??
       (attribute?.endsWith("Amount") ? attribute.slice(0, -6) + "Targets" : "");
-    return staticValue(action?.TargetCount, attributes) ?? attributes[targetAttribute];
+    const number = staticValue(action?.TargetCount, attributes) ?? attributes[targetAttribute];
+    return number == null ? undefined : { value: number };
   }
   if (accessor) return undefined;
   const number = value ? staticValue(value, attributes) : attributes[attribute];
   if (number == null) return undefined;
-  return timeAttributes.has(attribute) ? number / 1000 : number;
+  return { value: timeAttributes.has(attribute) ? number / 1000 : number, unit };
 }
 
-function resolveValues(text, attributes, card, enchantment) {
-  return text.replace(/\{((?:ability|aura)\.[^}]+)\}/g, (whole, expression) => {
+function hasExplicitUnit(text, offset, length, unit, isZh) {
+  const before = text.slice(0, offset);
+  const after = text.slice(offset + length).trimStart();
+  if (before.lastIndexOf("[") > before.lastIndexOf("]")) return true;
+  if (isZh) {
+    if (zhSkipAfterPattern.test(after)) return true;
+    for (const alias of unit.zhAliases) {
+      if (after.startsWith(alias)) return true;
+      const beforeUnit = new RegExp(`${alias}(?:永久|临时)?(?:提升|提高|增加|减少|降低|\\+)?\\s*$`);
+      if (beforeUnit.test(before)) return true;
+    }
+    return false;
+  }
+  if (after.startsWith("%")) return true;
+  const enWord = unit.en.replace(/^%\s*/, "").split(/\s+/)[0].toLowerCase();
+  const nextWord = /^([A-Za-z]+)/.exec(after)?.[1]?.toLowerCase();
+  if (nextWord && (nextWord === enWord || enSkipAfterWords.has(nextWord))) return true;
+  const prevWord = /([A-Za-z]+)\s*[+-]?\s*$/.exec(before)?.[1]?.toLowerCase();
+  return prevWord === enWord;
+}
+
+function formatResolved(resolved, text, offset, length, isZh) {
+  const { value, unit } = resolved;
+  if (!unit || hasExplicitUnit(text, offset, length, unit, isZh)) return String(value);
+  if (isZh) return `${value}${unit.zh}`;
+  return unit.en.startsWith("%") ? `${value}${unit.en}` : `${value} ${unit.en}`;
+}
+
+function resolveValues(text, attributes, card, enchantment, { keepUnresolved = false } = {}) {
+  const isZh = cjkPattern.test(text);
+  return text.replace(/\{((?:ability|aura)\.[^}]+)\}/g, (whole, expression, offset) => {
     const terms = expression.split(/\s*\?\?\s*/);
     let fallback;
     for (const term of terms) {
       if (!/^(?:ability|aura)\.([^.\s]+)(?:\.([^.\s]+))?$/.test(term)) return whole;
       const resolved = resolveReference(term, attributes, card, enchantment);
       if (resolved == null) continue;
-      if (resolved !== 0) return resolved;
+      if (resolved.value !== 0) return formatResolved(resolved, text, offset, whole.length, isZh);
       fallback ??= resolved;
     }
-    return fallback ?? "?";
+    if (fallback != null) return formatResolved(fallback, text, offset, whole.length, isZh);
+    return keepUnresolved ? whole : "?";
   });
 }
 
@@ -190,7 +248,12 @@ export function projectTemplates(templates, translations) {
     const hidden = new Set(card.HiddenTags ?? []);
     if (Object.keys(card.Quests ?? {}).length) hidden.add("Quest");
     const mechanicNames = mechanics(card, hidden);
-    const damage = card.Tiers[card.StartingTier]?.Attributes?.DamageAmount;
+    const startingAttributes = card.Tiers[card.StartingTier]?.Attributes ?? {};
+    const damage = startingAttributes.DamageAmount;
+    const searchTooltips = [
+      ...tooltips(localization, translations),
+      ...tooltips(localization, {}),
+    ].map(line => resolveValues(line, startingAttributes, card, undefined, { keepUnresolved: true }));
     cards.push({
       id, name, english: localization?.Title?.Text ?? "", internalName: card.InternalName ?? "",
       artKey: card.ArtKey ?? "", type: card.Type, size: card.Size, tier: card.StartingTier,
@@ -199,8 +262,7 @@ export function projectTemplates(templates, translations) {
       never: card.SpawningEligibility === "Never",
       description: localized(localization?.Description, translations),
       badge: damage > 0 ? String(damage) : "",
-      searchDetails: [localization?.Description?.Text ?? "", ...tooltips(localization, translations),
-        ...tooltips(localization, {})],
+      searchDetails: [localization?.Description?.Text ?? "", ...searchTooltips],
       preview: preview(card, localization, translations),
       enchantments: Object.fromEntries(Object.entries(card.Enchantments ?? {}).map(([key, enchantment]) => [
         key, { tags: enchantment.Tags ?? [], hidden: enchantment.HiddenTags ?? [],

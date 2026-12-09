@@ -239,3 +239,236 @@ test("Singular .target accessor and ?? fallback tokens resolve cleanly", () => {
   assert.equal(cards[0].enchantments.Icy.preview[0].effects["0"], "Freeze 1 items 1 second(s)");
   assert.equal(cards[0].enchantments.Fiery.preview[0].effects["0"], "Burn 4 and keep {nonmatching.token}");
 });
+
+test("Flashpoint Fuse appends localized and English Burn unit across tiers and searchDetails", () => {
+  const flashpointFuse = makeCard({
+    $type: "TCardSkill",
+    Id: "f9b262a7-73fc-43b0-ad69-da351e927829",
+    InternalName: "Flashpoint Fuse",
+    Type: "Skill",
+    Size: "Medium",
+    StartingTier: "Silver",
+    Heroes: ["Vanessa", "Karnok", "Mak"],
+    Tags: [],
+    HiddenTags: ["Ammo", "BurnReference"],
+    Tiers: {
+      Silver: { Attributes: { Custom_0: 1 }, AbilityIds: ["0"], AuraIds: [], TooltipIds: [0] },
+      Gold: { Attributes: { Custom_0: 2 }, AbilityIds: ["0"], AuraIds: [], TooltipIds: [0] },
+      Diamond: { Attributes: { Custom_0: 3 }, AbilityIds: ["0"], AuraIds: [], TooltipIds: [0] },
+    },
+    Localization: {
+      Title: { Key: "k_title", Text: "Flashpoint Fuse" },
+      Tooltips: [{ Content: { Key: "k_tip", Text: "When you use an Ammo item, your items gain {ability.0}" } }],
+    },
+    Abilities: {
+      "0": {
+        Action: {
+          $type: "TActionCardModifyAttribute",
+          AttributeType: "BurnApplyAmount",
+          Operation: "Add",
+          Value: {
+            $type: "TReferenceValueCardAttribute",
+            AttributeType: "Custom_0",
+            Target: { $type: "TTargetCardSelf" },
+          },
+        },
+      },
+    },
+  });
+
+  const zh = projectTemplates([flashpointFuse], {
+    k_title: "闪点引信",
+    k_tip: "当你使用弹药物品时，己方物品获得{ability.0}",
+  }).cards[0];
+  assert.deepEqual(
+    zh.preview.map(tier => tier.effects["0"]),
+    [
+      "当你使用弹药物品时，己方物品获得1灼烧",
+      "当你使用弹药物品时，己方物品获得2灼烧",
+      "当你使用弹药物品时，己方物品获得3灼烧",
+    ]
+  );
+  assert.ok(zh.searchDetails.includes("当你使用弹药物品时，己方物品获得1灼烧"));
+  assert.ok(zh.searchDetails.includes("When you use an Ammo item, your items gain 1 Burn"));
+
+  const en = projectTemplates([flashpointFuse], {}).cards[0];
+  assert.deepEqual(
+    en.preview.map(tier => tier.effects["0"]),
+    [
+      "When you use an Ammo item, your items gain 1 Burn",
+      "When you use an Ammo item, your items gain 2 Burn",
+      "When you use an Ammo item, your items gain 3 Burn",
+    ]
+  );
+});
+
+test("ModifyAttribute tokens append units across conjunctions, punctuation, auras, .mod, and enchantments", () => {
+  const chapeau = makeCard({
+    InternalName: "Apropos Chapeau",
+    Tiers: {
+      Bronze: {
+        Attributes: { Custom_0: 10, Custom_1: 10, Custom_2: 10 },
+        AbilityIds: ["0", "1", "2"],
+        AuraIds: [],
+        TooltipIds: [0],
+      },
+    },
+    Localization: {
+      Title: { Key: "k_title", Text: "Apropos Chapeau" },
+      Tooltips: [{ Content: { Key: "k_tip", Text: "Your items gain {ability.0}, {ability.1} and {ability.2}" } }],
+    },
+    Abilities: {
+      "0": { Action: { $type: "TActionCardModifyAttribute", AttributeType: "DamageAmount", Value: { $type: "TFixedValue", Value: 10 } } },
+      "1": { Action: { $type: "TActionCardModifyAttribute", AttributeType: "ShieldApplyAmount", Value: { $type: "TFixedValue", Value: 10 } } },
+      "2": { Action: { $type: "TActionCardModifyAttribute", AttributeType: "HealAmount", Value: { $type: "TFixedValue", Value: 10 } } },
+    },
+  });
+
+  const warChef = makeCard({
+    InternalName: "War Chef",
+    Tiers: {
+      Bronze: { Attributes: {}, AbilityIds: [], AuraIds: ["0"], TooltipIds: [0] },
+    },
+    Localization: {
+      Title: { Key: "k_wc_title", Text: "War Chef" },
+      Tooltips: [{ Content: { Key: "k_wc_tip", Text: "Your items have +{aura.0.mod} for each Food you have [{aura.0}]" } }],
+    },
+    Auras: {
+      "0": {
+        Action: {
+          $type: "TAuraActionCardModifyAttribute",
+          AttributeType: "ShieldApplyAmount",
+          Value: {
+            $type: "TReferenceValueCardCount",
+            Modifier: { ModifyMode: "Multiply", Value: { $type: "TFixedValue", Value: 10 } },
+          },
+        },
+      },
+    },
+  });
+
+  const eagleTalisman = makeCard({
+    InternalName: "Eagle Talisman",
+    Tiers: {
+      Bronze: { Attributes: { Custom_0: 24 }, AbilityIds: [], AuraIds: [], TooltipIds: [] },
+    },
+    Enchantments: {
+      Shielded: {
+        Attributes: {},
+        Abilities: {
+          e1: { Action: { $type: "TActionCardModifyAttribute", AttributeType: "ShieldApplyAmount", Value: { $type: "TFixedValue", Value: 5 } } },
+        },
+        Auras: {},
+        Localization: {
+          Tooltips: [{ Content: { Key: "k_e_shield", Text: "When you sell this, your leftmost Shield item gains +{ability.e1}" } }],
+        },
+      },
+      Toxic: {
+        Attributes: {},
+        Abilities: {
+          e1: {
+            Action: {
+              $type: "TActionCardModifyAttribute",
+              AttributeType: "PoisonApplyAmount",
+              Value: {
+                $type: "TReferenceValueCardAttribute",
+                AttributeType: "Custom_0",
+                Target: { $type: "TTargetCardSelf" },
+                Modifier: { ModifyMode: "Multiply", Value: { $type: "TFixedValue", Value: 0.2 }, ShouldRound: false },
+              },
+            },
+          },
+        },
+        Auras: {},
+        Localization: {
+          Tooltips: [{ Content: { Key: "k_e_toxic", Text: "When you sell this, your leftmost Poison item gains {ability.e1}." } }],
+        },
+      },
+    },
+  });
+
+  const translations = {
+    k_title: "华丽巫师帽",
+    k_tip: "己方物品获得{ability.0}、{ability.1}和{ability.2}",
+    k_wc_title: "战地厨师",
+    k_wc_tip: "己方每拥有一件食物，己方物品就+{aura.0.mod} [{aura.0}]",
+    k_e_shield: "出售此物品时，最左侧的护盾物品+{ability.e1}",
+    k_e_toxic: "出售此物品时，己方最左侧的剧毒物品获得{ability.e1}。",
+  };
+
+  const { cards } = projectTemplates([chapeau, warChef, eagleTalisman], translations);
+  assert.equal(cards[0].preview[0].effects["0"], "己方物品获得10伤害、10护盾和10治疗");
+  assert.equal(cards[1].preview[0].effects["0"], "己方每拥有一件食物，己方物品就+10护盾 [?]");
+  assert.equal(cards[2].enchantments.Shielded.preview[0].effects["0"], "出售此物品时，最左侧的护盾物品+5护盾");
+  assert.equal(cards[2].enchantments.Toxic.preview[0].effects["0"], "出售此物品时，己方最左侧的剧毒物品获得4.8剧毒。");
+});
+
+test("ModifyAttribute does not duplicate units already present before or after placeholder", () => {
+  const card = makeCard({
+    InternalName: "No Duplicate Units",
+    Tiers: {
+      Bronze: { Attributes: { RegenApplyAmount: 2 }, AbilityIds: ["0", "1", "2", "3", "4", "5"], AuraIds: ["0"], TooltipIds: [0, 1, 2, 3, 4, 5, 6] },
+    },
+    Localization: {
+      Title: { Key: "k_title", Text: "No Duplicate Units" },
+      Tooltips: [
+        { Content: { Key: "k_0", Text: "Adjacent items gain {ability.0}% Crit Chance" } },
+        { Content: { Key: "k_1", Text: "This permanently gains {ability.1} Value" } },
+        { Content: { Key: "k_2", Text: "Your items permanently gain {ability.2} Damage" } },
+        { Content: { Key: "k_3", Text: "Your items gain +{ability.3} Burn" } },
+        { Content: { Key: "k_4", Text: "Regen {ability.4}" } },
+        { Content: { Key: "k_5", Text: "This gains {ability.5} bonus" } },
+        { Content: { Key: "k_6", Text: "Heal equal to {aura.0.mod} times your items' Value" } },
+      ],
+    },
+    Abilities: {
+      "0": { Action: { $type: "TActionCardModifyAttribute", AttributeType: "CritChance", Value: { $type: "TFixedValue", Value: 5 } } },
+      "1": { Action: { $type: "TActionCardModifyAttribute", AttributeType: "SellPrice", Value: { $type: "TFixedValue", Value: 1 } } },
+      "2": { Action: { $type: "TActionCardModifyAttribute", AttributeType: "DamageAmount", Value: { $type: "TFixedValue", Value: 3 } } },
+      "3": { Action: { $type: "TActionCardModifyAttribute", AttributeType: "BurnApplyAmount", Value: { $type: "TFixedValue", Value: 2 } } },
+      "4": { Action: { $type: "TActionPlayerRegenApply", ReferenceValue: null } },
+      "5": { Action: { $type: "TActionCardModifyAttribute", AttributeType: "Custom_0", Value: { $type: "TFixedValue", Value: 1 } } },
+    },
+    Auras: {
+      "0": {
+        Action: {
+          $type: "TAuraActionCardModifyAttribute",
+          AttributeType: "HealAmount",
+          Value: { $type: "TReferenceValueCardAttribute", Modifier: { ModifyMode: "Multiply", Value: { $type: "TFixedValue", Value: 2 } } },
+        },
+      },
+    },
+  });
+
+  const translations = {
+    k_0: "相邻物品获得{ability.0}%暴击率",
+    k_1: "此物品的价值永久提升{ability.1}",
+    k_2: "己方物品的伤害永久提升{ability.2}",
+    k_3: "己方物品+{ability.3}灼烧",
+    k_4: "生命再生量提高{ability.4}",
+    k_5: "此物品的加成+{ability.5}",
+    k_6: "获得治疗，等量于己方物品价值的{aura.0.mod}倍",
+  };
+
+  const zh = projectTemplates([card], translations).cards[0].preview[0].effects;
+  assert.deepEqual(zh, {
+    "0": "相邻物品获得5%暴击率",
+    "1": "此物品的价值永久提升1",
+    "2": "己方物品的伤害永久提升3",
+    "3": "己方物品+2灼烧",
+    "4": "生命再生量提高2",
+    "5": "此物品的加成+1",
+    "6": "获得治疗，等量于己方物品价值的2倍",
+  });
+
+  const en = projectTemplates([card], {}).cards[0].preview[0].effects;
+  assert.deepEqual(en, {
+    "0": "Adjacent items gain 5% Crit Chance",
+    "1": "This permanently gains 1 Value",
+    "2": "Your items permanently gain 3 Damage",
+    "3": "Your items gain +2 Burn",
+    "4": "Regen 2",
+    "5": "This gains 1 bonus",
+    "6": "Heal equal to 2 times your items' Value",
+  });
+});
