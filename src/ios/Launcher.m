@@ -3,11 +3,141 @@
 #import "CoreWebHost.h"
 #import "GameEncounters.h"
 #import "PluginBundle.h"
+#import <QuartzCore/CADisplayLink.h>
 #import <UIKit/UIKit.h>
+#import <mach/mach.h>
 #import <os/log.h>
+#import <os/proc.h>
 
 static const CGFloat CatalogShortcutTarget = 44;
 static const CGFloat CatalogShortcutArtwork = 32;
+static NSString *const DebugPerfHUDPreference = @"BPPDebugPerfHUDEnabled";
+static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChanged";
+
+@interface BPPDebugPerfHUD : UIView
+- (void)start;
+- (void)stop;
+- (void)layoutInWindow:(UIWindow *)window;
+@end
+
+@implementation BPPDebugPerfHUD {
+    UILabel *_label;
+    CADisplayLink *_displayLink;
+    CFTimeInterval _lastTimestamp;
+    NSUInteger _frameCount;
+    double _currentFPS;
+    uint64_t _peakFootprintBytes;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = [UIColor colorWithRed:0.06 green:0.05 blue:0.04 alpha:0.78];
+    self.layer.cornerRadius = 8.0;
+    self.layer.borderWidth = 1.0;
+    self.layer.borderColor = [UIColor colorWithRed:0.48 green:0.32 blue:0.17 alpha:0.70].CGColor;
+    self.layer.masksToBounds = YES;
+
+    _label = [UILabel new];
+    _label.translatesAutoresizingMaskIntoConstraints = NO;
+    _label.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightSemibold];
+    _label.textColor = [UIColor colorWithRed:0.96 green:0.90 blue:0.74 alpha:1.0];
+    _label.numberOfLines = 2;
+    _label.text = @"FPS --   MEM -- MB\nPK -- MB  FREE -- MB";
+    [self addSubview:_label];
+    [NSLayoutConstraint activateConstraints:@[
+        [_label.topAnchor constraintEqualToAnchor:self.topAnchor constant:5.0],
+        [_label.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-5.0],
+        [_label.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8.0],
+        [_label.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8.0],
+    ]];
+    return self;
+}
+
+- (void)dealloc {
+    [self stop];
+}
+
+- (void)start {
+    if (_displayLink) return;
+    _frameCount = 0;
+    _lastTimestamp = 0;
+    _currentFPS = 0;
+    _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    [self refreshMetrics];
+}
+
+- (void)stop {
+    [_displayLink invalidate];
+    _displayLink = nil;
+}
+
+- (void)tick:(CADisplayLink *)link {
+    if (_lastTimestamp == 0) {
+        _lastTimestamp = link.timestamp;
+        _frameCount = 0;
+        return;
+    }
+    _frameCount++;
+    CFTimeInterval elapsed = link.timestamp - _lastTimestamp;
+    if (elapsed < 0.5) return;
+    _currentFPS = (double)_frameCount / elapsed;
+    _frameCount = 0;
+    _lastTimestamp = link.timestamp;
+    [self refreshMetrics];
+}
+
+- (void)refreshMetrics {
+    task_vm_info_data_t vmInfo;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    double memMB = -1.0;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &count) == KERN_SUCCESS) {
+        uint64_t footprint = (uint64_t)vmInfo.phys_footprint;
+        if (footprint > _peakFootprintBytes) _peakFootprintBytes = footprint;
+        memMB = (double)footprint / (1024.0 * 1024.0);
+    }
+    double peakMB = _peakFootprintBytes > 0 ? (double)_peakFootprintBytes / (1024.0 * 1024.0) : -1.0;
+    size_t available = os_proc_available_memory();
+    double leftMB = available > 0 ? (double)available / (1024.0 * 1024.0) : -1.0;
+    NSString *fpsStr = _currentFPS > 0.0 ? [NSString stringWithFormat:@"%4.1f", _currentFPS] : @"--";
+    NSString *memStr = memMB >= 0.0 ? [NSString stringWithFormat:@"%.0f", memMB] : @"--";
+    NSString *pkStr = peakMB >= 0.0 ? [NSString stringWithFormat:@"%.0f", peakMB] : @"--";
+    NSString *leftStr = leftMB >= 0.0 ? [NSString stringWithFormat:@"%.0f", leftMB] : @"--";
+    _label.text = [NSString stringWithFormat:@"FPS %@  MEM %@ MB\nPK %@ MB  LEFT %@ MB",
+                   fpsStr, memStr, pkStr, leftStr];
+    if (self.superview) {
+        CGSize fit = [self systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+        CGRect frame = self.frame;
+        if (fabs(frame.size.width - fit.width) > 0.5 || fabs(frame.size.height - fit.height) > 0.5) {
+            frame.size = fit;
+            self.frame = frame;
+        }
+    }
+}
+
+- (void)layoutInWindow:(UIWindow *)window {
+    if (!window) return;
+    CGSize fit = [self systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+    UIEdgeInsets safe = window.safeAreaInsets;
+    self.frame = CGRectMake(safe.left + 8.0, safe.top + 8.0, fit.width, fit.height);
+}
+@end
+
+BOOL BPPDebugPerfHUDIsEnabled(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:DebugPerfHUDPreference];
+}
+
+void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
+    if (BPPDebugPerfHUDIsEnabled() == enabled) return;
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:DebugPerfHUDPreference];
+    void (^notify)(void) = ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:BPPDebugPerfHUDChanged object:nil];
+    };
+    if (NSThread.isMainThread) notify();
+    else dispatch_async(dispatch_get_main_queue(), notify);
+}
 
 @interface CatalogOverlay : NSObject <UIGestureRecognizerDelegate>
 @property(nonatomic) UITapGestureRecognizer *touchObserver;
@@ -27,6 +157,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
 @property(nonatomic) NSString *clockTime;
 @property(nonatomic) NSString *clockSpeed;
 @property(nonatomic) CGRect vaultNormRect;
+@property(nonatomic) BPPDebugPerfHUD *debugPerfHUD;
 @end
 
 @implementation CatalogOverlay
@@ -42,6 +173,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     [center addObserver:self selector:@selector(itemTooltipVisibilityChanged:) name:BPPItemTooltipVisibilityChanged object:nil];
     [center addObserver:self selector:@selector(shortcutHudChanged:) name:BPPShortcutHudChanged object:nil];
     [center addObserver:self selector:@selector(combatClockChanged:) name:BPPCombatClockChanged object:nil];
+    [center addObserver:self selector:@selector(debugPerfHUDChanged:) name:BPPDebugPerfHUDChanged object:nil];
     __weak typeof(self) weakSelf = self;
     [CoreWebHost sharedHost].onPanelVisibilityChanged = ^{
         [weakSelf updateShortcuts];
@@ -73,6 +205,29 @@ static const CGFloat CatalogShortcutArtwork = 32;
     NSValue *rectValue = info[@"vaultRect"];
     self.vaultNormRect = [rectValue isKindOfClass:NSValue.class] ? rectValue.CGRectValue : CGRectZero;
     [self updateCombatClock];
+    [self updateDebugPerfHUD];
+}
+
+- (void)debugPerfHUDChanged:(NSNotification *)notification {
+    [self updateDebugPerfHUD];
+}
+
+- (void)updateDebugPerfHUD {
+    if (!self.debugPerfHUD) return;
+    BOOL show = self.window && BPPDebugPerfHUDIsEnabled();
+    [UIView performWithoutAnimation:^{
+        if (show) {
+            [self.debugPerfHUD layoutInWindow:self.window];
+            [self.debugPerfHUD start];
+            self.debugPerfHUD.hidden = NO;
+            if (self.window.subviews.lastObject != self.debugPerfHUD) {
+                [self.window bringSubviewToFront:self.debugPerfHUD];
+            }
+        } else {
+            [self.debugPerfHUD stop];
+            self.debugPerfHUD.hidden = YES;
+        }
+    }];
 }
 
 - (BOOL)isViewAboveGameContent:(UIView *)view {
@@ -82,7 +237,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     if (index == NSNotFound) return NO;
     for (NSUInteger i = index + 1; i < subviews.count; i++) {
         UIView *above = subviews[i];
-        if (above != self.entry && above != self.tenWinEntry && above != self.combatClock) {
+        if (above != self.entry && above != self.tenWinEntry && above != self.combatClock && above != self.debugPerfHUD) {
             return NO;
         }
     }
@@ -152,6 +307,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
         }
     }];
     [self updateCombatClock];
+    [self updateDebugPerfHUD];
 }
 
 - (BOOL)isGameWindow:(UIWindow *)window {
@@ -238,6 +394,7 @@ static const CGFloat CatalogShortcutArtwork = 32;
     [self.entry removeFromSuperview];
     [self.tenWinEntry removeFromSuperview];
     [self.combatClock removeFromSuperview];
+    [self.debugPerfHUD removeFromSuperview];
     [self.touchObserver.view removeGestureRecognizer:self.touchObserver];
     self.touchObserver = [UITapGestureRecognizer new];
     self.touchObserver.delegate = self;
@@ -252,9 +409,12 @@ static const CGFloat CatalogShortcutArtwork = 32;
     self.combatClock.hidden = YES;
     self.combatClock.onSpeedTap = ^{ BPPCombatStatusCycleSpeed(); };
     self.combatClock.onPauseTap = ^{ BPPCombatStatusTogglePause(); };
+    self.debugPerfHUD = [BPPDebugPerfHUD new];
+    self.debugPerfHUD.hidden = YES;
     [window addSubview:self.entry];
     [window addSubview:self.tenWinEntry];
     [window addSubview:self.combatClock];
+    [window addSubview:self.debugPerfHUD];
     [self updateShortcuts];
 }
 

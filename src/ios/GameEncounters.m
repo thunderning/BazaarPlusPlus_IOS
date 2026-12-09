@@ -1146,12 +1146,14 @@ static void SettingsLabels(Object *root, NSString *text) {
     GCHandle _navigation;
     GCHandle _setting;
     GCHandle _combatSetting;
+    GCHandle _perfHudSetting;
     GCHandle _scroll;
     GCHandle _navigationBackground;
     BOOL _selected;
     BOOL _nativeNavigation;
     BOOL _previousSetting;
     BOOL _previousCombatSetting;
+    BOOL _previousPerfHudSetting;
     NSString *_lastStatus;
 }
 
@@ -1165,7 +1167,7 @@ static void SettingsLabels(Object *root, NSString *text) {
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_combatSetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -1244,14 +1246,18 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *toggle = [SettingsComponents(row, toggleType) firstObject].pointerValue;
     Object *combatRow = row ? SettingsClone(donorRoot, section) : NULL;
     Object *combatToggle = [SettingsComponents(combatRow, toggleType) firstObject].pointerValue;
+    Object *perfHudRow = combatRow ? SettingsClone(donorRoot, section) : NULL;
+    Object *perfHudToggle = [SettingsComponents(perfHudRow, toggleType) firstObject].pointerValue;
     _previousSetting = EnchantAlways();
     _previousCombatSetting = BPPCombatStatusIsEnabled();
+    _previousPerfHudSetting = BPPDebugPerfHUDIsEnabled();
     NSString *navigationFailure = SettingsResetToggle(navToggle, false);
     NSString *settingFailure = SettingsResetToggle(toggle, _previousSetting);
     NSString *combatFailure = SettingsResetToggle(combatToggle, _previousCombatSetting);
-    if (navigationFailure || settingFailure || combatFailure) {
-        [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@",
-            navigationFailure ?: @"ready", settingFailure ?: @"ready", combatFailure ?: @"ready"]];
+    NSString *perfHudFailure = SettingsResetToggle(perfHudToggle, _previousPerfHudSetting);
+    if (navigationFailure || settingFailure || combatFailure || perfHudFailure) {
+        [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@ perf=%@",
+            navigationFailure ?: @"ready", settingFailure ?: @"ready", combatFailure ?: @"ready", perfHudFailure ?: @"ready"]];
         SettingsDestroy(Get(nav, "get_gameObject"));
         SettingsDestroy(Get(section, "get_gameObject"));
         return;
@@ -1263,10 +1269,13 @@ static void SettingsLabels(Object *root, NSString *text) {
         !language.length || [language hasPrefix:@"zh"] ? @"附魔预览默认开启" : @"Show enchant previews by default");
     SettingsLabels(combatRow, [language hasPrefix:@"zh-t"] ? @"戰鬥狀態" :
         !language.length || [language hasPrefix:@"zh"] ? @"战斗状态" : @"Combat status");
+    SettingsLabels(perfHudRow, [language hasPrefix:@"zh-t"] ? @"效能監控浮窗" :
+        !language.length || [language hasPrefix:@"zh"] ? @"性能监控浮窗" : @"Performance overlay");
     _section = unity.gchandle_new(section, false);
     _navigation = unity.gchandle_new(navToggle, false);
     _setting = unity.gchandle_new(toggle, false);
     _combatSetting = unity.gchandle_new(combatToggle, false);
+    _perfHudSetting = unity.gchandle_new(perfHudToggle, false);
     _scroll = unity.gchandle_new(scroll, false);
     Object *mobileSection = SettingsFindTransform(content, "Sec_Mobile");
     Object *mobileNavigation = SettingsFindTransform(Get(nav, "get_parent"), "Btn_Mobile");
@@ -1282,6 +1291,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     SetProperty(Get(nav, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(row, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(combatRow, "get_gameObject"), "SetActive", &active);
+    SetProperty(Get(perfHudRow, "get_gameObject"), "SetActive", &active);
     NSString *navigationIssue = SettingsInsertSection(spy, nav, section, mobileSection);
     _nativeNavigation = !navigationIssue;
     if (navigationIssue) [self prepareManualNavigation:nav toggle:navToggle];
@@ -1363,6 +1373,14 @@ static void SettingsLabels(Object *root, NSString *text) {
         if (combatOn != _previousCombatSetting) {
             _previousCombatSetting = combatOn;
             BPPCombatStatusSetEnabled(combatOn);
+        }
+    }
+    Object *perfHudToggle = _perfHudSetting ? unity.gchandle_get_target(_perfHudSetting) : NULL;
+    if (perfHudToggle) {
+        BOOL perfHudOn = BoxedTrue(Get(perfHudToggle, "get_isOn"));
+        if (perfHudOn != _previousPerfHudSetting) {
+            _previousPerfHudSetting = perfHudOn;
+            BPPDebugPerfHUDSetEnabled(perfHudOn);
         }
     }
 }
