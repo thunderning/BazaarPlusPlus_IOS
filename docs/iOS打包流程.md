@@ -26,7 +26,7 @@ python3 -B scripts/build_injector.py out/release
 | **Windows 原生** | 沿用既有流程（本次未实测） | Windows Git、Python 3.11+、`clang.exe`、`ld64.lld.exe`、iPhoneOS SDK、兼容面板 | 复制或检出 SDK 时须保留符号链接及 framework 重导出存根。 |
 | **Windows 下 WSL2** | **已实测通过**（Ubuntu 26.04.1 LTS，WSL2 x86_64，ext4 工作区，基于 `1836b0da54e34bc685d0f063584d1dadadddd16c` / `v0.5.2`） | Linux Git、Python 3.11+、匹配主机架构的 Linux `clang` 与 `ld64.lld`（LLD Mach-O 驱动）、WSL 可读的 iPhoneOS SDK、兼容面板 | WSL 可直接读取 Windows 侧的 `/mnt/c/.../iPhoneOS.sdk`，无需复制到 ext4。 |
 | **独立原生 Linux** | **仅脚本静态检查，未实测** | Linux Git、Python 3.11+、匹配主机架构的 Linux `clang` 与 `ld64.lld`、iPhoneOS SDK、兼容面板 | `build_plugin.py` 对 Linux 用户态的调用逻辑与 WSL2 一致，但尚未在独立原生 Linux 主机验证。 |
-| **macOS** | **CI 持续验证**（`macos-latest`） | Git、Python 3.11+、完整 Xcode（含 `clang`、`ld`、`codesign` 与 iPhoneOS SDK）、兼容面板 | 若工具目录同时提供 `ld64.lld`，`build_plugin.py` 优先使用其 `-adhoc_codesign`；否则使用 `ld` + `codesign`。 |
+| **macOS** | **CI 持续验证**（`macos-26-intel`） | Git、Python 3.11+、完整 Xcode（含 `clang`、`ld`、`codesign` 与 iPhoneOS SDK）、兼容面板 | 若工具目录同时提供 `ld64.lld`，`build_plugin.py` 优先使用其 `-adhoc_codesign`；否则使用 `ld` + `codesign`。 |
 
 **依赖分界说明（复用面板 vs 从源重建面板）**：
 - **仅复用同版本 Release 面板构建插件包**：只需上表所列工具与面板目录，**无需** Node.js、.NET、PowerShell 或游戏 IPA。
