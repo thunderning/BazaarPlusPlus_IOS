@@ -305,7 +305,9 @@ python3 -B scripts/build_plugin.py "$BPP_IOS_SDK" "$BPP_LLVM_BIN" \
 
 ### 发布 GitHub Release
 
-更新 `VERSION` 和用户文档，将提交推送到 `main`，等待该提交对应的工作流通过。在该次运行中下载 `BazaarPlusPlus-iOS-plugin` 和 `BazaarPlusPlus-iOS-injector` 两个 Artifacts。确认两个 ZIP 的版本与 `VERSION` 一致，再用该提交建立版本标签，并将两个 ZIP 附到同一个 Release。发布说明列出两个包的用途和桌面注入时需同时下载的文件。面板源码变更导致 CI 跳过插件 ZIP 时，须先从该提交重建面板与插件包。
+更新 `VERSION` 和用户文档，将提交推送到 `main`，等待该提交对应的 **iOS package CI** 运行通过。然后从 `main` 手动运行 [Publish iOS release](../.github/workflows/publish-release.yml)，填入该次 CI 的运行 ID 和 Markdown 发布说明。发布作业会核对 CI 提交与版本，将两个 ZIP 附到同一个 Release，并从构建提交创建对应标签。发布说明列出两个包的用途和桌面注入时需同时下载的文件。
+
+面板源码变更导致 CI 跳过插件 ZIP 时，须先为该提交重建面板和插件包，并通过 GitHub 手动创建对应 Release、上传两个 ZIP。
 
 ---
 

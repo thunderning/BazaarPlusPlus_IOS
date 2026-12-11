@@ -1,0 +1,83 @@
+name: Publish iOS release
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful iOS package CI run ID on main
+        type: string
+        required: true
+      release_notes:
+        description: Release notes in Markdown
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the build and publish its two ZIPs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
+          test -n "$RELEASE_NOTES"
+          build="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID")"
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .path == ".github/workflows/ci-build-plugin.yml" and .conclusion == "success" and
+            .head_branch == "main" and .head_repository.full_name == $repo
+          ' <<< "$build" > /dev/null
+          revision="$(jq -er '.head_sha' <<< "$build")"
+          git merge-base --is-ancestor "$revision" HEAD
+          version="$(git show "$revision:VERSION" | tr -d '\r\n')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            test "$(git rev-parse "$tag^{commit}")" = "$revision"
+          fi
+
+          work="$(mktemp -d)"
+          gh run download "$BUILD_RUN_ID" --name BazaarPlusPlus-iOS-plugin --dir "$work"
+          gh run download "$BUILD_RUN_ID" --name BazaarPlusPlus-iOS-injector --dir "$work"
+          plugin="$work/BazaarPlusPlus-iOS-$tag-plugin.zip"
+          injector="$work/BazaarPlusPlus-iOS-$tag-injector.zip"
+
+          python3 - "$plugin" "$injector" "$version" "$revision" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from zipfile import ZipFile
+
+          plugin, injector, version, revision = sys.argv[1:]
+          tools = {"BPP-Injector.bat", "inject_ipa.py", "inject_ipa_gui.py", "macho_inject.py"}
+          with ZipFile(plugin) as archive:
+              names = set(archive.namelist())
+              if archive.testzip() or names & tools:
+                  raise ValueError("Invalid plugin ZIP or bundled injector files")
+              meta = json.loads(archive.read("plugin.json"))
+              dylib = hashlib.sha256(archive.read("BazaarPlusPlus.dylib")).hexdigest()
+              if (meta["version"], meta["sourceRevision"], meta["dylibSha256"]) != (version, revision, dylib):
+                  raise ValueError("Plugin ZIP does not match the selected version and build")
+              if "BPPCatalog.bundle/panel-inputs.json" not in names:
+                  raise ValueError("Plugin ZIP is missing the catalog bundle")
+          with ZipFile(injector) as archive:
+              if archive.testzip() or set(archive.namelist()) != tools | {"README.md", "LICENSE"}:
+                  raise ValueError("Invalid desktop injector ZIP")
+          PY
+
+          printf '%s\n' "$RELEASE_NOTES" > "$work/notes.md"
+          gh release create "$tag" "$plugin#iOS 插件包" "$injector#桌面注入工具" \
+            --target "$revision" --title "BPP_iOS $tag" --notes-file "$work/notes.md" --latest
