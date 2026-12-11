@@ -2,11 +2,15 @@
 
 import argparse
 import json
+import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from macho_inject import verify_dylib
@@ -14,6 +18,7 @@ from panel_manifest import STAMP, committed_source, digest, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 DYLIB_INSTALL_NAME = "@rpath/BazaarPlusPlus.dylib"
+DEFAULT_SDK_VERSION = "26.2.0"
 
 C_SOURCES = ("UnityRuntimeCache.c", "GameFrameSchedule.c")
 OBJC_SOURCES = (
@@ -101,36 +106,100 @@ def read_plugin_version():
     return version
 
 
+def resolve_sdk_version(sdk, explicit=None):
+    if explicit is not None:
+        return explicit
+    for filename, load in (("SDKSettings.json", json.load), ("SDKSettings.plist", plistlib.load)):
+        try:
+            with (sdk / filename).open("rb") as settings:
+                data = load(settings)
+        except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
+            continue
+        version = data.get("Version") if isinstance(data, dict) else None
+        if isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version):
+            return version
+    return DEFAULT_SDK_VERSION
+
+
+@dataclass(frozen=True)
+class Toolchain:
+    clang: Path
+    linker: Path
+    codesign: Path | None = None
+
+
+def resolve_toolchain(bin_dir, *, platform=None):
+    platform = sys.platform if platform is None else platform
+
+    def find_tool(name):
+        candidates = (bin_dir / name, bin_dir / f"{name}.exe")
+        if platform == "win32":
+            candidates = candidates[::-1]
+        return next((path for path in candidates if path.is_file()), None)
+
+    clang = find_tool("clang")
+    linker = find_tool("ld64.lld")
+    if clang is None:
+        raise FileNotFoundError(f"clang not found in {bin_dir}")
+    if linker is not None:
+        return Toolchain(clang, linker)
+    if platform == "darwin":
+        linker = bin_dir / "ld"
+        if linker.is_file():
+            return Toolchain(clang, linker, Path("/usr/bin/codesign"))
+        raise FileNotFoundError(f"ld64.lld or Xcode ld not found in {bin_dir}")
+    raise FileNotFoundError(f"ld64.lld not found in {bin_dir}")
+
+
+def compile_command(clang, sdk, min_ios, *, objective_c=False):
+    command = [str(clang), "--no-default-config", "-target", f"arm64-apple-ios{min_ios}",
+               "-isysroot", str(sdk)]
+    subframeworks = sdk / "System/Library/SubFrameworks"
+    if objective_c and subframeworks.is_dir():
+        command.extend(["-iframework", str(subframeworks)])
+    return command
+
+
+def link_dylib(tools, sdk, out, min_ios, sdk_version, objects):
+    command = [
+        str(tools.linker), "-dylib", "-arch", "arm64", "-platform_version", "ios", min_ios, sdk_version,
+        "-syslibroot", str(sdk), "-install_name", DYLIB_INSTALL_NAME, "-headerpad_max_install_names",
+        "-framework", "Foundation", "-framework", "UIKit", "-framework", "WebKit",
+        "-framework", "QuartzCore", "-framework", "CoreGraphics", "-lSystem", "-lobjc", "-lsqlite3",
+    ]
+    if tools.codesign is None:
+        command.append("-adhoc_codesign")
+    subprocess.run([*command, "-o", str(out), *map(str, objects)], check=True)
+    if tools.codesign is not None:
+        subprocess.run([str(tools.codesign), "--force", "--sign", "-", str(out)], check=True)
+        subprocess.run([str(tools.codesign), "--verify", "--strict", str(out)], check=True)
+
+
 def build_dylib(sdk, llvm, stage, min_ios, sdk_version, marker):
+    tools = resolve_toolchain(llvm)
+    sdk_version = resolve_sdk_version(sdk, sdk_version)
     objects = []
     for filename in C_SOURCES:
         obj = stage / (filename + ".o")
         subprocess.run([
-            str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{min_ios}",
-            "-isysroot", str(sdk), "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror",
+            *compile_command(tools.clang, sdk, min_ios),
+            "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror",
             "-Wno-unused-parameter", "-c", str(ROOT / "src/ios" / filename),
             "-o", str(obj),
         ], check=True)
-        objects.append(str(obj))
+        objects.append(obj)
     for filename in OBJC_SOURCES:
         obj = stage / (filename + ".o")
         subprocess.run([
-            str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{min_ios}",
-            "-isysroot", str(sdk), "-iframework", str(sdk / "System/Library/SubFrameworks"),
+            *compile_command(tools.clang, sdk, min_ios, objective_c=True),
             "-fobjc-arc", "-fblocks", "-Os", "-Wall", "-Wextra", "-Werror",
             "-Wno-unused-parameter", f'-DBPP_BUILD_MARKER="{marker}"', "-c", str(ROOT / "src/ios" / filename),
             "-o", str(obj),
         ], check=True)
-        objects.append(str(obj))
+        objects.append(obj)
 
     out = stage / "BazaarPlusPlus.dylib"
-    subprocess.run([
-        str(llvm / "ld64.lld.exe"), "-dylib", "-arch", "arm64", "-platform_version", "ios", min_ios, sdk_version,
-        "-syslibroot", str(sdk), "-install_name", DYLIB_INSTALL_NAME, "-headerpad_max_install_names",
-        "-framework", "Foundation", "-framework", "UIKit", "-framework", "WebKit",
-        "-framework", "QuartzCore", "-framework", "CoreGraphics",
-        "-lSystem", "-lobjc", "-lsqlite3", "-adhoc_codesign", "-o", str(out), *objects,
-    ], check=True)
+    link_dylib(tools, sdk, out, min_ios, sdk_version, objects)
     binary = out.read_bytes()
     verify_dylib(binary, expected_install_name=DYLIB_INSTALL_NAME, expected_marker=marker)
     return binary
@@ -166,17 +235,15 @@ def validate_panel(panel, source_revision, *, reuse=False):
     return inputs, catalog, corpus
 
 
-def build_plugin(sdk, llvm, panel, output_dir, min_ios="15.0.0", sdk_version="26.2.0", *, reuse_panel=False):
+def build_plugin(sdk, llvm, panel, output_dir, min_ios="15.0.0", sdk_version=None, *, reuse_panel=False):
     version = read_plugin_version()
     panel = panel.resolve()
     sdk = sdk.resolve()
     llvm = llvm.resolve()
     output_dir = output_dir.resolve()
-    for tool in (llvm / "clang.exe", llvm / "ld64.lld.exe"):
-        if not tool.is_file():
-            raise FileNotFoundError(f"LLVM tool not found: {tool}")
     if not (sdk / "System/Library/Frameworks/UIKit.framework/Headers/UIKit.h").is_file():
         raise FileNotFoundError(f"iPhoneOS SDK with UIKit headers not found: {sdk}")
+    sdk_version = resolve_sdk_version(sdk, sdk_version)
 
     source_revision = committed_source()
     inputs, catalog, corpus = validate_panel(panel, source_revision, reuse=reuse_panel)
@@ -295,7 +362,7 @@ def main():
     parser.add_argument("panel", type=Path)
     parser.add_argument("output_dir", type=Path)
     parser.add_argument("--min-ios", default="15.0.0")
-    parser.add_argument("--sdk-version", default="26.2.0")
+    parser.add_argument("--sdk-version", help="Override the SDK version read from SDKSettings")
     parser.add_argument("--reuse-panel", action="store_true",
                         help="Reuse a prepared panel or released BPPCatalog.bundle if its panel sources still match")
     args = parser.parse_args()
