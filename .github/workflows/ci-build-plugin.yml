@@ -48,7 +48,9 @@ jobs:
           printf 'iPhoneOS %s SDK at %s, tools at %s\n' "$sdk_version" "$ios_sdk" "$llvm_bin"
 
       - name: Run Python tests with the iOS toolchain
-        run: python -B -m unittest discover -s tests -p 'test_*.py' -v
+        run: |
+          python_tmp="$(cd "$RUNNER_TEMP" && pwd -P)"
+          TMPDIR="$python_tmp" python -B -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Run Node catalog tests
         run: node --test tests/catalog-data.test.mjs

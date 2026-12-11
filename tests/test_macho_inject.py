@@ -84,7 +84,9 @@ def verify_adhoc_signature(binary):
     sig = binary[sig_meta["dataoff"]:sig_meta["dataoff"] + sig_meta["datasize"]]
     magic, total_len, count = struct.unpack_from(">3I", sig, 0)
     assert magic == macho_inject.CSMAGIC_EMBEDDED_SIGNATURE
-    assert total_len == len(sig)
+    # Apple codesign can leave zero padding in the LC_CODE_SIGNATURE allocation.
+    assert 12 + 8 * count <= total_len <= len(sig)
+    assert not any(sig[total_len:])
     assert count >= 1
 
     cd_off = None
