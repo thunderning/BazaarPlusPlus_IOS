@@ -4,11 +4,31 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import build_injector  # noqa: E402
 import build_plugin  # noqa: E402
+
+
+class InjectorPackageTests(unittest.TestCase):
+    def test_injector_zip_contains_only_desktop_tools_and_docs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            version = build_plugin.read_plugin_version()
+            output = build_injector.build_injector(Path(tmp))
+            self.assertEqual(output.name, f"BazaarPlusPlus-iOS-v{version}-injector.zip")
+            with ZipFile(output) as archive:
+                self.assertIsNone(archive.testzip())
+                self.assertCountEqual(archive.namelist(), [
+                    "inject_ipa.py", "inject_ipa_gui.py", "macho_inject.py",
+                    "BPP-Injector.bat", "README.md", "LICENSE",
+                ])
+                for filename in ("inject_ipa.py", "inject_ipa_gui.py", "macho_inject.py"):
+                    self.assertEqual(archive.read(filename), (ROOT / "scripts" / filename).read_bytes())
+                self.assertIn(f"BazaarPlusPlus-iOS-v{version}-plugin.zip",
+                              archive.read("README.md").decode("utf-8"))
 
 
 class BuildPluginToolchainTests(unittest.TestCase):

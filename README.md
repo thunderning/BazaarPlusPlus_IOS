@@ -1,6 +1,6 @@
 # BazaarPlusPlus iOS
 
-[![Version](https://img.shields.io/badge/version-0.5.2-6dd9a0?style=flat-square)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.5.3-6dd9a0?style=flat-square)](VERSION)
 [![License](https://img.shields.io/badge/license-MIT-e8c87a?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B%20arm64-c1875a?style=flat-square)](docs/adr/0003-standalone-dylib-plugin-distribution.md)
 
@@ -26,12 +26,15 @@
 
 ## 插件安装与使用方法
 
-自 `v0.5.0` 起，插件分发形态为独立的 **`BazaarPlusPlus.dylib` + `BPPCatalog.bundle`**（附带零编译依赖的桌面注入工具），不再绑定特定完整游戏安装包。
+从 `v0.5.3` 起，GitHub Releases 提供两个独立下载包。
+
+- **`BazaarPlusPlus-iOS-v0.5.3-plugin.zip`** 包含 `BazaarPlusPlus.dylib` 和 `BPPCatalog.bundle`。使用 LiveContainer 或支持直接添加插件的签名器时，只需下载此包。
+- **`BazaarPlusPlus-iOS-v0.5.3-injector.zip`** 包含桌面图形界面、命令行注入器和 Windows 启动脚本。使用桌面工具时需同时下载插件包。
 
 ### 准备工作
 
 1. 确保自身具备 **iOS 侧载环境与能力**（强烈推荐 **LiveContainer + SideStore** 组合，可免电脑无线续签并在游戏更新时直接保留插件）。
-2. 从 Releases 下载最新的 **`BazaarPlusPlus-iOS-v0.5.2-plugin.zip`**（或自行从源码构建）。
+2. 从 [Releases](https://github.com/thunderning/BazaarPlusPlus_IOS/releases/latest) 下载插件包。使用桌面工具时，从同一版本另行下载注入工具包。
 3. **自行获取**一份干净、未加密（原生脱壳）的《The Bazaar》iOS `.ipa` 文件（本仓库与插件包均不提供游戏本体）。
 
 ---
@@ -42,7 +45,7 @@
 
 1. 在 iPhone 上侧载安装 [LiveContainer](https://github.com/LiveContainer/LiveContainer)（建议配合 SideStore 实现无线续签）。
 2. 将干净脱壳版《The Bazaar》`.ipa` 导入 LiveContainer。
-3. 解压 `BazaarPlusPlus-iOS-v0.5.2-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
+3. 解压 `BazaarPlusPlus-iOS-v0.5.3-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
    - `BazaarPlusPlus.dylib`
    - `BPPCatalog.bundle`
 4. 在 LiveContainer 的 Apps 列表长按《The Bazaar》→ **Settings** → **Tweak Folder** 选择刚创建的 `BazaarPlusPlus` 文件夹，直接启动游戏即可。
@@ -51,25 +54,27 @@
 
 ### 方式二：桌面图形化 / 命令行注入工具（Windows / macOS，无需 Xcode / LLVM）
 
-适合习惯使用 Sideloadly、AltStore、SideStore、Feather 等工具直接签名安装独立图标的用户。工具仅依赖 **Python 3.10+** 标准库，无需安装 Xcode、LLVM 或 iOS SDK：
+适合习惯使用 Sideloadly、AltStore、SideStore、Feather 等工具直接签名安装独立图标的用户。工具需要 **Python 3.11+**，图形界面还需要 Tkinter。
 
 - **Windows 图形界面（推荐）**：
-  1. 解压 `BazaarPlusPlus-iOS-v0.5.2-plugin.zip` 到任意文件夹。
+  1. 解压 `BazaarPlusPlus-iOS-v0.5.3-injector.zip`。插件 ZIP 可以直接选用。
   2. 双击 **`BPP-Injector.bat`**（或直接把干净脱壳 `.ipa` 拖拽到 `BPP-Injector.bat` 上）启动图形界面。
-  3. 点击「选择 IPA...」选中你的干净脱壳游戏包 → 点击「开始注入」。
-  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.5.2.ipa`，使用你常用的侧载工具签名安装即可。
+  3. 选择干净脱壳游戏 IPA 和插件 ZIP（或解压后的插件目录），点击「开始注入」。
+  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.5.3.ipa`，使用你常用的侧载工具签名安装即可。
 
 - **macOS / Linux / 命令行**：
   ```bash
   # 打开图形界面
   python3 -B inject_ipa_gui.py
 
-  # 或直接使用命令行注入（在插件目录内运行）
-  python3 -B inject_ipa.py <干净脱壳游戏.ipa>
+  # 或在工具目录运行命令行注入
+  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.5.3-plugin.zip
 
-  # 也可手动指定插件压缩包或输出路径
-  python3 -B inject_ipa.py <干净脱壳游戏.ipa> <插件包.zip或目录> <输出.ipa>
+  # 可在最后追加输出路径
+  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.5.3-plugin.zip TheBazaar-BPP.ipa
   ```
+
+命令中的文件名可替换为实际路径。图形界面也可通过 `--plugin` 预填插件路径。
 
 注入工具会自动检查主程序是否未加密、是否尚未重复注入，随后向主程序写入 `@rpath/BazaarPlusPlus.dylib` 加载命令（及必要的 `@executable_path/Frameworks` rpath）、重写 ad-hoc 代码签名、放入 `Frameworks/BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle`，并对全包做 ZIP 与 SHA-256 校验。
 
@@ -119,12 +124,12 @@
 
 ### 目录结构
 
-- `VERSION`：当前插件版本号（`0.5.2`）。
+- `VERSION`：当前插件版本号（`0.5.3`）。
 - `src/ios/`：iOS 原生 arm64 动态库源码（UIKit 浮层、IL2CPP 缓存互操作、`GameFrameCoordinator`、`CoreWebHost`、`CatalogServer`、`CatalogArtwork`、`GameEncounters`、`ItemPreviewView`、`CombatStatus` 等）。
 - `src/SharedCatalog/`：引用上游 `BazaarPlusPlus.Core` 的共享项目配置与 NFKC 适配。
 - `src/CatalogCore/`：WebAssembly 桥接入口（`Program.cs`、`Encounters.cs`、`ItemPreviews.cs`、`TenWin.cs` 等）与锁定的上游版本文件 `upstream-revision.txt`。
 - `src/panel/`：打包进 `BPPCatalog.bundle/` 的 WebKit 前端资源（图鉴、十胜面板与单宿主运行时）。
-- `scripts/`：面板导出、WASM 适配、插件构建（`build_plugin.py`）、Mach-O 与 IPA 注入工具（`macho_inject.py`、`inject_ipa.py`、`inject_ipa_gui.py`）以及浏览器回归脚本（`smoke.mjs`）。
+- `scripts/`：面板导出、WASM 适配、插件构建（`build_plugin.py`）、注入工具打包（`build_injector.py`）、Mach-O 与 IPA 注入工具（`macho_inject.py`、`inject_ipa.py`、`inject_ipa_gui.py`）以及浏览器回归脚本（`smoke.mjs`）。
 - `tests/`：纯 C 原生核单测、Node 图鉴投影测试、Python Mach-O 与 GUI 注入测试。
 - `docs/`：架构决策记录（[ADR 0001](docs/adr/0001-single-core-web-host.md) · [0002](docs/adr/0002-unity-runtime-and-frame-coordinator.md) · [0003](docs/adr/0003-standalone-dylib-plugin-distribution.md)）、[接口文档](docs/接口文档.md)、[iOS 打包流程](docs/iOS打包流程.md) 与 [图鉴切片构建](docs/图鉴切片构建.md)。
 
@@ -142,7 +147,7 @@ clang -std=c11 -Wall -Wextra -Werror -O2 tests/native/test_runtime_and_frame.c s
 ./test_native.exe
 ```
 
-Windows 可用 LLVM 构建，macOS 可用 Xcode 构建。面板源码一致时，可以复用正式 Release 的 `BPPCatalog.bundle` 打包。GitHub Actions 的 macOS 工作流会运行测试、校验 dylib，并在面板兼容时上传插件 ZIP。
+Windows 可用 LLVM 构建，macOS 可用 Xcode 构建。面板源码一致时，可以复用正式 Release 的 `BPPCatalog.bundle` 打包。GitHub Actions 会独立上传注入工具 ZIP。macOS 作业运行测试、校验 dylib，并在面板兼容时上传插件 ZIP。
 
 本机构建、Release 面板复用及 CI 产物下载步骤见 [iOS 打包流程](docs/iOS打包流程.md)。重新准备面板数据见 [图鉴切片构建](docs/图鉴切片构建.md)。
 

@@ -1,6 +1,19 @@
 # iOS 打包流程
 
-当前项目自 `v0.5.0` 起采用「**独立动态库插件包（`BazaarPlusPlus.dylib` + `BPPCatalog.bundle`）+ 零编译依赖原包注入器（`inject_ipa.py` / `inject_ipa_gui.py`）**」的分发架构，彻底解耦插件构建与游戏本体 IPA。
+从 `v0.5.3` 起，同一版本发布两个独立 ZIP，版本号取自仓库的 `VERSION`。
+
+| 发布资产 | 内容与用途 |
+|---|---|
+| `BazaarPlusPlus-iOS-v<VERSION>-plugin.zip` | `BazaarPlusPlus.dylib`、`BPPCatalog.bundle/`、`plugin.json`、安装说明和许可证。LiveContainer 或直接注入时使用此包。 |
+| `BazaarPlusPlus-iOS-v<VERSION>-injector.zip` | 图形界面、命令行注入器、Windows 启动脚本及使用说明。运行时选择单独下载的插件 ZIP 或已解压的插件目录。 |
+
+## 单独打包桌面注入工具
+
+仅需 Python 3.11+。构建脚本将现有工具脚本、Windows 启动脚本、说明和许可证打入 ZIP，并校验 ZIP 完整性。
+
+```bash
+python3 -B scripts/build_injector.py out/release
+```
 
 ## 使用已有面板资源打包插件
 
@@ -286,9 +299,13 @@ python3 -B scripts/build_plugin.py "$BPP_IOS_SDK" "$BPP_LLVM_BIN" \
 
 ### GitHub Actions
 
-[`macOS plugin CI`](../.github/workflows/ci-build-plugin.yml) 在发往 `main` 的 PR、推送到 `main` 和手动运行时启动。工作流用 Xcode 的 iPhoneOS SDK 运行 Python 全量测试（含最小 dylib 验证）、Node 图鉴测试、原生 C11 测试，并构建和验证完整 dylib。
+[`iOS package CI`](../.github/workflows/ci-build-plugin.yml) 在发往 `main` 的 PR、推送到 `main` 和手动运行时启动。Ubuntu 作业独立打包桌面工具，并上传为 `BazaarPlusPlus-iOS-injector`。macOS 作业用 Xcode 的 iPhoneOS SDK 运行 Python 全量测试（含最小 dylib 验证）、Node 图鉴测试、原生 C11 测试，并构建和验证完整 dylib。
 
 工作流默认获取本仓库最新正式 Release，手动运行时可用 `release_tag` 选择其他正式 Release。它要求该 Release 有唯一匹配的插件 ZIP，只提取其中的 `BPPCatalog.bundle`。面板输入和源码匹配时，完整插件 ZIP 可在对应运行的 **Artifacts** 区域下载（`BazaarPlusPlus-iOS-plugin`）。确认面板源码变化时，日志会列出改动路径并跳过 ZIP，测试和 dylib 构建仍会执行。下载、解压、校验和构建错误会使工作流失败。
+
+### 发布 GitHub Release
+
+更新 `VERSION` 和用户文档，将提交推送到 `main`，等待该提交对应的工作流通过。在该次运行中下载 `BazaarPlusPlus-iOS-plugin` 和 `BazaarPlusPlus-iOS-injector` 两个 Artifacts。确认两个 ZIP 的版本与 `VERSION` 一致，再用该提交建立版本标签，并将两个 ZIP 附到同一个 Release。发布说明列出两个包的用途和桌面注入时需同时下载的文件。面板源码变更导致 CI 跳过插件 ZIP 时，须先从该提交重建面板与插件包。
 
 ---
 
@@ -323,12 +340,13 @@ python3 -B scripts/build_plugin.py "$BPP_IOS_SDK" "$BPP_LLVM_BIN" \
 4. **构建独立插件包（`scripts/build_plugin.py`）。**
    - 将 `src/ios/` 全部 C / Objective-C 模块编译链接为 arm64 动态库 `BazaarPlusPlus.dylib`（`-dylib -install_name @rpath/BazaarPlusPlus.dylib`），并进行 ad-hoc 签名；
    - 通过 `macho_inject.verify_dylib()` 校验 Mach-O 类型、安装名、签名加载命令、零非系统库依赖与构建标记；
-   - 组装 `BazaarPlusPlus-iOS-v<VERSION>-plugin/`、`BazaarPlusPlus-iOS-v<VERSION>-plugin.zip` 与 `.build.json`（包含 `BazaarPlusPlus.dylib`、`BPPCatalog.bundle/`、`plugin.json`、`inject_ipa_gui.py`、`inject_ipa.py`、`macho_inject.py`、`BPP-Injector.bat` 与 `INSTALL.md`）。
-5. **注入与 IPA 校验（`scripts/inject_ipa.py` 或兼容包装 `scripts/package_ipa.py`）。**
+   - 组装 `BazaarPlusPlus-iOS-v<VERSION>-plugin/`、`BazaarPlusPlus-iOS-v<VERSION>-plugin.zip` 与 `.build.json`。
+5. **打包桌面注入工具（`scripts/build_injector.py`）。** 此步可独立执行，输出版本相同的 `BazaarPlusPlus-iOS-v<VERSION>-injector.zip`。
+6. **注入与 IPA 校验（`scripts/inject_ipa.py` 或兼容包装 `scripts/package_ipa.py`）。**
    - 校验目标 IPA 的 `CFBundleIdentifier` 与 `UnityFramework.framework`，确认主程序未加密（`cryptid == 0`）且未重复注入；
    - 向原主程序写入 `LC_LOAD_DYLIB`（`@rpath/BazaarPlusPlus.dylib`）并按 Apple Mach-O 规范重写 SHA-256 ad-hoc 代码签名，将 `BazaarPlusPlus.dylib` 放入 `Frameworks/`、`BPPCatalog.bundle/` 放入 `.app/` 根目录；
    - 校验输出 IPA 的 ZIP 完整性、所有未修改原始条目的 CRC 与大小不变、主程序加载命令与代码签名有效，以及新增文件的逐项 SHA-256，最后写出 `.build.json`。
-6. **真机安装与验收。** 将独立插件包放入 LiveContainer Tweaks 目录，或将注入后的 IPA 侧载到配对 iPhone 上启动验证，核对构建标记、原生提示/预览、图鉴、十胜推荐与战斗状态栏表现，并将新接口结论录入 [接口文档](接口文档.md)。
+7. **真机安装与验收。** 将独立插件包放入 LiveContainer Tweaks 目录，或将注入后的 IPA 侧载到配对 iPhone 上启动验证，核对构建标记、原生提示/预览、图鉴、十胜推荐与战斗状态栏表现，并将新接口结论录入 [接口文档](接口文档.md)。
 
 ## 构建命令速查（从源重建面板 + 打包 + 注入）
 
@@ -348,7 +366,11 @@ if ($LASTEXITCODE -ne 0) { throw '面板准备失败' }
 python -B scripts/build_plugin.py $sdk $llvm $panel out/release
 if ($LASTEXITCODE -ne 0) { throw '插件包构建失败' }
 
-# 3. 将插件包注入干净脱壳 IPA（可选，验证注入产物）
+# 3. 单独打包桌面注入工具
+python -B scripts/build_injector.py out/release
+if ($LASTEXITCODE -ne 0) { throw '注入工具包构建失败' }
+
+# 4. 将插件包注入干净脱壳 IPA（可选，验证注入产物）
 $ver = (Get-Content VERSION -Raw).Trim()
 python -B scripts/inject_ipa.py $ipa "out/release/BazaarPlusPlus-iOS-v$ver-plugin.zip" "out/release/TheBazaar-BPP-v$ver.ipa"
 if ($LASTEXITCODE -ne 0) { throw 'IPA 注入失败' }

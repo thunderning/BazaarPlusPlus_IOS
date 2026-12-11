@@ -1,4 +1,4 @@
-name: macOS plugin CI
+name: iOS package CI
 
 on:
   pull_request:
@@ -16,6 +16,28 @@ permissions:
   contents: read
 
 jobs:
+  injector:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Build the desktop injector ZIP
+        run: python -B scripts/build_injector.py out/ci-injector
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BazaarPlusPlus-iOS-injector
+          path: out/ci-injector/BazaarPlusPlus-iOS-v*-injector.zip
+          if-no-files-found: error
+          compression-level: 0
+
   build:
     runs-on: macos-latest
     steps:
