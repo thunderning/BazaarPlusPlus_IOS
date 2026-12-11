@@ -10,7 +10,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from macho_inject import verify_dylib
-from panel_manifest import STAMP, digest, verify
+from panel_manifest import STAMP, committed_source, digest, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 DYLIB_INSTALL_NAME = "@rpath/BazaarPlusPlus.dylib"
@@ -116,7 +116,8 @@ def build_dylib(sdk, llvm, stage, min_ios, sdk_version, marker):
         obj = stage / (filename + ".o")
         subprocess.run([
             str(llvm / "clang.exe"), "--no-default-config", "-target", f"arm64-apple-ios{min_ios}",
-            "-isysroot", str(sdk), "-fobjc-arc", "-fblocks", "-Os", "-Wall", "-Wextra", "-Werror",
+            "-isysroot", str(sdk), "-iframework", str(sdk / "System/Library/SubFrameworks"),
+            "-fobjc-arc", "-fblocks", "-Os", "-Wall", "-Wextra", "-Werror",
             "-Wno-unused-parameter", f'-DBPP_BUILD_MARKER="{marker}"', "-c", str(ROOT / "src/ios" / filename),
             "-o", str(obj),
         ], check=True)
@@ -135,7 +136,7 @@ def build_dylib(sdk, llvm, stage, min_ios, sdk_version, marker):
     return binary
 
 
-def validate_panel(panel):
+def validate_panel(panel, source_revision, *, reuse=False):
     framework = panel / "_framework"
     for required in (
         panel / "index.html", panel / "app.mjs", panel / "catalog-panel.mjs", panel / "catalog-close.js",
@@ -157,7 +158,7 @@ def validate_panel(panel):
     for card in catalog["cards"]:
         if not (panel / card["art"]).is_file():
             raise FileNotFoundError(card["art"])
-    inputs = verify(panel)
+    inputs = verify(panel, source_revision, reuse=reuse)
     corpus_path = panel / "ten-win-builds.json"
     corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
     if (corpus["kind"], corpus["schema_version"]) != ("ten_win_builds", 2):
@@ -165,16 +166,20 @@ def validate_panel(panel):
     return inputs, catalog, corpus
 
 
-def build_plugin(sdk, llvm, panel, output_dir, min_ios="15.0.0", sdk_version="26.2.0"):
+def build_plugin(sdk, llvm, panel, output_dir, min_ios="15.0.0", sdk_version="26.2.0", *, reuse_panel=False):
     version = read_plugin_version()
     panel = panel.resolve()
     sdk = sdk.resolve()
     llvm = llvm.resolve()
     output_dir = output_dir.resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
+    for tool in (llvm / "clang.exe", llvm / "ld64.lld.exe"):
+        if not tool.is_file():
+            raise FileNotFoundError(f"LLVM tool not found: {tool}")
+    if not (sdk / "System/Library/Frameworks/UIKit.framework/Headers/UIKit.h").is_file():
+        raise FileNotFoundError(f"iPhoneOS SDK with UIKit headers not found: {sdk}")
 
-    inputs, catalog, corpus = validate_panel(panel)
-    source_revision = inputs["sourceRevision"]
+    source_revision = committed_source()
+    inputs, catalog, corpus = validate_panel(panel, source_revision, reuse=reuse_panel)
     catalog_hash = inputs["files"]["catalog.json"]
     corpus_hash = inputs["files"]["ten-win-builds.json"]
     marker = f"bpp-ios-{version}-{source_revision[:9]}-{catalog_hash[:9]}-{corpus_hash[:9]}"
@@ -185,10 +190,7 @@ def build_plugin(sdk, llvm, panel, output_dir, min_ios="15.0.0", sdk_version="26
     plugin_dir = output_dir / plugin_name
     zip_path = output_dir / f"{plugin_name}.zip"
     build_json_path = output_dir / f"{plugin_name}.build.json"
-    if plugin_dir.exists():
-        shutil.rmtree(plugin_dir)
-    if zip_path.exists():
-        zip_path.unlink()
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
         stage = Path(temporary)
@@ -212,6 +214,7 @@ def build_plugin(sdk, llvm, panel, output_dir, min_ios="15.0.0", sdk_version="26
             "version": version,
             "build": marker,
             "sourceRevision": source_revision,
+            "panelSourceRevision": inputs["sourceRevision"],
             "coreRevision": inputs["coreRevision"],
             "catalogSha256": catalog_hash,
             "tenWinCorpus": {
@@ -265,11 +268,14 @@ def build_plugin(sdk, llvm, panel, output_dir, min_ios="15.0.0", sdk_version="26
             for file_path in sorted(staged_plugin.rglob("*")):
                 if file_path.is_file():
                     archive.write(file_path, file_path.relative_to(staged_plugin).as_posix())
-        if ZipFile(staged_zip).testzip():
-            raise ValueError("Plugin ZIP integrity check failed")
+        with ZipFile(staged_zip) as archive:
+            if archive.testzip():
+                raise ValueError("Plugin ZIP integrity check failed")
 
+        if plugin_dir.exists():
+            shutil.rmtree(plugin_dir)
         shutil.move(str(staged_plugin), str(plugin_dir))
-        staged_zip.rename(zip_path)
+        staged_zip.replace(zip_path)
 
     build_record = {
         **plugin_meta,
@@ -290,9 +296,14 @@ def main():
     parser.add_argument("output_dir", type=Path)
     parser.add_argument("--min-ios", default="15.0.0")
     parser.add_argument("--sdk-version", default="26.2.0")
+    parser.add_argument("--reuse-panel", action="store_true",
+                        help="Reuse a prepared panel or released BPPCatalog.bundle if its panel sources still match")
     args = parser.parse_args()
-    record = build_plugin(args.sdk, args.llvm, args.panel, args.output_dir,
-                          min_ios=args.min_ios, sdk_version=args.sdk_version)
+    try:
+        record = build_plugin(args.sdk, args.llvm, args.panel, args.output_dir,
+                              min_ios=args.min_ios, sdk_version=args.sdk_version, reuse_panel=args.reuse_panel)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Plugin build failed: {error}\n")
     print(json.dumps(record, indent=2), flush=True)
 
 

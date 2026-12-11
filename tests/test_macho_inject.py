@@ -152,8 +152,8 @@ class MachoInjectTests(unittest.TestCase):
 
     def test_compile_minimal_dylib_if_toolchain_present(self):
         tools = Path(os.environ.get("LOCALAPPDATA", "")) / "NS Port Builder"
-        sdk = tools / "sdks/iPhoneOS27.2.sdk"
-        llvm = tools / "tools/llvm-mingw-20261020/bin"
+        sdk = Path(os.environ.get("BPP_IOS_SDK", tools / "sdks/iPhoneOS27.2.sdk"))
+        llvm = Path(os.environ.get("BPP_LLVM_BIN", tools / "tools/llvm-mingw-20261020/bin"))
         if not (sdk.is_dir() and (llvm / "clang.exe").is_file() and (llvm / "ld64.lld.exe").is_file()):
             self.skipTest("iOS clang/lld toolchain not present")
         with tempfile.TemporaryDirectory() as tmp:
