@@ -1,0 +1,209 @@
+name: macOS plugin CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published release tag to reuse (defaults to the latest stable release)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Find Xcode's iPhoneOS SDK and tools
+        run: |
+          xcodebuild -version
+          ios_sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          ios_clang="$(xcrun --sdk iphoneos --find clang)"
+          ios_linker="$(xcrun --sdk iphoneos --find ld)"
+          llvm_bin="$(dirname "$ios_clang")"
+          test "$ios_linker" = "$llvm_bin/ld"
+          test -d "$ios_sdk"
+          printf 'BPP_IOS_SDK=%s\nBPP_IOS_SDK_VERSION=%s\nBPP_LLVM_BIN=%s\n' \
+            "$ios_sdk" "$sdk_version" "$llvm_bin" >> "$GITHUB_ENV"
+          printf 'iPhoneOS %s SDK at %s, tools at %s\n' "$sdk_version" "$ios_sdk" "$llvm_bin"
+
+      - name: Run Python tests with the iOS toolchain
+        run: python -B -m unittest discover -s tests -p 'test_*.py' -v
+
+      - name: Run Node catalog tests
+        run: node --test tests/catalog-data.test.mjs
+
+      - name: Run native C11 tests
+        run: |
+          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -O2 \
+            tests/native/test_runtime_and_frame.c src/ios/UnityRuntimeCache.c \
+            src/ios/GameFrameSchedule.c -o "$RUNNER_TEMP/test_native"
+          "$RUNNER_TEMP/test_native"
+
+      - name: Build and verify the standalone iOS dylib
+        run: |
+          python -B - <<'PY'
+          import os
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from build_plugin import build_dylib
+          from macho_inject import verify_dylib
+
+          sdk = Path(os.environ["BPP_IOS_SDK"])
+          llvm = Path(os.environ["BPP_LLVM_BIN"])
+          with tempfile.TemporaryDirectory() as stage:
+              marker = "bpp-ios-ci"
+              binary = build_dylib(sdk, llvm, Path(stage), "15.0.0", os.environ["BPP_IOS_SDK_VERSION"], marker)
+              verify_dylib(binary, expected_marker=marker)
+          print(f"Verified signed arm64 BazaarPlusPlus.dylib ({len(binary)} bytes)")
+          PY
+
+      - name: Download the release plugin and extract its panel bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import shutil
+          import stat
+          import subprocess
+          from pathlib import Path
+          from urllib.parse import quote
+          from zipfile import ZipFile
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["RELEASE_TAG"]
+          release_path = f"tags/{quote(tag, safe='')}" if tag else "latest"
+          release = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/releases/{release_path}"]))
+          if release["draft"] or release["prerelease"]:
+              raise SystemExit("The panel source must be a published stable release")
+          assets = [asset for asset in release["assets"] if
+                    re.fullmatch(r"BazaarPlusPlus-iOS-v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?-plugin\.zip",
+                                 asset["name"])]
+          if len(assets) != 1:
+              raise SystemExit(f"Expected one plugin ZIP in release {release['tag_name']!r}, found {len(assets)}")
+          asset = assets[0]
+          work = Path(os.environ["RUNNER_TEMP"]) / "bpp-release"
+          work.mkdir()
+          archive_path = work / asset["name"]
+          subprocess.run(["gh", "release", "download", "--repo", repo, "--pattern", asset["name"],
+                          "--output", str(archive_path), "--", release["tag_name"]], check=True)
+          if archive_path.stat().st_size != asset["size"]:
+              raise SystemExit("Downloaded plugin ZIP size differs from the release asset")
+          if asset.get("digest"):
+              with archive_path.open("rb") as downloaded:
+                  digest = hashlib.file_digest(downloaded, "sha256").hexdigest()
+              if asset["digest"] != f"sha256:{digest}":
+                  raise SystemExit("Downloaded plugin ZIP SHA-256 differs from the release asset")
+          print(f"Downloaded {asset['name']} from {release['tag_name']!r}")
+
+          panel = work / "BPPCatalog.bundle"
+          panel.mkdir()
+          with ZipFile(archive_path) as archive:
+              for entry in archive.infolist():
+                  prefix = "BPPCatalog.bundle/"
+                  if not entry.filename.startswith(prefix):
+                      continue
+                  relative = entry.filename.removeprefix(prefix).removesuffix("/")
+                  if not relative and entry.is_dir():
+                      continue
+                  parts = relative.split("/")
+                  if any(part in ("", ".", "..") or "\\" in part for part in parts):
+                      raise ValueError(f"Unsafe panel archive path: {entry.filename!r}")
+                  file_type = stat.S_IFMT(entry.external_attr >> 16)
+                  expected_type = stat.S_IFDIR if entry.is_dir() else stat.S_IFREG
+                  if file_type not in (0, expected_type):
+                      raise ValueError(f"Unsupported panel archive entry: {entry.filename!r}")
+                  target = panel.joinpath(*parts)
+                  if entry.is_dir():
+                      target.mkdir(parents=True, exist_ok=True)
+                  else:
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      with archive.open(entry) as source, target.open("xb") as destination:
+                          shutil.copyfileobj(source, destination)
+          if not (panel / "panel-inputs.json").is_file():
+              raise FileNotFoundError("Release plugin ZIP is missing BPPCatalog.bundle/panel-inputs.json")
+          PY
+
+      - name: Build and validate the plugin ZIP when the release panel matches
+        id: package
+        run: |
+          python -B - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from panel_manifest import PANEL_SOURCES, STAMP, committed_source, panel_hashes
+
+          panel = Path(os.environ["RUNNER_TEMP"]) / "bpp-release" / "BPPCatalog.bundle"
+          manifest = json.loads((panel / STAMP).read_text(encoding="utf-8"))
+          if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
+              raise ValueError("Invalid release panel input manifest")
+          revision = committed_source()
+          panel_revision = manifest.get("sourceRevision")
+          if (not isinstance(panel_revision, str) or len(panel_revision) != len(revision)
+                  or not re.fullmatch(r"[0-9a-f]+", panel_revision)):
+              raise ValueError("Invalid release panel sourceRevision")
+          changes = subprocess.check_output(
+              ["git", "diff", "--name-only", "-z", f"{panel_revision}^{{commit}}", revision, "--", *PANEL_SOURCES],
+              text=True,
+          ).rstrip("\0")
+          if changes:
+              # A source change can skip packaging once the archived panel inputs have been verified.
+              recorded_core = subprocess.check_output(
+                  ["git", "show", f"{panel_revision}:src/CatalogCore/upstream-revision.txt"], text=True,
+              ).strip()
+              hashes = panel_hashes(panel)
+              if "build.json" not in manifest["files"]:
+                  hashes.pop("build.json", None)
+              if manifest != {"sourceRevision": panel_revision, "coreRevision": recorded_core, "files": hashes}:
+                  raise ValueError("Release panel assets or build revisions differ from their recorded inputs")
+              changed_paths = json.dumps(changes.split("\0"), ensure_ascii=True)
+              print(f"Skipping plugin ZIP: panel sources changed since {panel_revision}: {changed_paths}")
+              sys.exit(0)
+
+          subprocess.run([sys.executable, "-B", "scripts/build_plugin.py",
+                          os.environ["BPP_IOS_SDK"], os.environ["BPP_LLVM_BIN"], str(panel), "out/ci-plugin",
+                          "--sdk-version", os.environ["BPP_IOS_SDK_VERSION"], "--reuse-panel"], check=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("zip_ready=true", file=output)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: steps.package.outputs.zip_ready == 'true'
+        with:
+          name: BazaarPlusPlus-iOS-plugin
+          path: out/ci-plugin/BazaarPlusPlus-iOS-v*-plugin.zip
+          if-no-files-found: error
+          compression-level: 0

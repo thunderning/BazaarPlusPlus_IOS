@@ -4,7 +4,11 @@
 
 ## 使用已有面板资源打包插件
 
-如果只修改了原生代码，可以复用已有面板目录，或从已发布的插件 ZIP 中解压 `BPPCatalog.bundle`。此流程仅需 Git、Python 3.11+、iPhoneOS SDK，以及包含 `clang.exe` 和 `ld64.lld.exe` 的 Windows LLVM。构建会生成插件 ZIP，原版 IPA 和游戏缓存只用于重新导出图鉴或测试注入。
+如果面板源码没有变化，可以复用已有面板目录，或从本仓库的正式 Release 插件 ZIP（例如 `v0.5.2`）中解压 `BPPCatalog.bundle`。此流程需要 Git、Python 3.11+ 和 iPhoneOS 工具链。原版 IPA 和游戏缓存用于重新导出图鉴或测试注入。
+
+### Windows
+
+使用 iPhoneOS SDK 和包含 `clang.exe`、`ld64.lld.exe` 的 LLVM 工具链。
 
 ```powershell
 python -B scripts/build_plugin.py $sdk $llvm $panel out/release --reuse-panel
@@ -14,12 +18,32 @@ python -B scripts/build_plugin.py $sdk $llvm $panel out/release --reuse-panel
 
 在 Windows 上复制或检出 iPhoneOS SDK 时，需要保留 SDK 的符号链接和 framework 重导出库。例如 iOS 26.2 的 UIKit 头文件依赖 `System/Library/SubFrameworks`，链接时还会读取 `System/Library/PrivateFrameworks` 和 `System/Cryptexes` 下的系统库 `.tbd` 存根文件。
 
+### macOS
+
+使用包含 iPhoneOS SDK 的完整 Xcode，并确保 `xcode-select -p` 指向该 Xcode。设置 SDK 与工具链路径后，可以运行实际 iOS dylib 测试并构建插件 ZIP。
+
+```bash
+export BPP_IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+export BPP_LLVM_BIN="$(dirname "$(xcrun --sdk iphoneos --find clang)")"
+python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+python3 -B scripts/build_plugin.py "$BPP_IOS_SDK" "$BPP_LLVM_BIN" \
+  /path/to/BPPCatalog.bundle out/release --reuse-panel
+```
+
+原生 `ld` 链接后，脚本用 `codesign` 执行并验证 ad-hoc 签名。若工具目录提供 `ld64.lld`，脚本优先使用它的 ad-hoc 签名功能。SDK 版本依次从 `SDKSettings.json` 和 `SDKSettings.plist` 读取，无法读取时使用 `26.2.0`，显式传入的 `--sdk-version` 优先。
+
+### GitHub Actions
+
+[`macOS plugin CI`](../.github/workflows/ci-build-plugin.yml) 在发往 `main` 的 PR、推送到 `main` 和手动运行时启动。工作流用 Xcode 的 iPhoneOS SDK 运行 Python 全量测试（含最小 dylib 验证）、Node 图鉴测试、原生 C11 测试，并构建和验证完整 dylib。
+
+工作流默认获取本仓库最新正式 Release，手动运行时可用 `release_tag` 选择其他正式 Release。它要求该 Release 有唯一匹配的插件 ZIP，只提取其中的 `BPPCatalog.bundle`。面板输入和源码匹配时，完整插件 ZIP 可在对应运行的 **Artifacts** 区域下载（`BazaarPlusPlus-iOS-plugin`）。确认面板源码变化时，日志会列出改动路径并跳过 ZIP，测试和 dylib 构建仍会执行。下载、解压、校验和构建错误会使工作流失败。
+
 ## 构建输入与工具链要求
 
 | 项目 | 说明与用途 |
 |---|---|
 | 基准游戏 IPA | 干净脱壳版《The Bazaar》IPA（例如 `1.0.10 / 13334`）。仅用于提取基准卡图/构建 `BPPCatalog.bundle` 与测试注入，不随插件包分发。 |
-| 本机工具链 | Python 3.11+（推荐 3.12+，导出卡图需安装 `UnityPy==1.25.4`）、Node.js 20+、.NET 10 SDK，以及用于交叉编译 arm64 `.dylib` 的 `iPhoneOS.sdk` + LLVM (`clang` / `ld64.lld`) 工具链。 |
+| 本机工具链 | Python 3.11+（推荐 3.12+，导出卡图需安装 `UnityPy==1.25.4`）、Node.js 20+、.NET 10 SDK，以及用于构建 arm64 `.dylib` 的 iPhoneOS SDK 和 LLVM（`clang` / `ld64.lld`）或 Xcode（`clang` / `ld` / `codesign`）。 |
 | 上游与游戏数据 | 本机游戏缓存 `GameData.db` 与 `translations/zh-CN.bytes`，以及带 `.git` 的上游 `BazaarPlusPlus` 仓库检出（须匹配 `src/CatalogCore/upstream-revision.txt` 记录的提交哈希）。 |
 | 用户侧注入工具 | `scripts/inject_ipa_gui.py`、`scripts/inject_ipa.py` 与 `scripts/macho_inject.py`（纯 Python 标准库），在用户电脑上无需 Xcode / LLVM / SDK 即可通过图形界面或命令行将独立插件包注入任意干净脱壳《The Bazaar》IPA。 |
 
@@ -32,8 +56,8 @@ python -B scripts/build_plugin.py $sdk $llvm $panel out/release --reuse-panel
    - Python Mach-O 注入测试：`python -B -m unittest discover -s tests -p "test_*.py" -v`。设置 `BPP_IOS_SDK` 和 `BPP_LLVM_BIN` 可指定测试使用的 SDK 和 LLVM，启用 arm64 动态库编译验证。
 3. **准备面板与共享 Core（`scripts/prepare_panel.ps1`）。** 生成 `BPPCatalog` 面板目录、`catalog.json`、回退卡图、`_framework/*.wasm` 与 `panel-inputs.json` 校验清单。
 4. **构建独立插件包（`scripts/build_plugin.py`）。**
-   - 将 `src/ios/` 全部 C / Objective-C 模块编译链接为 arm64 动态库 `BazaarPlusPlus.dylib`（`-dylib -install_name @rpath/BazaarPlusPlus.dylib -adhoc_codesign`）；
-   - 通过 `macho_inject.verify_dylib()` 校验 Mach-O 类型、安装名、ad-hoc 签名、零非系统库依赖与构建标记；
+   - 将 `src/ios/` 全部 C / Objective-C 模块编译链接为 arm64 动态库 `BazaarPlusPlus.dylib`（`-dylib -install_name @rpath/BazaarPlusPlus.dylib`），并进行 ad-hoc 签名；
+   - 通过 `macho_inject.verify_dylib()` 校验 Mach-O 类型、安装名、签名加载命令、零非系统库依赖与构建标记；
    - 组装 `BazaarPlusPlus-iOS-v<VERSION>-plugin/`、`BazaarPlusPlus-iOS-v<VERSION>-plugin.zip` 与 `.build.json`（包含 `BazaarPlusPlus.dylib`、`BPPCatalog.bundle/`、`plugin.json`、`inject_ipa_gui.py`、`inject_ipa.py`、`macho_inject.py`、`BPP-Injector.bat` 与 `INSTALL.md`）。
 5. **注入与 IPA 校验（`scripts/inject_ipa.py` 或兼容包装 `scripts/package_ipa.py`）。**
    - 校验目标 IPA 的 `CFBundleIdentifier` 与 `UnityFramework.framework`，确认主程序未加密（`cryptid == 0`）且未重复注入；

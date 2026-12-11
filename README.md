@@ -1,6 +1,6 @@
 # BazaarPlusPlus iOS
 
-[![Version](https://img.shields.io/badge/version-0.5.0-6dd9a0?style=flat-square)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.5.2-6dd9a0?style=flat-square)](VERSION)
 [![License](https://img.shields.io/badge/license-MIT-e8c87a?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B%20arm64-c1875a?style=flat-square)](docs/adr/0003-standalone-dylib-plugin-distribution.md)
 
@@ -31,7 +31,7 @@
 ### 准备工作
 
 1. 确保自身具备 **iOS 侧载环境与能力**（强烈推荐 **LiveContainer + SideStore** 组合，可免电脑无线续签并在游戏更新时直接保留插件）。
-2. 从 Releases 下载最新的 **`BazaarPlusPlus-iOS-v0.5.0-plugin.zip`**（或自行从源码构建）。
+2. 从 Releases 下载最新的 **`BazaarPlusPlus-iOS-v0.5.2-plugin.zip`**（或自行从源码构建）。
 3. **自行获取**一份干净、未加密（原生脱壳）的《The Bazaar》iOS `.ipa` 文件（本仓库与插件包均不提供游戏本体）。
 
 ---
@@ -42,7 +42,7 @@
 
 1. 在 iPhone 上侧载安装 [LiveContainer](https://github.com/LiveContainer/LiveContainer)（建议配合 SideStore 实现无线续签）。
 2. 将干净脱壳版《The Bazaar》`.ipa` 导入 LiveContainer。
-3. 解压 `BazaarPlusPlus-iOS-v0.5.0-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
+3. 解压 `BazaarPlusPlus-iOS-v0.5.2-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
    - `BazaarPlusPlus.dylib`
    - `BPPCatalog.bundle`
 4. 在 LiveContainer 的 Apps 列表长按《The Bazaar》→ **Settings** → **Tweak Folder** 选择刚创建的 `BazaarPlusPlus` 文件夹，直接启动游戏即可。
@@ -54,10 +54,10 @@
 适合习惯使用 Sideloadly、AltStore、SideStore、Feather 等工具直接签名安装独立图标的用户。工具仅依赖 **Python 3.10+** 标准库，无需安装 Xcode、LLVM 或 iOS SDK：
 
 - **Windows 图形界面（推荐）**：
-  1. 解压 `BazaarPlusPlus-iOS-v0.5.0-plugin.zip` 到任意文件夹。
+  1. 解压 `BazaarPlusPlus-iOS-v0.5.2-plugin.zip` 到任意文件夹。
   2. 双击 **`BPP-Injector.bat`**（或直接把干净脱壳 `.ipa` 拖拽到 `BPP-Injector.bat` 上）启动图形界面。
   3. 点击「选择 IPA...」选中你的干净脱壳游戏包 → 点击「开始注入」。
-  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.5.0.ipa`，使用你常用的侧载工具签名安装即可。
+  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.5.2.ipa`，使用你常用的侧载工具签名安装即可。
 
 - **macOS / Linux / 命令行**：
   ```bash
@@ -119,7 +119,7 @@
 
 ### 目录结构
 
-- `VERSION`：当前插件版本号（`0.5.0`）。
+- `VERSION`：当前插件版本号（`0.5.2`）。
 - `src/ios/`：iOS 原生 arm64 动态库源码（UIKit 浮层、IL2CPP 缓存互操作、`GameFrameCoordinator`、`CoreWebHost`、`CatalogServer`、`CatalogArtwork`、`GameEncounters`、`ItemPreviewView`、`CombatStatus` 等）。
 - `src/SharedCatalog/`：引用上游 `BazaarPlusPlus.Core` 的共享项目配置与 NFKC 适配。
 - `src/CatalogCore/`：WebAssembly 桥接入口（`Program.cs`、`Encounters.cs`、`ItemPreviews.cs`、`TenWin.cs` 等）与锁定的上游版本文件 `upstream-revision.txt`。
@@ -142,7 +142,9 @@ clang -std=c11 -Wall -Wextra -Werror -O2 tests/native/test_runtime_and_frame.c s
 ./test_native.exe
 ```
 
-完整源码编译与插件打包流程见 [iOS 打包流程](docs/iOS打包流程.md) 与 [图鉴切片构建](docs/图鉴切片构建.md)。
+Windows 可用 LLVM 构建，macOS 可用 Xcode 构建。面板源码一致时，可以复用正式 Release 的 `BPPCatalog.bundle` 打包。GitHub Actions 的 macOS 工作流会运行测试、校验 dylib，并在面板兼容时上传插件 ZIP。
+
+本机构建、Release 面板复用及 CI 产物下载步骤见 [iOS 打包流程](docs/iOS打包流程.md)。重新准备面板数据见 [图鉴切片构建](docs/图鉴切片构建.md)。
 
 ---
 

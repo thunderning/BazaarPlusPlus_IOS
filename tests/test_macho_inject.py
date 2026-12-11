@@ -1,6 +1,5 @@
 import hashlib
 import os
-import shutil
 import struct
 import subprocess
 import sys
@@ -12,6 +11,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import build_plugin  # noqa: E402
 import macho_inject  # noqa: E402
 
 
@@ -152,10 +152,23 @@ class MachoInjectTests(unittest.TestCase):
 
     def test_compile_minimal_dylib_if_toolchain_present(self):
         tools = Path(os.environ.get("LOCALAPPDATA", "")) / "NS Port Builder"
-        sdk = Path(os.environ.get("BPP_IOS_SDK", tools / "sdks/iPhoneOS27.2.sdk"))
-        llvm = Path(os.environ.get("BPP_LLVM_BIN", tools / "tools/llvm-mingw-20261020/bin"))
-        if not (sdk.is_dir() and (llvm / "clang.exe").is_file() and (llvm / "ld64.lld.exe").is_file()):
-            self.skipTest("iOS clang/lld toolchain not present")
+        sdk_env = os.environ.get("BPP_IOS_SDK")
+        llvm_env = os.environ.get("BPP_LLVM_BIN")
+        sdk = Path(sdk_env) if sdk_env is not None else tools / "sdks/iPhoneOS27.2.sdk"
+        llvm = Path(llvm_env) if llvm_env is not None else tools / "tools/llvm-mingw-20261020/bin"
+        if not sdk.is_dir():
+            if sdk_env is not None:
+                self.fail(f"BPP_IOS_SDK does not point to a directory: {sdk}")
+            self.skipTest("Set BPP_IOS_SDK to run the iOS dylib test")
+        try:
+            toolchain = build_plugin.resolve_toolchain(llvm)
+        except FileNotFoundError as error:
+            if llvm_env is not None:
+                raise
+            self.skipTest(f"Set BPP_LLVM_BIN to run the iOS dylib test ({error})")
+
+        min_ios = "15.0.0"
+        sdk_version = build_plugin.resolve_sdk_version(sdk)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             src = tmp_dir / "probe.c"
@@ -163,15 +176,13 @@ class MachoInjectTests(unittest.TestCase):
             out = tmp_dir / "BazaarPlusPlus.dylib"
             src.write_text('const char *marker = "bpp-test-marker"; void entry(void) {}\n', encoding="utf-8")
             subprocess.run([
-                str(llvm / "clang.exe"), "--no-default-config", "-target", "arm64-apple-ios15.0",
-                "-isysroot", str(sdk), "-c", str(src), "-o", str(obj),
+                *build_plugin.compile_command(toolchain.clang, sdk, min_ios),
+                "-c", str(src), "-o", str(obj),
             ], check=True)
-            subprocess.run([
-                str(llvm / "ld64.lld.exe"), "-dylib", "-arch", "arm64", "-platform_version", "ios", "15.0.0", "26.2.0",
-                "-syslibroot", str(sdk), "-install_name", "@rpath/BazaarPlusPlus.dylib",
-                "-lSystem", "-adhoc_codesign", "-o", str(out), str(obj),
-            ], check=True)
-            info = macho_inject.verify_dylib(out.read_bytes(), expected_marker="bpp-test-marker")
+            build_plugin.link_dylib(toolchain, sdk, out, min_ios, sdk_version, [obj])
+            binary = out.read_bytes()
+            info = macho_inject.verify_dylib(binary, expected_marker="bpp-test-marker")
+            verify_adhoc_signature(binary)
             self.assertEqual(info["filetype"], macho_inject.MH_DYLIB)
 
 
