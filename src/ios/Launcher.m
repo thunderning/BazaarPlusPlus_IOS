@@ -6,6 +6,7 @@
 #import <QuartzCore/CADisplayLink.h>
 #import <UIKit/UIKit.h>
 #import <mach/mach.h>
+#import <math.h>
 #import <os/log.h>
 #import <os/proc.h>
 
@@ -22,6 +23,7 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
 
 @implementation BPPDebugPerfHUD {
     UILabel *_label;
+    CGFloat _minimumContentWidth;
     CADisplayLink *_displayLink;
     CFTimeInterval _lastTimestamp;
     NSUInteger _frameCount;
@@ -40,18 +42,13 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
     self.layer.masksToBounds = YES;
 
     _label = [UILabel new];
-    _label.translatesAutoresizingMaskIntoConstraints = NO;
     _label.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightSemibold];
     _label.textColor = [UIColor colorWithRed:0.96 green:0.90 blue:0.74 alpha:1.0];
     _label.numberOfLines = 2;
-    _label.text = @"FPS --   MEM -- MB\nPK -- MB  FREE -- MB";
+    _label.text = @"FPS 120.0  MEM 9999 MB\nPK 9999 MB  LEFT 9999 MB";
+    _minimumContentWidth = ceil([_label sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)].width);
+    _label.text = @"FPS --  MEM -- MB\nPK -- MB  LEFT -- MB";
     [self addSubview:_label];
-    [NSLayoutConstraint activateConstraints:@[
-        [_label.topAnchor constraintEqualToAnchor:self.topAnchor constant:5.0],
-        [_label.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-5.0],
-        [_label.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8.0],
-        [_label.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8.0],
-    ]];
     return self;
 }
 
@@ -107,21 +104,45 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
     NSString *leftStr = leftMB >= 0.0 ? [NSString stringWithFormat:@"%.0f", leftMB] : @"--";
     _label.text = [NSString stringWithFormat:@"FPS %@  MEM %@ MB\nPK %@ MB  LEFT %@ MB",
                    fpsStr, memStr, pkStr, leftStr];
-    if (self.superview) {
-        CGSize fit = [self systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
-        CGRect frame = self.frame;
-        if (fabs(frame.size.width - fit.width) > 0.5 || fabs(frame.size.height - fit.height) > 0.5) {
-            frame.size = fit;
-            self.frame = frame;
-        }
-    }
+    [self layoutInWindow:self.window];
 }
 
 - (void)layoutInWindow:(UIWindow *)window {
-    if (!window) return;
-    CGSize fit = [self systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
-    UIEdgeInsets safe = window.safeAreaInsets;
-    self.frame = CGRectMake(safe.left + 8.0, safe.top + 8.0, fit.width, fit.height);
+    CGFloat maxWidth = CGFLOAT_MAX;
+    CGFloat maxHeight = CGFLOAT_MAX;
+    CGPoint origin = self.frame.origin;
+    if (window) {
+        CGRect bounds = window.bounds;
+        UIEdgeInsets safe = window.safeAreaInsets;
+        CGFloat safeWidth = MAX(0.0, bounds.size.width - safe.left - safe.right);
+        CGFloat safeHeight = MAX(0.0, bounds.size.height - safe.top - safe.bottom);
+        maxWidth = MAX(0.0, safeWidth - 16.0);
+        maxHeight = MAX(0.0, safeHeight - 16.0);
+        origin = CGPointMake(bounds.origin.x + safe.left + MIN(8.0, safeWidth),
+                             bounds.origin.y + safe.top + MIN(8.0, safeHeight));
+    }
+
+    CGFloat maxContentWidth = window ? MAX(0.0, maxWidth - 16.0) : CGFLOAT_MAX;
+    CGSize fit = maxContentWidth > 0.0
+        ? [_label sizeThatFits:CGSizeMake(maxContentWidth, CGFLOAT_MAX)] : CGSizeZero;
+    CGFloat width = MIN(maxWidth, MAX(_minimumContentWidth, ceil(fit.width)) + 16.0);
+    CGFloat height = MIN(maxHeight, ceil(fit.height) + 10.0);
+    CGRect frame = CGRectMake(origin.x, origin.y, width, height);
+    if (!CGRectEqualToRect(self.frame, frame)) self.frame = frame;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.bounds.size.width < 16.0 || self.bounds.size.height < 10.0) {
+        _label.frame = CGRectZero;
+    } else {
+        _label.frame = CGRectInset(self.bounds, 8.0, 5.0);
+    }
+}
+
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    [self layoutInWindow:self.window];
 }
 @end
 
