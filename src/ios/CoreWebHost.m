@@ -590,6 +590,26 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
         return;
     }
     NSUInteger generation = self.historyGeneration;
+    if ([message.body[@"action"] isEqual:@"accountSite"]) {
+        UIViewController *host = self.webView.window.rootViewController;
+        if (!host || host.presentedViewController) {
+            reply(nil, @"请在浏览器打开 bazaarplusplus.com/account");
+            return;
+        }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"前往 BPP 官网？"
+            message:@"在系统浏览器登录、查看绑定状态或解绑。插件不会读取网页会话。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"打开" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) {
+                if (generation != self.historyGeneration || self.activePanel != BPPHostPanelHistory) return;
+                NSURL *url = [NSURL URLWithString:@"https://bazaarplusplus.com/account"];
+                [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+            }]];
+        [host presentViewController:alert animated:YES completion:nil];
+        reply(@YES, nil);
+        return;
+    }
     BPPHistoryRequest(message.body, ^(id result, NSString *error) {
         if (generation == self.historyGeneration) reply(result, error);
         else reply(nil, @"历史面板已关闭");

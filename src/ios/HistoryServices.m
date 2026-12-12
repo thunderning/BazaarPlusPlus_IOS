@@ -1,0 +1,311 @@
+#import "HistoryServices.h"
+
+#ifdef __APPLE__
+#import <Security/Security.h>
+@implementation BPPHistoryKeychain
+- (NSDictionary *)query {
+    return @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+             (__bridge id)kSecAttrService: @"BazaarPlusPlus.history.v1",
+             (__bridge id)kSecAttrAccount: @"native-session"};
+}
+- (NSDictionary *)session {
+    NSMutableDictionary *query = [self.query mutableCopy];
+    query[(__bridge id)kSecReturnData] = @YES;
+    CFTypeRef value = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &value) != errSecSuccess) return nil;
+    return [NSJSONSerialization JSONObjectWithData:CFBridgingRelease(value) options:0 error:NULL];
+}
+- (BOOL)replaceSession:(NSDictionary *)value {
+    NSMutableDictionary *query = [self.query mutableCopy];
+    if (!value) {
+        OSStatus result = SecItemDelete((__bridge CFDictionaryRef)query);
+        return result == errSecSuccess || result == errSecItemNotFound;
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:NULL];
+    if (!data) return NO;
+    NSDictionary *update = @{(__bridge id)kSecValueData: data,
+        (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly};
+    OSStatus result = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)update);
+    if (result != errSecItemNotFound) return result == errSecSuccess;
+    [query addEntriesFromDictionary:update];
+    return SecItemAdd((__bridge CFDictionaryRef)query, NULL) == errSecSuccess;
+}
+@end
+#endif
+
+static BOOL Text(id value) {
+    return [value isKindOfClass:NSString.class] && [value length] && [value length] <= 256;
+}
+
+static BOOL Matches(NSString *text, NSString *pattern) {
+    return Text(text) && NSEqualRanges([text rangeOfString:pattern options:NSRegularExpressionSearch],
+                                      NSMakeRange(0, text.length));
+}
+static BOOL Identifier(NSString *text) {
+    return Matches(text, @"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
+}
+static BOOL BundleID(NSString *text) {
+    return Matches(text, @"[0-7][0-9A-HJKMNP-TV-Z]{25}");
+}
+static NSMutableURLRequest *V6Request(NSString *route) {
+    NSURL *url = [NSURL URLWithString:[@"https://mod-api-v6.bazaarplusplus.com" stringByAppendingString:route]];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:120];
+    request.HTTPShouldHandleCookies = NO;
+    return request;
+}
+
+static BOOL Number(id value) {
+    return [value isKindOfClass:NSNumber.class] && [value doubleValue] >= 0 &&
+        [value doubleValue] <= 9007199254740991. && [value doubleValue] == [value longLongValue];
+}
+
+static NSDictionary *Ghost(id row, NSString *account) {
+    if (![row isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *local = [row objectForKey:@"opponent"], *visitor = [row objectForKey:@"player"];
+    if (![local isKindOfClass:NSDictionary.class] || ![visitor isKindOfClass:NSDictionary.class] ||
+        ![[local objectForKey:@"account_id"] isEqual:account] ||
+        !Identifier([visitor objectForKey:@"account_id"]) || [[visitor objectForKey:@"account_id"] isEqual:account] ||
+        !Identifier([row objectForKey:@"battle_id"]) || !BundleID([row objectForKey:@"bundle_id"]) ||
+        !Number([row objectForKey:@"day"]) || !Number([row objectForKey:@"hour"]) ||
+        !Number([row objectForKey:@"recorded_at_ms"])) return nil;
+    // The challenger is the uploader. Never retain presigned URLs or account IDs.
+    id winner = [row objectForKey:@"winner_combatant_id"], raw = [row objectForKey:@"result"];
+    NSString *result = [winner isEqual:@"Opponent"] ? @"win" : [winner isEqual:@"Player"] ? @"loss" :
+        [raw isEqual:@"loss"] ? @"win" : [raw isEqual:@"win"] ? @"loss" : @"unknown";
+    NSMutableDictionary *item = [@{@"day":[row objectForKey:@"day"], @"hour":[row objectForKey:@"hour"],
+        @"time":[row objectForKey:@"recorded_at_ms"], @"result":result} mutableCopy];
+    for (NSString *key in @[@"display_name", @"hero_name", @"rank"])
+        if (Text([visitor objectForKey:key])) [item setObject:[visitor objectForKey:key] forKey:key];
+    for (NSString *key in @[@"level", @"prestige", @"victories"])
+        if (Number([local objectForKey:key])) [item setObject:[local objectForKey:key] forKey:key];
+    if (Number([visitor objectForKey:@"rating"])) [item setObject:[visitor objectForKey:@"rating"] forKey:@"rating"];
+    if (Text([local objectForKey:@"hero_name"])) [item setObject:[local objectForKey:@"hero_name"] forKey:@"hero"];
+    return item;
+}
+
+// Treat the file as untrusted. Only the projected summary fields may cross WebKit.
+static BOOL ValidState(NSDictionary *state, NSString *scope) {
+    if (![state isKindOfClass:NSDictionary.class] || ![[state objectForKey:@"scope"] isEqual:scope]) return NO;
+    NSArray *rows = [state objectForKey:@"ghosts"] ?: @[];
+    if (![rows isKindOfClass:NSArray.class] || rows.count > 200) return NO;
+    NSArray *numbers = @[@"day", @"hour", @"time", @"level", @"prestige", @"victories", @"rating"];
+    NSArray *strings = @[@"display_name", @"hero_name", @"rank", @"hero", @"result"];
+    for (NSDictionary *row in rows) {
+        if (![row isKindOfClass:NSDictionary.class] || !Number([row objectForKey:@"time"]) ||
+            !Number([row objectForKey:@"day"]) || !Number([row objectForKey:@"hour"]) ||
+            ![@[@"win",@"loss",@"unknown"] containsObject:[row objectForKey:@"result"]]) return NO;
+        for (NSString *key in row) {
+            id value = [row objectForKey:key];
+            if ([numbers containsObject:key] ? !Number(value) : ![strings containsObject:key] || !Text(value))
+                return NO;
+        }
+    }
+    NSDictionary *jobs = [state objectForKey:@"jobs"] ?: @{};
+    if (![jobs isKindOfClass:NSDictionary.class]) return NO;
+    for (NSString *key in jobs) {
+        NSDictionary *job = [jobs objectForKey:key];
+        if (!Identifier(key) || ![job isKindOfClass:NSDictionary.class] ||
+            !BundleID([job objectForKey:@"bundle_id"])) return NO;
+        id status = [job objectForKey:@"status"];
+        if ([status isEqual:@"pending"]) {
+            if (!Number([job objectForKey:@"due"]) || !Number([job objectForKey:@"attempt"])) return NO;
+        } else if (![status isEqual:@"done"] && ![status isEqual:@"failed"]) return NO;
+    }
+    return YES;
+}
+
+@implementation BPPHistoryServices
+- (instancetype)initWithVault:(id<BPPHistoryVault>)vault path:(NSString *)path {
+    if ((self = [super init])) {
+        _vault = vault;
+        _path = [path copy];
+        NSDictionary *saved = [vault session];
+        if ([saved isKindOfClass:NSDictionary.class] && Text([saved objectForKey:@"scope"]) &&
+            Identifier([saved objectForKey:@"account"]) && Text([saved objectForKey:@"grant"]))
+            _session = [saved copy];
+        NSData *data = _session ? [NSData dataWithContentsOfFile:path] : nil;
+        id state = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+        if (ValidState(state, [_session objectForKey:@"scope"])) _state = [state copy];
+    }
+    return self;
+}
+// A preference is not consent to transmit. V6 has no native authorization
+// provider here. Do not arm the queue from a WebKit request or a saved choice.
+- (NSDictionary *)panel:(NSDictionary *)request {
+    id action = [request objectForKey:@"action"];
+    if ([action isEqual:@"ghosts"]) {
+        NSNumber *offset = [request objectForKey:@"offset"];
+        if (!Number(offset)) return nil;
+        NSMutableDictionary *page = [[self ghostsAtOffset:offset.unsignedIntegerValue] mutableCopy];
+        [page setObject:@([self hasSession] && !_login) forKey:@"available"];
+        return page;
+    }
+    NSString *choice = [_path stringByAppendingString:@".choice"];
+    if ([action isEqual:@"uploadChoice"]) {
+        id enabled = [request objectForKey:@"enabled"];
+        if (![enabled isKindOfClass:NSNumber.class] || ![@[@(YES), @(NO)] containsObject:enabled]) return nil;
+        if (![enabled boolValue] && _session && ![self allowUploads:NO]) return nil;
+        NSString *value = [enabled boolValue] ? @"1" : @"0";
+        if (![value writeToFile:choice atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return nil;
+    } else if (![action isEqual:@"services"]) return nil;
+    NSString *saved = [NSString stringWithContentsOfFile:choice encoding:NSUTF8StringEncoding error:NULL];
+    return @{@"enabled":@([saved isEqual:@"1"]), @"available":@(NO), @"queue":[self uploadStatus]};
+}
+- (BOOL)hasSession { return _session != nil; }
+- (void)cancel { _login = _pull = nil; _sending = nil; }
+- (NSString *)beginLogin {
+    if (!_vault || _login) return nil;
+    [self cancel];
+    _login = [NSUUID.UUID.UUIDString copy];
+    return _login;
+}
+- (BOOL)replace:(NSDictionary *)session {
+    [self cancel];
+    if (![_vault replaceSession:session]) return NO;
+    _session = [session copy];
+    _state = nil;
+    [NSFileManager.defaultManager removeItemAtPath:_path error:NULL];
+    return YES;
+}
+- (BOOL)completeLogin:(NSString *)ticket account:(NSString *)account grant:(NSString *)grant {
+    if (![_login isEqual:ticket]) return NO;
+    _login = nil;
+    if (!Identifier(account) || !Text(grant)) return NO;
+    return [self replace:@{@"account":account, @"grant":grant, @"scope":NSUUID.UUID.UUIDString}];
+}
+- (BOOL)forgetSession { return [self replace:nil]; }
+
+// A new vault scope invalidates the previous file even after a crash before removal.
+- (BOOL)save:(NSDictionary *)changes {
+    if (!_session || _login) return NO;
+    NSMutableDictionary *next = [NSMutableDictionary dictionaryWithDictionary:_state ?: @{}];
+    [next setObject:[_session objectForKey:@"scope"] forKey:@"scope"];
+    [next addEntriesFromDictionary:changes];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:next options:0 error:NULL];
+    if (![data writeToFile:_path atomically:YES]) return NO;
+    _state = [next copy];
+    return YES;
+}
+- (NSString *)beginPullAt:(NSInteger)now {
+    NSNumber *last = [_state objectForKey:@"sync"];
+    if (!_session || _login || _pull ||
+        (Number(last) && now >= last.integerValue && now - last.integerValue < 300)) return nil;
+    _pull = [NSUUID.UUID.UUIDString copy];
+    return _pull;
+}
+- (BOOL)finishPull:(NSString *)ticket response:(NSDictionary *)response at:(NSInteger)now {
+    if (![_pull isEqual:ticket]) return NO;
+    _pull = nil;
+    if (![response isKindOfClass:NSDictionary.class]) return NO;
+    NSArray *rows = [response objectForKey:@"battles"];
+    if (![rows isKindOfClass:NSArray.class] || rows.count > 200) return NO;
+    NSMutableDictionary *unique = [NSMutableDictionary dictionary];
+    for (NSDictionary *row in rows) {
+        NSDictionary *item = Ghost(row, [_session objectForKey:@"account"]);
+        if (item) [unique setObject:item forKey:[row objectForKey:@"battle_id"]];
+    }
+    if (rows.count && !unique.count) return NO;
+    NSArray *items = [unique.allValues sortedArrayUsingDescriptors:@[
+        [NSSortDescriptor sortDescriptorWithKey:@"time" ascending:NO]]];
+    return [self save:@{@"ghosts":items, @"sync":@(now)}];
+}
+- (NSDictionary *)ghostsAtOffset:(NSUInteger)offset {
+    NSArray *items = [_state objectForKey:@"ghosts"];
+    if (![items isKindOfClass:NSArray.class] || _login) items = @[];
+    offset = MIN(offset, items.count);
+    return @{@"total":@(items.count), @"rows":[items subarrayWithRange:
+        NSMakeRange(offset, MIN(6u, items.count - offset))]};
+}
+
+- (NSDictionary *)uploadStatus {
+    NSUInteger pending = 0, failed = 0, done = 0;
+    for (NSDictionary *job in [[_state objectForKey:@"jobs"] allValues]) {
+        NSString *state = [job objectForKey:@"status"];
+        if ([state isEqual:@"pending"]) pending++;
+        else if ([state isEqual:@"done"]) done++;
+        else failed++;
+    }
+    return @{@"pending":@(pending), @"failed":@(failed), @"done":@(done), @"sending":@(_sending != nil)};
+}
+- (BOOL)allowUploads:(BOOL)enabled {
+    if (enabled) return [self save:@{@"enabled":@(YES)}];
+    _sending = nil;
+    NSMutableDictionary *done = [NSMutableDictionary dictionary];
+    NSDictionary *jobs = [_state objectForKey:@"jobs"];
+    for (NSString *key in jobs) {
+        NSDictionary *job = [jobs objectForKey:key];
+        if ([[job objectForKey:@"status"] isEqual:@"done"]) [done setObject:job forKey:key];
+    }
+    return [self save:@{@"enabled":@(NO), @"jobs":done}];
+}
+- (BOOL)saveJob:(NSDictionary *)job run:(NSString *)run {
+    NSMutableDictionary *jobs = [NSMutableDictionary dictionaryWithDictionary:[_state objectForKey:@"jobs"] ?: @{}];
+    [jobs setObject:job forKey:run];
+    return [self save:@{@"jobs":jobs}];
+}
+- (BOOL)enqueueSealed:(NSDictionary *)manifest {
+    if (![manifest isKindOfClass:NSDictionary.class] || ![[_state objectForKey:@"enabled"] isEqual:@(YES)]) return NO;
+    NSDictionary *run = [manifest objectForKey:@"run"], *image = [manifest objectForKey:@"screenshot"];
+    if (![run isKindOfClass:NSDictionary.class] || ![image isKindOfClass:NSDictionary.class] ||
+        ![@[@"image/jpeg", @"image/webp"] containsObject:[image objectForKey:@"content_type"]] ||
+        ![[run objectForKey:@"player_account_id"] isEqual:[_session objectForKey:@"account"]]) return NO;
+    NSString *key = [run objectForKey:@"run_id"], *bundle = [manifest objectForKey:@"bundle_id"];
+    NSDictionary *jobs = [_state objectForKey:@"jobs"];
+    if (!Identifier(key) || !BundleID(bundle) || [jobs objectForKey:key]) return NO;
+    for (NSDictionary *existing in jobs.allValues)
+        if ([[existing objectForKey:@"bundle_id"] isEqual:bundle]) return NO;
+    return [self saveJob:@{@"bundle_id":bundle, @"status":@"pending", @"due":@0, @"attempt":@0} run:key];
+}
+- (NSDictionary *)nextUploadAt:(NSInteger)now {
+    if (_sending || _login || ![[_state objectForKey:@"enabled"] isEqual:@(YES)]) return nil;
+    NSDictionary *jobs = [_state objectForKey:@"jobs"];
+    for (NSString *key in jobs) {
+        NSDictionary *job = [jobs objectForKey:key];
+        if (![[job objectForKey:@"status"] isEqual:@"pending"] || [[job objectForKey:@"due"] integerValue] > now)
+            continue;
+        // Keep pending on disk until a matching receipt, including across process death.
+        _sending = [@{@"run_id":key, @"bundle_id":[job objectForKey:@"bundle_id"],
+                      @"ticket":NSUUID.UUID.UUIDString} copy];
+        return _sending;
+    }
+    return nil;
+}
+- (NSURLRequest *)ghostRequest:(NSString *)ticket {
+    NSString *account = [_session objectForKey:@"account"];
+    if (![_pull isEqual:ticket] || !Identifier(account)) return nil;
+    return V6Request([NSString stringWithFormat:@"/ghost-battles?player_account_id=%@&limit=200", account]);
+}
+- (NSURLRequest *)uploadRequest:(NSDictionary *)job length:(NSUInteger)length digest:(NSString *)digest {
+    if (![_sending isEqual:job] || length <= 16 || length > 8388607 ||
+        !Matches(digest, @"sha-256=:[A-Za-z0-9+/]{43}=:")) return nil;
+    NSMutableURLRequest *request = V6Request(@"/bundles");
+    request.HTTPMethod = @"POST";
+    [request setValue:@"application/x-bpp-bundle-v6" forHTTPHeaderField:@"Content-Type"];
+    [request setValue:@(length).stringValue forHTTPHeaderField:@"Content-Length"];
+    [request setValue:digest forHTTPHeaderField:@"Content-Digest"];
+    return request;
+}
+- (BOOL)finishUpload:(NSDictionary *)job status:(NSInteger)status receipt:(NSDictionary *)receipt
+                  at:(NSInteger)now retryAfter:(NSInteger)seconds {
+    if (![_sending isEqual:job]) return NO;
+    _sending = nil;
+    NSString *key = [job objectForKey:@"run_id"], *bundle = [job objectForKey:@"bundle_id"];
+    if (![receipt isKindOfClass:NSDictionary.class]) receipt = nil;
+    id outcome = [receipt objectForKey:@"outcome"], error = [receipt objectForKey:@"error"];
+    id code = [error isKindOfClass:NSDictionary.class] ? [error objectForKey:@"code"] : nil;
+    BOOL accepted = ((status == 201 && [outcome isEqual:@"stored"]) ||
+                     (status == 200 && [outcome isEqual:@"duplicate"])) &&
+        [[receipt objectForKey:@"run_id"] isEqual:key] && [[receipt objectForKey:@"bundle_id"] isEqual:bundle];
+    if (accepted || (status == 409 && [code isEqual:@"run_already_bundled"]))
+        return [self saveJob:@{@"bundle_id":bundle, @"status":@"done"} run:key];
+    if ((status == 409 && [code isEqual:@"bundle_id_conflict"]) ||
+        [@[@400,@401,@403,@411,@413,@415,@422] containsObject:@(status)])
+        return [self saveJob:@{@"bundle_id":bundle, @"status":@"failed"} run:key];
+    NSDictionary *old = [[_state objectForKey:@"jobs"] objectForKey:key];
+    NSInteger attempt = MIN(8, [[old objectForKey:@"attempt"] integerValue] + 1);
+    NSInteger delay = MAX(MIN(seconds, 86400), MIN(3600, 15 << attempt));
+    return [self saveJob:@{@"bundle_id":bundle, @"status":@"pending", @"due":@(now + delay),
+                           @"attempt":@(attempt)} run:key];
+}
+@end

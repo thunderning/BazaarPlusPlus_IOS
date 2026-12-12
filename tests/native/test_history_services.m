@@ -1,0 +1,195 @@
+// Uses a volatile credential vault. No network clients or real credentials.
+#import "HistoryServices.h"
+#import "HistoryArchive.h"
+#import "history_no_json.h"
+#include <assert.h>
+#include <string.h>
+
+// 0.5.10 v3 already has a saved battle and note. No schema migration required.
+static void checkLocal(NSString *path, BOOL seed) {
+    sqlite3 *db = NULL;
+    if (seed) {
+        assert(sqlite3_open(path.fileSystemRepresentation, &db) == SQLITE_OK);
+        assert(sqlite3_exec(db,
+            "CREATE TABLE runs_v2(id TEXT PRIMARY KEY NOT NULL, seen INTEGER NOT NULL,"
+            "finished INTEGER NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL);"
+            "CREATE INDEX recent_v2 ON runs_v2(seen DESC,id DESC);"
+            "CREATE TABLE favorites(run TEXT NOT NULL,idx INTEGER NOT NULL,added INTEGER NOT NULL,"
+            "hero TEXT NOT NULL,battle TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',PRIMARY KEY(run,idx));"
+            "CREATE INDEX saved_order ON favorites(added DESC,run DESC,idx DESC);"
+            "INSERT INTO runs_v2 VALUES('43038b47-ca68-440a-aec8-000000000001',10,1,"
+            "'{\"id\":\"43038b47-ca68-440a-aec8-000000000001\",\"hero\":\"Mak\"}',"
+            "'{\"schema\":2,\"battles\":[{\"day\":3}]}');"
+            "INSERT INTO favorites VALUES('43038b47-ca68-440a-aec8-000000000001',0,11,'Mak','{\"day\":3}','保留');"
+            "PRAGMA user_version=3;", NULL,NULL,NULL) == SQLITE_OK);
+        assert(sqlite3_close(db) == SQLITE_OK);
+    }
+    db = BPPHistoryOpen(path.fileSystemRepresentation);
+    assert(db);
+    BPPHistoryArchive *archive = [BPPHistoryArchive new];
+    NSDictionary *list = [archive page:@{@"action":@"list", @"hero":@"", @"refresh":@(YES), @"offset":@0, @"limit":@6} database:db];
+    assert([[list objectForKey:@"total"] intValue] == 1);
+    NSDictionary *saved = [archive page:@{@"action":@"favorites", @"offset":@0, @"limit":@6} database:db];
+    assert([[[[saved objectForKey:@"runs"] firstObject] objectForKey:@"note"] isEqual:@"保留"]);
+    char *detail = BPPHistoryDetail(db, "43038b47-ca68-440a-aec8-000000000001");
+    assert(detail && !strcmp(detail, "{\"schema\":2,\"battles\":[{\"day\":3}]}"));
+    sqlite3_free(detail);
+    assert(sqlite3_close(db) == SQLITE_OK);
+}
+
+@interface MemoryVault : NSObject <BPPHistoryVault> {
+@public
+    NSDictionary *record;
+    BOOL fail;
+}
+@end
+@implementation MemoryVault
+- (NSDictionary *)session { return record; }
+- (BOOL)replaceSession:(NSDictionary *)value {
+    if (fail) return NO;
+    record = [value copy];
+    return YES;
+}
+@end
+
+int main(void) {
+    @autoreleasepool {
+        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        disable_sqlite_json();
+        NSString *local = [path stringByAppendingString:@".sqlite"];
+        checkLocal(local, YES);
+        BPPHistoryServices *offline = [[BPPHistoryServices alloc] initWithVault:nil path:path];
+        assert(![offline beginLogin] && ![offline beginPullAt:0] && ![offline allowUploads:YES]);
+        assert(![offline panel:@{@"action":@"bind"}]);
+        assert((![offline panel:@{@"action":@"uploadChoice", @"enabled":@"yes"}]));
+        NSDictionary *status = [offline panel:@{@"action":@"services"}];
+        assert(![[status objectForKey:@"enabled"] boolValue] && ![[status objectForKey:@"available"] boolValue]);
+        assert(([offline panel:@{@"action":@"uploadChoice", @"enabled":@(YES)}]));
+        offline = [[BPPHistoryServices alloc] initWithVault:nil path:path];
+        assert([[[offline panel:@{@"action":@"services"}] objectForKey:@"enabled"] boolValue]);
+        assert(![offline nextUploadAt:1] && ![offline hasSession]);
+        assert(([offline panel:@{@"action":@"uploadChoice", @"enabled":@(NO)}]));
+        [NSFileManager.defaultManager removeItemAtPath:[path stringByAppendingString:@".choice"] error:NULL];
+        puts("Offline service status, persisted preference and unavailable provider passed");
+        MemoryVault *vault = [MemoryVault new];
+        BPPHistoryServices *service = [[BPPHistoryServices alloc] initWithVault:vault path:path];
+        NSString *first = [service beginLogin];
+        assert(first && ![service beginLogin]);
+        [service cancel];
+        NSString *next = [service beginLogin];
+        assert(![service completeLogin:first account:@"A" grant:@"fixture"]);
+        assert(![service hasSession]);
+        assert([service completeLogin:next account:@"A" grant:@"fixture"]);
+        service = [[BPPHistoryServices alloc] initWithVault:vault path:path];
+        assert([service hasSession]);
+        NSMutableArray *rows = [NSMutableArray array];
+        for (int i = 0; i < 9; ++i) {
+            [rows addObject:@{@"battle_id":@(i).stringValue, @"bundle_id":@"01J00000000000000000000801",
+                @"recorded_at_ms":@(1000+i), @"day":@1, @"hour":@2, @"result":@"loss",
+                @"player":@{@"account_id":@"C", @"display_name":@"Guest", @"rank":@"Gold"},
+                @"opponent":@{@"account_id": i ? @"A" : @"B", @"hero_name":@"Vanessa"},
+                @"download_url":@"https://example.invalid/private", @"download_expires_at_ms":@999999}];
+        }
+        [rows addObject:rows.lastObject];
+        [rows addObject:[NSNull null]];
+        NSString *pull = [service beginPullAt:100];
+        assert(pull && ![service beginPullAt:101]);
+        NSURLRequest *query = [service ghostRequest:pull];
+        assert([query.URL.absoluteString isEqual:@"https://mod-api-v6.bazaarplusplus.com/ghost-battles?player_account_id=A&limit=200"]);
+        assert(!query.HTTPShouldHandleCookies && !query.HTTPBody && ![query valueForHTTPHeaderField:@"Authorization"]);
+        assert([service finishPull:pull response:@{@"battles":rows} at:101]);
+        assert(![service beginPullAt:400]);
+        service = [[BPPHistoryServices alloc] initWithVault:vault path:path];
+        NSDictionary *page = [service ghostsAtOffset:6];
+        assert([[page objectForKey:@"total"] intValue] == 8);
+        NSArray *items = [page objectForKey:@"rows"];
+        assert(items.count == 2 && [[[items lastObject] objectForKey:@"time"] intValue] == 1001);
+        assert([[[items firstObject] objectForKey:@"result"] isEqual:@"win"]);
+        NSString *data = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+        assert(data && ![data containsString:@"private"] && ![data containsString:@"fixture"] &&
+               ![data containsString:@"account_id"]);
+        assert(![service finishPull:[service beginPullAt:500] response:@{} at:501]);
+        assert([[service ghostsAtOffset:6] isEqual:page]);
+        // A damaged local cache may not smuggle arbitrary fields through the bridge.
+        NSData *original = [NSData dataWithContentsOfFile:path];
+        NSDictionary *invalid = @{@"scope":[vault->record objectForKey:@"scope"],
+            @"ghosts":@[@{@"grant":@"private"}], @"jobs":@[@"bad"]};
+        assert([[NSJSONSerialization dataWithJSONObject:invalid options:0 error:NULL] writeToFile:path atomically:YES]);
+        BPPHistoryServices *damaged = [[BPPHistoryServices alloc] initWithVault:vault path:path];
+        assert(![[[damaged ghostsAtOffset:0] objectForKey:@"total"] intValue]);
+        assert(![damaged nextUploadAt:500]);
+        assert([original writeToFile:path atomically:YES]);
+        checkLocal(local, NO);
+        vault->fail = YES;
+        assert(![service completeLogin:[service beginLogin] account:@"B" grant:@"fixture2"]);
+        assert([[vault->record objectForKey:@"account"] isEqual:@"A"]);
+        assert(![service forgetSession] && [service hasSession]);
+        vault->fail = NO;
+        assert([[service ghostsAtOffset:6] isEqual:page]);
+        pull = [service beginPullAt:600];
+        assert([service completeLogin:[service beginLogin] account:@"B" grant:@"fixture2"]);
+        assert(![service finishPull:pull response:@{@"battles":rows} at:601]);
+        assert(![[[service ghostsAtOffset:0] objectForKey:@"total"] intValue]);
+        assert(![NSFileManager.defaultManager fileExistsAtPath:path]);
+        puts("Ghost isolation, projection, expiry, paging and late responses passed");
+        NSDictionary *manifest = @{@"bundle_id":@"01J00000000000000000000801",
+            @"run":@{@"run_id":@"r1", @"player_account_id":@"B", @"note":@"private"},
+            @"screenshot":@{@"content_type":@"image/jpeg"}, @"token":@"fixture"};
+        assert(![service enqueueSealed:manifest]);
+        assert([service allowUploads:YES]);
+        assert(![service enqueueSealed:@{}]);
+        assert([service enqueueSealed:manifest] && ![service enqueueSealed:manifest]);
+        NSDictionary *job = [service nextUploadAt:10];
+        assert(job.count == 3 && ![service nextUploadAt:20]);
+        NSURLRequest *upload = [service uploadRequest:job length:123 digest:@"sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:"];
+        assert([upload.URL.absoluteString isEqual:@"https://mod-api-v6.bazaarplusplus.com/bundles"]);
+        assert([upload.HTTPMethod isEqual:@"POST"] && !upload.HTTPShouldHandleCookies);
+        assert([[upload valueForHTTPHeaderField:@"Content-Type"] isEqual:@"application/x-bpp-bundle-v6"]);
+        assert([[upload valueForHTTPHeaderField:@"Content-Length"] isEqual:@"123"]);
+        assert(![upload valueForHTTPHeaderField:@"Authorization"] && !upload.HTTPBody);
+        assert([service finishUpload:job status:503 receipt:nil at:20 retryAfter:90]);
+        service = [[BPPHistoryServices alloc] initWithVault:vault path:path];
+        assert(![service nextUploadAt:109]);
+        job = [service nextUploadAt:110];
+        assert(job && ![service enqueueSealed:manifest]);
+        assert([service finishUpload:job status:201 receipt:@{@"outcome":@"stored"} at:110 retryAfter:0]);
+        assert(![service nextUploadAt:111]);
+        job = [service nextUploadAt:999];
+        assert(job);
+        service = [[BPPHistoryServices alloc] initWithVault:vault path:path];
+        NSDictionary *retry = [service nextUploadAt:1000];
+        assert(retry && ![service finishUpload:job status:500 receipt:nil at:1000 retryAfter:0]);
+        NSDictionary *receipt = @{@"bundle_id":@"01J00000000000000000000801", @"run_id":@"r1", @"outcome":@"duplicate"};
+        assert([service finishUpload:retry status:200 receipt:receipt at:1000 retryAfter:0]);
+        service = [[BPPHistoryServices alloc] initWithVault:vault path:path];
+        assert(![service enqueueSealed:manifest] && ![service nextUploadAt:2000]);
+        data = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+        assert(data && ![data containsString:@"private"] && ![data containsString:@"fixture"] &&
+               ![data containsString:@"account_id"] && ![data containsString:@"screenshot"]);
+        NSDictionary *other = @{@"bundle_id":@"01J00000000000000000000802",
+            @"run":@{@"run_id":@"r2", @"player_account_id":@"B"}, @"screenshot":[manifest objectForKey:@"screenshot"]};
+        assert([service enqueueSealed:other]);
+        job = [service nextUploadAt:2000];
+        assert(job && [service allowUploads:NO]);
+        assert(![service finishUpload:job status:500 receipt:nil at:2000 retryAfter:0]);
+        assert([service allowUploads:YES] && ![service nextUploadAt:3000]);
+        assert([service enqueueSealed:other]);
+        job = [service nextUploadAt:3000];
+        assert([service finishUpload:job status:413 receipt:nil at:3001 retryAfter:0]);
+        assert(![service nextUploadAt:9000]);
+        NSDictionary *queue = [service uploadStatus];
+        assert([[queue objectForKey:@"failed"] intValue] == 1 && [[queue objectForKey:@"done"] intValue] == 1);
+        assert(![[queue description] containsString:@"r2"]);
+        NSString *badPath = [path stringByAppendingPathComponent:@"missing/blocked"];
+        BPPHistoryServices *blocked = [[BPPHistoryServices alloc] initWithVault:vault path:badPath];
+        assert(![blocked allowUploads:YES] && ![blocked enqueueSealed:other]);
+        assert(![blocked finishPull:[blocked beginPullAt:1] response:@{@"battles":rows} at:1]);
+        assert(![[[blocked ghostsAtOffset:0] objectForKey:@"total"] intValue]);
+        puts("Default off, minimal job, retry, restart, receipt, dedupe and revoke passed");
+        assert([service forgetSession] && ![service hasSession]);
+        checkLocal(local, NO);
+        [NSFileManager.defaultManager removeItemAtPath:local error:NULL];
+        puts("0.5.10 v3 ordinary history and note survived switch and removal without SQLite JSON");
+        puts("Session cancellation, exclusion, restore and atomic replacement passed");
+    }
+}

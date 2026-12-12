@@ -14,8 +14,15 @@ try {
     window.runs = []; window.favorites = {};
     window.webkit = { messageHandlers: {
       catalog: { postMessage(msg) { if (msg.action === "close") window.hidePanels(); } },
-      history: { async postMessage({ action, id, offset, limit, hero, index, note }) {
+      history: { async postMessage({ action, id, offset, limit, hero, index, note, enabled }) {
         if (window.failure) throw Error("read failed");
+        if (action === "uploadChoice") window.choice = enabled;
+        if (action === "services" || action === "uploadChoice") return { enabled: !!window.choice, available:false, queue:{pending:0,failed:0,done:0,sending:false} };
+        if (action === "ghosts") {
+          const all = window.ghosts || [];
+          if (window.pauseGhost) await new Promise(resolve => { window.resumeGhost = resolve; });
+          return { available: !!window.ghosts, rows: all.slice(offset,offset+6), total: all.length };
+        }
         const key = id + ":" + index;
         if (action === "favorites") {
           const rows = Object.values(window.favorites).reverse();
@@ -542,7 +549,52 @@ try {
   await openUnderCover();
   assert.deepEqual(await closeSlot(), smallSlot);
   assert.deepEqual(errors, []);
-  console.log("History browser tests passed");
+  await action("更多").click();
+  await root.getByText("BPP 账号").waitFor();
+  assert.equal(await root.locator("input, textarea").count(), 0);
+  await page.setViewportSize({width:932,height:430});
+  await page.screenshot({path:join(output,"services.png")});
+  await action("上传偏好 · 关").click();
+  await action("取消").click();
+  await action("上传偏好 · 关").click();
+  await action("确认开启").click();
+  await action("上传偏好 · 开").waitFor();
+  assert.match(await root.innerText(),/未发送/);
+  await action("返回对局").click();
+  await action("幽灵").click();
+  await root.getByText("幽灵同步不可用").waitFor();
+  await page.screenshot({path:join(output,"offline.png")});
+  await action("更多").click();
+  await action("上传偏好 · 开").click();
+  await action("确认关闭").click();
+  await action("上传偏好 · 关").waitFor();
+  await page.setViewportSize({width:393,height:852});
+  await page.screenshot({path:join(output,"services-393.png")});
+  await action("返回对局").click();
+  await page.evaluate(() => {
+    window.ghosts = Array.from({length:7}, (_,i) => ({time:1783803000000-i*3600000, day:10-i, hour:2,
+      result:i%2 ? "loss" : "win", display_name:"挑战者"+i, hero:"Vanessa", hero_name:"Mak",
+      rank:"Gold", rating:1234, prestige:3, level:10, victories:8}));
+  });
+  await action("幽灵").click();
+  await action("较早").click();
+  await root.locator(".history-run").first().click();
+  await root.locator(".history-detail").getByText(/挑战者6/).waitFor();
+  assert.equal(await action("删除本局").count(),0);
+  await action("返回列表").click();
+  await page.setViewportSize({width:932,height:430});
+  await action("较新").click();
+  await root.locator(".history-detail").getByText(/挑战者0/).waitFor();
+  await page.screenshot({path:join(output,"ghost-mock.png")});
+  await page.evaluate(() => { window.pauseGhost = true; });
+  await action("较早").click();
+  await page.waitForFunction(() => !!window.resumeGhost);
+  await action("全部对局").click();
+  await page.evaluate(() => window.resumeGhost());
+  await root.getByText("暂无本机对局").waitFor();
+  assert.doesNotMatch(await root.innerText(),/挑战者/);
+  assert.deepEqual(errors, []);
+  console.log("History browser tests passed including offline services, preference, ghost paging and stale response");
 } finally {
   await browser.close();
 }

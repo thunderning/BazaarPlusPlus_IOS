@@ -33,6 +33,7 @@ OBJC_SOURCES = (
     "GameEncounters.m",
     "History.m",
     "HistoryArchive.m",
+    "HistoryServices.m",
     "HistoryMenu.m",
     "ItemPreviewView.m",
     "CombatStatus.m",
@@ -131,7 +132,7 @@ def link_dylib(tools, sdk, out, min_ios, sdk_version, objects):
         str(tools.linker), "-dylib", "-arch", "arm64", "-platform_version", "ios", min_ios, sdk_version,
         "-syslibroot", str(sdk), "-install_name", DYLIB_INSTALL_NAME, "-headerpad_max_install_names",
         "-framework", "Foundation", "-framework", "UIKit", "-framework", "WebKit",
-        "-framework", "QuartzCore", "-framework", "CoreGraphics", "-lSystem", "-lobjc", "-lsqlite3",
+        "-framework", "QuartzCore", "-framework", "CoreGraphics", "-framework", "Security", "-lSystem", "-lobjc", "-lsqlite3",
     ]
     if tools.codesign is None:
         command.append("-adhoc_codesign")

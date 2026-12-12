@@ -450,8 +450,114 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       el("small", "history-meta", rankText(row.endRank ?? row.firstRank) + " · 积分变化 " + delta)];
   }
 
+  function tabs(select, section) {
+    const filters = el("nav", "history-filters");
+    if (section === "local") filters.append(select);
+    else filters.append(button("全部对局", () => archive(select)));
+    if (section !== "ghost") filters.append(button("幽灵", () => ghosts(select)));
+    if (section !== "saved") filters.append(button("收藏夹", () => archive(select, 0, false, true)));
+    filters.append(button("更多", () => services(select)));
+    return filters;
+  }
+
+  function switchSection(message) {
+    dismissDialog();
+    ++selection;
+    returnToList();
+    clear.hidden = true;
+    detail.replaceChildren();
+    status.textContent = message;
+    return ++generation;
+  }
+
+  async function services(select) {
+    const token = switchSection("账号与数据共享");
+    const box = el("section", "history-services");
+    const top = el("div", "history-service-line");
+    top.append(el("h2", "", "更多"), button("返回对局", () => archive(select)));
+    const health = el("p", "", "正在检查本地数据库…");
+    box.append(top, health);
+    content.replaceChildren(box);
+    try {
+      const { enabled, queue } = await request({action:"services"});
+      if (token !== generation) return;
+      health.className = "history-online";
+      health.textContent = "本地数据库已连接 · 普通对局可离线查看";
+      const sharing = el("div", "history-service-line");
+      const label = enabled ? "关闭" : "开启";
+      sharing.append(el("h3", "", "BazaarDB 数据共享"), button("上传偏好 · " + (enabled ? "开" : "关"),
+        () => dialog(label + "本机上传偏好？本版不会发送数据，后续上传需另行授权。",
+          "确认" + label, { action:"uploadChoice", enabled:!enabled }, () => services(select))));
+      const account = el("div", "history-service-line");
+      const hint = el("p", "", "查看状态或解绑请登录 bazaarplusplus.com/account。插件不读取网站会话。");
+      account.append(el("h3", "", "BPP 账号"), button("前往官网", async () => {
+        try { await request({action:"accountSite"}); }
+        catch { hint.textContent = "请手动在浏览器打开 bazaarplusplus.com/account。"; }
+      }));
+      box.append(sharing, el("p", "", "上传不可用 · 未发送 · 待处理 " + queue.pending + " · 失败 " + queue.failed),
+        el("p", "", "缺少含结算截图的 V6 对局包和可验证的账号归属。"),
+        el("p", "", "BazaarDB 从 BPP 获取对局包。此偏好仅保存在本机，无法用于绑定 BazaarDB。"),
+        account, hint, el("p", "", "插件内绑定不可用。官方绑定码还需游戏令牌，插件不读取或转发该令牌。"));
+    } catch {
+      if (token === generation) health.replaceChildren(button("本机设置读取失败，点按重试", () => services(select)));
+    }
+  }
+
+  async function ghosts(select, offset = 0) {
+    const token = switchSection("幽灵 · 仅显示当前账号");
+    const sidebar = el("div", "history-sidebar");
+    const list = el("div", "history-runs", "读取缓存…");
+    sidebar.append(tabs(select, "ghost"), list);
+    content.replaceChildren(sidebar, detail);
+    try {
+      const { available, rows, total } = await request({action:"ghosts", offset});
+      if (generation !== token) return;
+      if (!available || !rows.length) {
+        const empty = el("div", "history-empty");
+        empty.append(el("h2", "", available ? "暂无幽灵记录" : "幽灵同步不可用"),
+          el("p", "", available ? "本机没有当前账号的缓存。" : "缺少可验证的游戏账号标识。官网登录无法授权插件拉取幽灵。"),
+          button("查看账号说明", () => services(select)));
+        sidebar.replaceChildren(tabs(select, "ghost"));
+        content.replaceChildren(sidebar, empty);
+        empty.classList.add("history-ghost-empty");
+        return;
+      }
+      list.replaceChildren();
+      for (const row of rows) {
+        const hero = heroes[row.hero] ?? row.hero ?? "未知英雄";
+        const visitor = row.display_name || "未知挑战者";
+        const result = {win:"胜利", loss:"失败"}[row.result] ?? "未确认";
+        const item = button("", () => render(true), "history-run");
+        function render(expand) {
+          for (const other of list.children) other.setAttribute("aria-pressed", String(other === item));
+          const report = el("article", "history-loadout history-ghost");
+          report.append(el("div", "history-info", "幽灵战报 · " + stamp(row.time) + " · 本方" + result),
+            el("h3", "", "挑战者 · " + visitor),
+            el("p", "", (heroes[row.hero_name] ?? row.hero_name ?? "未知英雄") + " · " + rankText(row)),
+            el("h3", "", "我的幽灵 · " + hero),
+            el("p", "", "等级 " + (row.level ?? "—") + " · 声望 " + (row.prestige ?? "—") + " · 胜场 " + (row.victories ?? "—")),
+            el("p", "history-placeholder", "仅有缓存摘要，无法查看阵容或回放。"));
+          detail.replaceChildren(report);
+          if (expand && matchMedia("(max-width: 760px)").matches) {
+            title.textContent = "幽灵战报";
+            root.classList.add("show-detail");
+          }
+        }
+        if (!list.childElementCount) render(false);
+        item.append(el("strong", "", hero), el("span", "history-score", result),
+          el("small", "", visitor), el("small", "", "第 " + row.day + " 天 · " + row.hour + " 时"));
+        list.append(item);
+      }
+      sidebar.append(pager(offset, total, start => ghosts(select, start)));
+      list.firstElementChild.setAttribute("aria-pressed", "true");
+    } catch {
+      if (token === generation) list.replaceChildren(button("缓存读取失败，点按重试", () => ghosts(select, offset)));
+    }
+  }
+
   async function archive(select, offset = 0, refresh = false, favorites = false) {
     dismissDialog();
+    clear.hidden = true;
     view = { select, offset, favorites };
     const token = ++generation;
     ++selection;
@@ -459,10 +565,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     detail.replaceChildren();
     const sidebar = el("div", "history-sidebar");
     const list = el("div", "history-runs", "正在读取本机记录…");
-    const filters = el("div", "history-filters");
-    select.hidden = favorites;
-    filters.append(select, button(favorites ? "全部对局" : "收藏夹", () => archive(select, 0, false, !favorites)));
-    sidebar.append(filters, list);
+    sidebar.append(tabs(select, favorites ? "saved" : "local"), list);
     status.textContent = favorites ? "本机收藏 · 按收藏时间排序" : "本机共享 · 保留最近 100 局已结算记录";
     content.replaceChildren(sidebar, detail);
     try {

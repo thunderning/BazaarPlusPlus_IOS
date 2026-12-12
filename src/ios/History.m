@@ -5,6 +5,7 @@
 #import "HistoryState.h"
 #import "HistoryStore.h"
 #import "HistoryArchive.h"
+#import "HistoryServices.h"
 
 // Only immutable values cross this serial boundary. Unity objects stay on the frame thread.
 static dispatch_queue_t HistoryQueue(void) {
@@ -59,7 +60,16 @@ void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
         static BPPHistoryArchive *archive;
         sqlite3 *db = Database();
         id result = nil;
-        if (db && [request[@"action"] isEqual:@"clear"]) {
+        if ([@[@"services", @"uploadChoice", @"ghosts"] containsObject:request[@"action"]]) {
+            static BPPHistoryServices *services;
+            const char *file = db ? sqlite3_db_filename(db, "main") : NULL;
+            if (!services && file) {
+                NSString *path = [[NSString stringWithUTF8String:file] stringByAppendingString:@".services"];
+                // No supported plugin grant at V6. Do not read website sessions or activate Keychain.
+                services = [[BPPHistoryServices alloc] initWithVault:nil path:path];
+            }
+            result = [services panel:request];
+        } else if (db && [request[@"action"] isEqual:@"clear"]) {
             if (BPPHistoryClear(db)) {
                 archive = nil;
                 writeFailed = NO;
