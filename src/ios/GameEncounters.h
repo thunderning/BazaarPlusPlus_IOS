@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 
 struct Il2CppObject;
+NSString *ReadHistoryGameModeID(struct Il2CppObject *run);
+NSDictionary *ReadHistoryPlayerAttributes(struct Il2CppObject *player);
 NSDictionary *ReadHistoryLoadout(struct Il2CppObject *player);
 void InstallEncounterTooltips(void);
 NSDictionary *ReadTenWinRun(void);

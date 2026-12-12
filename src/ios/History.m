@@ -1,3 +1,4 @@
+#import <UIKit/UIKit.h>
 #import "History.h"
 #import "GameFrameCoordinator.h"
 #import "GameEncounters.h"
@@ -30,7 +31,7 @@ static sqlite3 *Database(void) {
 }
 
 static NSString *JSON(id value) {
-    NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingSortedKeys error:nil];
     return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
 }
 
@@ -40,7 +41,7 @@ static void Checkpoint(NSDictionary *summary, NSDictionary *latest, NSArray *bat
     dispatch_async(HistoryQueue(), ^{
         sqlite3 *db = Database();
         NSString *head = JSON(summary);
-        NSString *body = JSON(@{@"latest": latest ?: @{}, @"battles": battles});
+        NSString *body = JSON(@{@"schema": @2, @"latest": latest ?: @{}, @"battles": battles});
         writeFailed = !db || !head || !body ||
             !BPPHistorySave(db, [summary[@"id"] UTF8String], [summary[@"time"] longLongValue],
                             [summary[@"finished"] boolValue], head.UTF8String, body.UTF8String);
@@ -81,99 +82,225 @@ static NSNumber *Counter(Object *run, const char *name) {
     return value && value.unsignedLongLongValue <= INT_MAX ? value : nil;
 }
 
-// A live managed Run is our only identity evidence. Never adopt a row by hero, date or score.
+static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame) {
+    Object *player = Get(frame.run, "get_Opponent");
+    NSString *side = UnityEnumName(Get(player, "get_CombatantId"));
+    if (!BPPHistoryOpponent(player && player != frame.player, side.UTF8String)) return nil;
+    NSMutableDictionary *row = [NSMutableDictionary dictionary];
+    NSString *hero = UnityEnumName(Get(player, "get_Hero"));
+    row[@"hero"] = hero;
+    row[@"attributes"] = ReadHistoryPlayerAttributes(player);
+    NSDictionary *cards = ReadHistoryLoadout(player);
+    if (cards.count) row[@"cards"] = cards;
+    Object *sim = UnityStaticProperty(frame.dataClass, "SimPvpOpponent");
+    if (UnityIsKind(sim, FindClass("BazaarGameShared.Infra.Messages.GameSimEvents", "SimPvpOpponent")) &&
+        BPPHistoryMetadata(hero.UTF8String, UnityEnumName(Get(sim, "get_Hero")).UTF8String)) {
+        NSString *name = UnityManagedString(Get(sim, "get_Name"));
+        if (name.length) row[@"name"] = name;
+        row[@"rank"] = UnityEnumName(Get(sim, "get_Rank"));
+        row[@"rating"] = UnityBoxedInt(Get(sim, "get_Rating"));
+        row[@"division"] = UnityBoxedInt(Get(sim, "get_Division"));
+        row[@"level"] = Counter(sim, "get_Level");
+        row[@"prestige"] = Counter(sim, "get_Prestige");
+        row[@"wins"] = Counter(sim, "get_Victories");
+    }
+    return row.count ? [row copy] : nil;
+}
+
+static NSDictionary *RankSnapshot(void) {
+    Object *cache = UnityStaticFieldObject(FindClass("TheBazaar", "ClientCache"), "Rank");
+    if (!UnityUnboxBool(Get(cache, "get_HasData")) || UnityUnboxBool(Get(cache, "get_IsDirty"))) return nil;
+    Object *rank = Get(cache, "get_Value");
+    if (!UnityIsKind(rank, FindClass("BazaarGameShared.TempoNet.Models", "PlayerRankResponse"))) return nil;
+    NSMutableDictionary *snapshot = [NSMutableDictionary dictionary];
+    snapshot[@"rank"] = UnityEnumName(Get(rank, "get_Rank"));
+    snapshot[@"rating"] = UnityBoxedInt(Get(rank, "get_Rating"));
+    snapshot[@"points"] = UnityBoxedInt(Get(rank, "get_RankPoints"));
+    snapshot[@"division"] = UnityBoxedInt(Get(rank, "get_Division"));
+    snapshot[@"season"] = UnityBoxedInt(Get(rank, "get_SeasonID"));
+    return snapshot.count ? [snapshot copy] : nil;
+}
+
+// Only a changed rating in the same season is evidence of a refresh. Never turn
+// an unchanged (possibly stale) cache into a zero delta.
+static NSDictionary *WithRefreshedRank(NSDictionary *summary) {
+    NSDictionary *before = summary[@"firstRank"];
+    if (![summary[@"mode"] isEqual:@"Ranked"] || !before[@"rating"] || !before[@"season"]) return nil;
+    NSDictionary *after = RankSnapshot();
+    if (![before[@"season"] isEqual:after[@"season"]] || !after[@"rating"] ||
+        [before[@"rating"] isEqual:after[@"rating"]]) return nil;
+    NSMutableDictionary *result = [summary mutableCopy];
+    result[@"endRank"] = after;
+    result[@"ratingDelta"] = @([after[@"rating"] longLongValue] - [before[@"rating"] longLongValue]);
+    return [result copy];
+}
+
+static void RefreshRank(NSDictionary *summary, NSDictionary *updated) {
+    dispatch_async(HistoryQueue(), ^{
+        sqlite3 *db = Database();
+        NSString *old = JSON(summary), *next = JSON(updated);
+        if (!db || !old || !next || !BPPHistoryRefreshRank(db, [summary[@"id"] UTF8String],
+                                                            old.UTF8String, next.UTF8String))
+            writeFailed = YES;
+    });
+}
+
+static NSDictionary *BattleFrame(GameFrameSnapshot *frame, NSNumber *time, NSDictionary *cards) {
+    NSMutableDictionary *sample = [@{@"time": time, @"cards": cards} mutableCopy];
+    sample[@"attributes"] = ReadHistoryPlayerAttributes(frame.player);
+    sample[@"opponent"] = OpponentSnapshot(frame);
+    return [sample copy];
+}
+
+// A handle proves continuity only for the lifetime of this managed Run.
+// No lookup by hero, score, board, account or most recent unfinished row.
 void BPPHistoryTick(GameFrameSnapshot *frame) {
     static GCHandle handle;
     static BPPHistoryState state;
     static NSDictionary *summary, *latest;
     static NSMutableArray<NSDictionary *> *battles;
-    static NSTimeInterval nextRead;
+    static NSTimeInterval nextRead, rankDeadline, lastFrame;
+    if (state.active && lastFrame && frame.now - lastFrame > 3)
+        BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
+    lastFrame = frame.now;
     if (!frame.isLowFreq && !frame.endOfRun && (!frame.combat || state.pending)) return;
+    BOOL victory = UnityIsKind(frame.appState, FindClass("TheBazaar", "EndRunVictoryState"));
+    BOOL defeat = UnityIsKind(frame.appState, FindClass("TheBazaar", "EndRunDefeatState"));
+    BOOL end = victory || defeat;
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        if (state.active) BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
+        return;
+    }
     if (frame.isReplay || !frame.appState) return;
-    BOOL end = frame.endOfRun;
+    Object *run = frame.run;
+    BOOL same = run && handle && unity.gchandle_get_target(handle) == run;
     BOOL lobby = !frame.changing && frame.settingsAnchorAvailable && !frame.settingsInRun &&
                  !frame.clockInRun && !frame.role && !end;
+    if (summary && [summary[@"finished"] boolValue]) {
+        if (same && end && !frame.changing && frame.now <= rankDeadline) {
+            if (frame.isLowFreq && !summary[@"endRank"]) {
+                NSDictionary *updated = WithRefreshedRank(summary);
+                if (updated) {
+                    RefreshRank(summary, updated);
+                    summary = updated;
+                }
+            }
+            return;
+        }
+        if (same && !lobby) return;
+        if (handle) unity.gchandle_free(handle);
+        handle = 0;
+        summary = nil;
+    }
     if (lobby) {
         if (handle) unity.gchandle_free(handle);
         handle = 0;
-        BPPHistoryObserve(&state, BPPHistoryDetach, -1, -1);
         summary = latest = nil;
         battles = nil;
+        BPPHistoryObserve(&state, BPPHistoryDetach, -1, -1);
         return;
     }
-    if (frame.changing || !frame.inGameScene) {
-        if (!frame.inGameScene) BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
+    if (frame.changing) return;
+    if (!frame.inGameScene || UnityUnboxBool(UnityStaticGetter(FindClass("TheBazaar", "AppState"),
+                                                               "get_IsSyncingRun"))) {
+        if (state.active) BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
         return;
     }
-    BOOL pvp = frame.combat && UnityIsKind(frame.appState, FindClassIn2("TheBazaar", "", "PVPCombatState"));
+    BOOL pvp = !end && frame.combat &&
+        UnityIsKind(frame.appState, FindClassIn2("TheBazaar", "", "PVPCombatState"));
     BOOL play = frame.role && !frame.combat;
     if (!end && !pvp && !play) return;
-    if (end && !state.active) return;
-    if (pvp && state.pending && !end) return;
-    if (play && !state.pending && frame.now < nextRead) return;
+    if (end && (!state.active || !same)) return;
+    if (!end && same && frame.now < nextRead && (pvp == state.pending)) return;
 
-    Object *run = frame.run;
-    BOOL same = handle && unity.gchandle_get_target(handle) == run;
     NSNumber *day = Counter(run, "get_Day");
     NSString *hero = UnityEnumName(Get(frame.player, "get_Hero"));
     if (!run || !frame.player || !hero.length || !day.intValue) return;
-    NSNumber *wins = Counter(run, "get_Victories");
-    NSNumber *losses = Counter(run, "get_Losses");
-    if (state.active && end && ((wins && wins.intValue < [summary[@"wins"] intValue]) ||
-                                (losses && losses.intValue < [summary[@"losses"] intValue]))) return;
-    if (state.active && (!same || ![summary[@"hero"] isEqual:hero] ||
-        day.intValue < [summary[@"day"] intValue])) {
+    NSNumber *wins = Counter(run, "get_Victories"), *losses = Counter(run, "get_Losses");
+    NSNumber *hour = Counter(run, "get_Hour");
+    BPPHistoryProgress previous = {[summary[@"hero"] UTF8String], [summary[@"day"] intValue],
+        [summary[@"wins"] intValue], [summary[@"losses"] intValue]};
+    BPPHistoryProgress current = {hero.UTF8String, day.intValue, wins ? wins.intValue : -1,
+        losses ? losses.intValue : -1};
+    if (state.active && !BPPHistoryContinues(same, previous, current)) {
+        if (end) return;
         unity.gchandle_free(handle);
         handle = 0;
         BPPHistoryObserve(&state, BPPHistoryDetach, -1, -1);
-        if (end) return;
     }
     if (!handle && !(handle = unity.gchandle_new(run, false))) return;
+    if (state.pending && day.intValue - [battles.lastObject[@"day"] intValue] > (pvp ? 0 : 1))
+        state.pending = false; // missed an entire boundary, leave that result unknown
     BPPHistoryPhase phase = end ? BPPHistoryEnd : pvp ? BPPHistoryPvp : BPPHistoryPlay;
-    unsigned actions = BPPHistoryObserve(&state, phase, wins ? wins.intValue : -1,
-                                        losses ? losses.intValue : -1);
+    unsigned actions = BPPHistoryObserve(&state, phase, current.wins, current.losses);
     if (end && !(actions & BPPHistoryFinish)) return;
     nextRead = frame.now + 1;
     NSNumber *now = @((int64_t)(NSDate.date.timeIntervalSince1970 * 1000));
     if (actions & BPPHistoryStart) {
-        summary = @{@"id": NSUUID.UUID.UUIDString, @"hero": hero};
+        summary = @{@"id": NSUUID.UUID.UUIDString, @"hero": hero, @"firstSeen": now};
         latest = nil;
         battles = [NSMutableArray array];
     }
     BOOL changed = actions != 0;
-    if (!end) {
+    if (!end && (!pvp || (actions & BPPHistoryBattle))) {
         NSDictionary *cards = ReadHistoryLoadout(frame.player);
-        // A transient failure in one container must not erase a complete fallback snapshot.
-        if (cards.count && cards.count >= [latest[@"cards"] count] && ![cards isEqual:latest[@"cards"]]) {
-            latest = @{@"cards": cards, @"time": now};
+        NSDictionary *attributes = ReadHistoryPlayerAttributes(frame.player);
+        if (cards.count && cards.count >= [latest[@"cards"] count] &&
+            (![cards isEqual:latest[@"cards"]] || (attributes && ![attributes isEqual:latest[@"attributes"]]))) {
+            NSMutableDictionary *sample = [@{@"cards": cards, @"time": now} mutableCopy];
+            sample[@"attributes"] = attributes;
+            latest = [sample copy];
             changed = YES;
         }
         if (actions & BPPHistoryBattle) {
-            [battles addObject:@{@"day": day, @"time": now, @"cards": cards, @"result": @"unknown"}];
+            NSMutableDictionary *row = [BattleFrame(frame, now, cards) mutableCopy];
+            row[@"id"] = NSUUID.UUID.UUIDString;
+            row[@"day"] = day;
+            row[@"hour"] = hour;
+            row[@"playerRank"] = RankSnapshot();
+            row[@"result"] = @"unknown";
+            row[@"wins"] = wins;
+            row[@"losses"] = losses;
+            [battles addObject:[row copy]];
         }
+    } else if (pvp && !state.interrupted && !battles.lastObject[@"duringCombat"] &&
+               [now longLongValue] - [battles.lastObject[@"time"] longLongValue] >= 1000) {
+        // Keep the opening intact. The second sample can include temporary values
+        // and an opponent that had not yet loaded on the first frame.
+        NSMutableDictionary *row = [battles.lastObject mutableCopy];
+        row[@"duringCombat"] = BattleFrame(frame, now, ReadHistoryLoadout(frame.player));
+        battles[battles.count - 1] = [row copy];
+        changed = YES;
     }
     if ((actions & (BPPHistoryWon | BPPHistoryLost)) && battles.count) {
         NSMutableDictionary *row = [battles.lastObject mutableCopy];
         row[@"result"] = (actions & BPPHistoryWon) ? @"win" : @"loss";
+        row[@"resultTime"] = now;
         battles[battles.count - 1] = [row copy];
     }
     NSMutableDictionary *next = [summary mutableCopy];
     next[@"day"] = day;
-    if (wins && losses) {
-        next[@"wins"] = wins;
-        next[@"losses"] = losses;
-    }
+    next[@"hour"] = hour;
+    if (wins) next[@"wins"] = wins;
+    if (losses) next[@"losses"] = losses;
+    if (!next[@"mode"]) next[@"mode"] = UnityEnumName(Get(run, "get_PlayMode"));
+    if (!next[@"gameModeId"]) next[@"gameModeId"] = ReadHistoryGameModeID(run);
+    if (!end && !next[@"firstRank"]) next[@"firstRank"] = RankSnapshot();
     next[@"finished"] = @(end);
+    if (end) next[@"outcome"] = victory ? @"victory" : @"defeat";
     next[@"count"] = @(battles.count);
     if (changed || ![summary isEqual:next]) {
         next[@"time"] = now;
+        int64_t elapsed = now.longLongValue - [next[@"firstSeen"] longLongValue];
+        if (elapsed >= 0) next[@"observedDurationMs"] = @(elapsed);
+        else [next removeObjectForKey:@"observedDurationMs"];
         summary = [next copy];
+        if (end) summary = WithRefreshedRank(summary) ?: summary;
         Checkpoint(summary, latest, [battles copy]);
     }
     if (end) {
-        unity.gchandle_free(handle);
-        handle = 0;
-        summary = latest = nil;
+        rankDeadline = frame.now + 15;
+        latest = nil;
         battles = nil;
     }
 }

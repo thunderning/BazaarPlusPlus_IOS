@@ -1,4 +1,13 @@
 #include "HistoryState.h"
+#include <string.h>
+
+bool BPPHistoryOpponent(bool distinct, const char *combatant) {
+    return distinct && combatant && !strcmp(combatant, "Opponent");
+}
+
+bool BPPHistoryMetadata(const char *hero, const char *simHero) {
+    return hero && *hero && simHero && !strcmp(hero, simHero);
+}
 
 unsigned BPPHistoryObserve(BPPHistoryState *state, BPPHistoryPhase phase, int wins, int losses) {
     if (phase == BPPHistoryDetach) {
@@ -6,7 +15,7 @@ unsigned BPPHistoryObserve(BPPHistoryState *state, BPPHistoryPhase phase, int wi
         return 0;
     }
     if (phase == BPPHistoryInterrupted) {
-        state->wins = state->losses = -1;
+        state->interrupted = true;
         return 0;
     }
     if (phase == BPPHistoryGap || phase == BPPHistoryReplay) return 0;
@@ -17,17 +26,21 @@ unsigned BPPHistoryObserve(BPPHistoryState *state, BPPHistoryPhase phase, int wi
     if (phase == BPPHistoryPvp) {
         if (state->pending) return 0;
         state->pending = true;
+        state->interrupted = false;
         state->wins = wins;
         state->losses = losses;
         return actions | BPPHistoryBattle;
     }
+    if (state->pending && !state->interrupted && phase == BPPHistoryPlay &&
+        (wins < 0 || losses < 0 || (wins == state->wins && losses == state->losses))) return 0;
     if (state->pending) {
         state->pending = false;
-        if (state->wins >= 0 && state->losses >= 0) {
+        if (!state->interrupted && state->wins >= 0 && state->losses >= 0 && wins >= 0 && losses >= 0) {
             if (wins - 1 == state->wins && losses == state->losses) actions |= BPPHistoryWon;
             if (losses - 1 == state->losses && wins == state->wins) actions |= BPPHistoryLost;
         }
     }
+    state->interrupted = false;
     if (wins >= 0 && losses >= 0) {
         state->wins = wins;
         state->losses = losses;
@@ -37,4 +50,11 @@ unsigned BPPHistoryObserve(BPPHistoryState *state, BPPHistoryPhase phase, int wi
         actions |= BPPHistoryFinish;
     }
     return actions;
+}
+
+bool BPPHistoryContinues(bool sameRun, BPPHistoryProgress previous, BPPHistoryProgress current) {
+    return sameRun && previous.hero && current.hero && *current.hero &&
+        !strcmp(previous.hero, current.hero) && current.day >= previous.day &&
+        (current.wins < 0 || current.wins >= previous.wins) &&
+        (current.losses < 0 || current.losses >= previous.losses);
 }

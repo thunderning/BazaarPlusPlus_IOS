@@ -10,6 +10,12 @@ typedef enum {
     BPPHistoryWon = 8, BPPHistoryLost = 16
 } BPPHistoryAction;
 
-typedef struct { bool active, pending; int wins, losses; } BPPHistoryState;
+typedef struct { bool active, pending, interrupted; int wins, losses; } BPPHistoryState;
 
 unsigned BPPHistoryObserve(BPPHistoryState *state, BPPHistoryPhase phase, int wins, int losses);
+
+bool BPPHistoryOpponent(bool distinct, const char *combatant);
+bool BPPHistoryMetadata(const char *hero, const char *simHero);
+
+typedef struct { const char *hero; int day, wins, losses; } BPPHistoryProgress;
+bool BPPHistoryContinues(bool sameRun, BPPHistoryProgress previous, BPPHistoryProgress current);

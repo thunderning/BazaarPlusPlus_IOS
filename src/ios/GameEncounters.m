@@ -178,6 +178,31 @@ static NSDictionary *TenWinCard(Object *card, NSUInteger order) {
     return row;
 }
 
+NSString *ReadHistoryGameModeID(Object *run) {
+    return TemplateID(Get(run, "get_GameModeId"));
+}
+
+static NSString *ItemInstanceID(Object *card);
+
+static NSDictionary *HistoryAttributes(Object *dictionary, ClassInfo *type) {
+    Object *keys = EnumArray(Get(dictionary, "get_Keys"), type);
+    if (!keys) return nil;
+    NSMutableDictionary *attributes = [NSMutableDictionary dictionary];
+    for (uint32_t i = 0; i < unity.array_length(keys); i++) {
+        Object *key = ArrayEnumAt(keys, type, i);
+        NSString *name = EnumName(key);
+        Object *boxed = EnumDictionaryValue(dictionary, key);
+        NSNumber *value = IsClass(boxed, "UInt32") ? UnityBoxedUInt(boxed) : UnityBoxedInt(boxed);
+        if (name.length && value) attributes[name] = value;
+    }
+    return [attributes copy];
+}
+
+NSDictionary *ReadHistoryPlayerAttributes(Object *player) {
+    return HistoryAttributes(Get(player, "get_Attributes"),
+        FindClass("BazaarGameShared.Domain.Core.Types", "EPlayerAttributeType"));
+}
+
 NSDictionary *ReadHistoryLoadout(Object *player) {
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     for (NSString *key in @[@"board", @"skills"]) {
@@ -189,18 +214,32 @@ NSDictionary *ReadHistoryLoadout(Object *player) {
         NSMutableArray *cards = [NSMutableArray array];
         for (NSValue *entry in entries) {
             Object *card = entry.pointerValue;
-            if (!skill && (Get(card, "get_Owner") != player ||
-                           ![EnumName(Get(card, "get_Section")) isEqual:@"Hand"])) break;
+            Object *owner = Get(card, "get_Owner");
+            if (owner && owner != player) break;
+            if (!skill && (!owner || ![EnumName(Get(card, "get_Section")) isEqual:@"Hand"])) break;
             NSDictionary *row;
             if (skill) {
                 NSString *identifier = TemplateID(Get(card, "get_TemplateId"));
                 if (!identifier) break;
-                row = @{@"id": identifier, @"tier": EnumName(Get(card, "get_Tier")) ?: @""};
+                NSString *tier = EnumName(Get(card, "get_Tier"));
+                row = tier ? @{@"id": identifier, @"tier": tier} : @{@"id": identifier};
             } else {
                 row = TenWinCard(card, cards.count);
             }
             if (!row) break;
-            [cards addObject:row];
+            NSMutableDictionary *snapshot = [row mutableCopy];
+            snapshot[@"instanceId"] = ItemInstanceID(card);
+            snapshot[@"type"] = EnumName(Get(card, "get_Type"));
+            snapshot[@"state"] = EnumName(Get(card, "get_State"));
+            snapshot[@"section"] = EnumName(Get(card, "get_Section"));
+            Object *tags = Get(card, "get_Tags"), *hidden = Get(card, "get_HiddenTags");
+            if (tags) snapshot[@"tags"] = TagNames(tags,
+                FindClass("BazaarGameShared.Domain.Core.Types", "ECardTag"));
+            if (hidden) snapshot[@"hiddenTags"] = TagNames(hidden,
+                FindClass("BazaarGameShared.Domain.Core.Types", "EHiddenTag"));
+            snapshot[@"attributes"] = HistoryAttributes(Get(card, "get_Attributes"),
+                FindClass("BazaarGameShared.Domain.Core.Types", "ECardAttributeType"));
+            [cards addObject:[snapshot copy]];
         }
         if (cards.count == entries.count) result[key] = [cards copy];
     }

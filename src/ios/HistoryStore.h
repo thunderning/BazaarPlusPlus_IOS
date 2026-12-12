@@ -10,3 +10,6 @@ bool BPPHistorySave(sqlite3 *db, const char *id, int64_t time, bool finished,
 char *BPPHistoryList(sqlite3 *db);
 bool BPPHistoryClear(sqlite3 *db);
 char *BPPHistoryDetail(sqlite3 *db, const char *id);
+// Caller must already have verified identity. Never choose the most recent open row.
+bool BPPHistoryResume(sqlite3 *db, const char *id, char **summary, char **detail);
+bool BPPHistoryRefreshRank(sqlite3 *db, const char *id, const char *expected, const char *updated);

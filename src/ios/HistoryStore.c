@@ -1,21 +1,38 @@
 #include "HistoryStore.h"
 #include <stddef.h>
+#include <string.h>
+
+static bool execute(sqlite3 *db, const char *sql) {
+    return sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
+}
+
+static bool migrate(sqlite3 *db) {
+    sqlite3_stmt *s = NULL;
+    if (sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &s, NULL) != SQLITE_OK) return false;
+    int version = sqlite3_step(s) == SQLITE_ROW ? sqlite3_column_int(s, 0) : -1;
+    if (sqlite3_finalize(s) != SQLITE_OK) return false;
+    if (version == 2)
+        return execute(db, "SELECT id,seen,finished,summary,detail FROM runs_v2 LIMIT 0");
+    if (version != 0) return false;
+    // 0.5.7 used the default user_version. Copy opaque JSON, including unknown keys,
+    // before retiring the original table and both of its automatic trim triggers.
+    return execute(db,
+        "CREATE TABLE IF NOT EXISTS runs_v1(id TEXT PRIMARY KEY, seen INTEGER NOT NULL,"
+        "finished INTEGER NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL);"
+        "CREATE TABLE runs_v2(id TEXT PRIMARY KEY NOT NULL, seen INTEGER NOT NULL,"
+        "finished INTEGER NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL);"
+        "INSERT INTO runs_v2 SELECT id,seen,finished,summary,detail FROM runs_v1;"
+        "DROP TABLE runs_v1;"
+        "CREATE INDEX recent_v2 ON runs_v2(seen DESC,id DESC);"
+        "PRAGMA user_version=2;");
+}
 
 sqlite3 *BPPHistoryOpen(const char *path) {
     sqlite3 *db = NULL;
-    if (sqlite3_open(path, &db) == SQLITE_OK) {
-        sqlite3_busy_timeout(db, 750);
-        if (sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS runs_v1("
-            "id TEXT PRIMARY KEY, seen INTEGER NOT NULL, finished INTEGER NOT NULL,"
-            "summary TEXT NOT NULL, detail TEXT NOT NULL);"
-            "CREATE INDEX IF NOT EXISTS recent_v1 ON runs_v1(seen DESC,id DESC);"
-            "CREATE TRIGGER IF NOT EXISTS trim_v1 AFTER INSERT ON runs_v1 WHEN NEW.finished=1 "
-            "BEGIN DELETE FROM runs_v1 WHERE id IN (SELECT id FROM runs_v1 WHERE finished=1 "
-            "ORDER BY seen DESC,id DESC LIMIT -1 OFFSET 100); END;"
-            "CREATE TRIGGER IF NOT EXISTS trim_updated_v1 AFTER UPDATE ON runs_v1 WHEN NEW.finished=1 "
-            "BEGIN DELETE FROM runs_v1 WHERE id IN (SELECT id FROM runs_v1 WHERE finished=1 "
-            "ORDER BY seen DESC,id DESC LIMIT -1 OFFSET 100); END;",
-            NULL, NULL, NULL) == SQLITE_OK) return db;
+    if (sqlite3_open(path, &db) == SQLITE_OK && sqlite3_busy_timeout(db, 750) == SQLITE_OK &&
+        execute(db, "BEGIN IMMEDIATE")) {
+        if (migrate(db) && execute(db, "COMMIT")) return db;
+        execute(db, "ROLLBACK");
     }
     sqlite3_close(db);
     return NULL;
@@ -24,7 +41,7 @@ sqlite3 *BPPHistoryOpen(const char *path) {
 bool BPPHistorySave(sqlite3 *db, const char *id, int64_t time, bool finished,
                     const char *summary, const char *detail) {
     sqlite3_stmt *s = NULL;
-    const char *sql = "INSERT INTO runs_v1 VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+    const char *sql = "INSERT INTO runs_v2 VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
         "seen=excluded.seen,finished=excluded.finished,summary=excluded.summary,detail=excluded.detail "
         "WHERE finished=0 AND excluded.seen>=seen";
     bool saved = sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK &&
@@ -34,31 +51,99 @@ bool BPPHistorySave(sqlite3 *db, const char *id, int64_t time, bool finished,
         sqlite3_bind_text(s, 4, summary, -1, SQLITE_STATIC) == SQLITE_OK &&
         sqlite3_bind_text(s, 5, detail, -1, SQLITE_STATIC) == SQLITE_OK &&
         sqlite3_step(s) == SQLITE_DONE;
-    sqlite3_finalize(s);
-    return saved;
+    return sqlite3_finalize(s) == SQLITE_OK && saved;
+}
+
+static char *copyColumn(sqlite3_stmt *s, int index) {
+    const unsigned char *value = sqlite3_column_text(s, index);
+    int bytes = sqlite3_column_bytes(s, index);
+    if (!value || bytes <= 0 || memchr(value, 0, bytes)) return NULL;
+    return sqlite3_mprintf("%s", value);
+}
+
+static bool lookup(sqlite3 *db, const char *id, char **summary, char **detail) {
+    if (summary) *summary = NULL;
+    *detail = NULL;
+    if (!db || !id || !*id) return false;
+    sqlite3_stmt *s = NULL;
+    const char *sql = summary ? "SELECT detail,summary FROM runs_v2 WHERE id=? AND finished=0"
+                              : "SELECT detail FROM runs_v2 WHERE id=?";
+    if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK &&
+        sqlite3_bind_text(s, 1, id, -1, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW) {
+        *detail = copyColumn(s, 0);
+        if (summary) *summary = copyColumn(s, 1);
+    }
+    if (sqlite3_finalize(s) == SQLITE_OK && *detail && (!summary || *summary)) return true;
+    sqlite3_free(*detail);
+    *detail = NULL;
+    if (summary) {
+        sqlite3_free(*summary);
+        *summary = NULL;
+    }
+    return false;
+}
+
+bool BPPHistoryResume(sqlite3 *db, const char *id, char **summary, char **detail) {
+    return summary && detail && summary != detail && lookup(db, id, summary, detail);
 }
 
 char *BPPHistoryDetail(sqlite3 *db, const char *id) {
-    sqlite3_stmt *s = NULL;
-    char *detail = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT detail FROM runs_v1 WHERE id=?", -1, &s, NULL) == SQLITE_OK &&
-        sqlite3_bind_text(s, 1, id, -1, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW)
-        detail = sqlite3_mprintf("%s", sqlite3_column_text(s, 0));
-    sqlite3_finalize(s);
+    char *detail;
+    lookup(db, id, NULL, &detail);
     return detail;
 }
 
 char *BPPHistoryList(sqlite3 *db) {
     sqlite3_stmt *s = NULL;
-    char *rows = NULL;
-    const char *sql = "SELECT '['||coalesce(group_concat(summary), '')||']' FROM "
-                      "(SELECT summary FROM runs_v1 ORDER BY seen DESC,id DESC)";
-    if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW)
-        rows = sqlite3_mprintf("%s", sqlite3_column_text(s, 0));
-    sqlite3_finalize(s);
+    if (sqlite3_prepare_v2(db, "SELECT summary FROM runs_v2 ORDER BY seen DESC,id DESC",
+                           -1, &s, NULL) != SQLITE_OK) return NULL;
+    size_t capacity = 256, used = 1;
+    char *rows = sqlite3_malloc64(capacity);
+    if (!rows) goto fail;
+    rows[0] = '[';
+    int rc;
+    while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
+        const unsigned char *value = sqlite3_column_text(s, 0);
+        int bytes = sqlite3_column_bytes(s, 0);
+        if (!value || bytes <= 0 || memchr(value, 0, bytes) ||
+            used > SIZE_MAX - (size_t)bytes - 3) goto fail;
+        size_t required = used + (size_t)bytes + 3;
+        if (required > capacity) {
+            capacity = required > SIZE_MAX / 2 ? required : required * 2;
+            char *larger = sqlite3_realloc64(rows, capacity);
+            if (!larger) goto fail;
+            rows = larger;
+        }
+        if (used > 1) rows[used++] = ',';
+        memcpy(rows + used, value, bytes);
+        used += bytes;
+    }
+    if (rc != SQLITE_DONE) goto fail;
+    if (sqlite3_finalize(s) != SQLITE_OK) {
+        sqlite3_free(rows);
+        return NULL;
+    }
+    rows[used++] = ']';
+    rows[used] = 0;
     return rows;
+fail:
+    sqlite3_finalize(s);
+    sqlite3_free(rows);
+    return NULL;
 }
 
 bool BPPHistoryClear(sqlite3 *db) {
-    return sqlite3_exec(db, "DELETE FROM runs_v1", NULL, NULL, NULL) == SQLITE_OK;
+    return sqlite3_exec(db, "DELETE FROM runs_v2", NULL, NULL, NULL) == SQLITE_OK;
+}
+
+// A delayed cache refresh must never reopen a run or recreate a cleared record.
+bool BPPHistoryRefreshRank(sqlite3 *db, const char *id, const char *expected, const char *updated) {
+    sqlite3_stmt *s = NULL;
+    const char *sql = "UPDATE runs_v2 SET summary=? WHERE id=? AND finished=1 AND summary=?";
+    bool changed = sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK &&
+        sqlite3_bind_text(s, 1, updated, -1, SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_bind_text(s, 2, id, -1, SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_bind_text(s, 3, expected, -1, SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_step(s) == SQLITE_DONE && sqlite3_changes(db) == 1;
+    return sqlite3_finalize(s) == SQLITE_OK && changed;
 }

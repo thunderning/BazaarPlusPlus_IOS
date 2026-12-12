@@ -73,9 +73,11 @@ static void listing_orders_ties_and_preserves_unconfirmed_records(void) {
         assert(BPPHistorySave(db, id, 3, true, i == 101 ? "2" : "1", "detail"));
     }
     char *rows = BPPHistoryList(db);
-    assert(rows && !strncmp(rows, "[2,1,", 5) && strlen(rows) == 203 && !strcmp(rows + 200, ",0]"));
+    assert(rows && !strncmp(rows, "[2,1,", 5) && strlen(rows) == 205 && !strcmp(rows + 202, ",0]"));
     sqlite3_free(rows);
-    assert(!BPPHistoryDetail(db, "001"));
+    char *old = BPPHistoryDetail(db, "001");
+    assert(old);
+    sqlite3_free(old);
     assert(BPPHistoryClear(db));
     rows = BPPHistoryList(db);
     assert(rows && !strcmp(rows, "[]"));
@@ -106,7 +108,169 @@ static void a_reset_score_cannot_settle_the_previous_run(void) {
     assert(BPPHistoryObserve(&state, BPPHistoryEnd, 7, 2) == (BPPHistoryLost | BPPHistoryFinish));
 }
 
+static void migrate_057_and_retry(void) {
+    char path[] = "/tmp/bpp-old-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    sqlite3 *db = NULL;
+    assert(sqlite3_open(path, &db) == SQLITE_OK);
+    const char *summary = "{\"id\":\"43038b47-ca68-440a-aec8-b32f7da96cf4\",\"hero\":\"Vanessa\",\"day\":2,\"wins\":1,\"losses\":0,\"finished\":false,\"time\":321,\"count\":1}";
+    const char *detail = "{\"latest\":{\"time\":321,\"cards\":{\"board\":[],\"skills\":[]}},\"battles\":[{\"day\":1,\"time\":200,\"result\":\"unknown\",\"cards\":{}}],\"extra\":\"旧\"}";
+    char *sql = sqlite3_mprintf(
+        "CREATE TABLE runs_v1(id TEXT PRIMARY KEY, seen INTEGER NOT NULL, finished INTEGER NOT NULL,"
+        "summary TEXT NOT NULL, detail TEXT NOT NULL);"
+        "CREATE INDEX recent_v1 ON runs_v1(seen DESC,id DESC);"
+        "CREATE TRIGGER trim_v1 AFTER INSERT ON runs_v1 WHEN NEW.finished=1 "
+        "BEGIN DELETE FROM runs_v1 WHERE id IN (SELECT id FROM runs_v1 WHERE finished=1 "
+        "ORDER BY seen DESC,id DESC LIMIT -1 OFFSET 100); END;"
+        "CREATE TRIGGER trim_updated_v1 AFTER UPDATE ON runs_v1 WHEN NEW.finished=1 "
+        "BEGIN DELETE FROM runs_v1 WHERE id IN (SELECT id FROM runs_v1 WHERE finished=1 "
+        "ORDER BY seen DESC,id DESC LIMIT -1 OFFSET 100); END;"
+        "INSERT INTO runs_v1 VALUES('43038b47-ca68-440a-aec8-b32f7da96cf4',321,0,%Q,%Q);"
+        "CREATE TABLE runs_v2(id TEXT);", summary, detail);
+    assert(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_free(sql);
+    sqlite3_close(db);
+    assert(!BPPHistoryOpen(path)); // conflicting schema must roll back
+    assert(sqlite3_open(path, &db) == SQLITE_OK);
+    assert(sqlite3_exec(db, "DROP TABLE runs_v2", NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    for (int i = 0; i < 2; i++) {
+        db = BPPHistoryOpen(path);
+        assert(db);
+        char *list = BPPHistoryList(db), *expected = sqlite3_mprintf("[%s]", summary);
+        char *body = BPPHistoryDetail(db, "43038b47-ca68-440a-aec8-b32f7da96cf4");
+        assert(list && !strcmp(list, expected) && body && !strcmp(body, detail));
+        sqlite3_free(list);
+        sqlite3_free(expected);
+        sqlite3_free(body);
+        sqlite3_close(db);
+    }
+    assert(remove(path) == 0);
+}
+
+static void list_exceeds_the_sqlite_single_value_limit(void) {
+    sqlite3 *db = BPPHistoryOpen(":memory:");
+    assert(db);
+    for (int i = 0; i < 3000; i++) {
+        char key[16];
+        snprintf(key, sizeof(key), "%d", i);
+        assert(BPPHistorySave(db, key, i, true, "{\"day\":1}", "{}"));
+    }
+    sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 1024);
+    char *rows = BPPHistoryList(db);
+    assert(rows && strlen(rows) == 30001 && !strcmp(rows + 29990, ",{\"day\":1}]"));
+    sqlite3_free(rows);
+    sqlite3_close(db);
+}
+
+static void resume_only_exact_unfinished_id(void) {
+    char path[] = "/tmp/bpp-resume-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    sqlite3 *db = BPPHistoryOpen(path);
+    const char *head = "{\"id\":\"ABC\",\"hero\":\"Pygmalien\",\"finished\":false}";
+    const char *body = "{\"latest\":{},\"battles\":[{\"result\":\"unknown\",\"cards\":{}},"
+        "{\"cards\":{\"board\":[{\"attributes\":{\"DamageAmount\":15}}],\"skills\":[{\"id\":\"s\"}]},"
+        "\"opponent\":{\"cards\":{\"board\":[{\"attributes\":{\"DamageAmount\":-2}}],"
+        "\"skills\":[{\"id\":\"o\"}]}}}]}";
+    assert(db && BPPHistorySave(db, "ABC", 1, false, head, body));
+    sqlite3_close(db);
+    db = BPPHistoryOpen(path);
+    char *summary = NULL, *detail = NULL;
+    assert(!BPPHistoryResume(db, NULL, &summary, &detail));
+    assert(!BPPHistoryResume(db, "abc", &summary, &detail));
+    assert(BPPHistoryResume(db, "ABC", &summary, &detail));
+    assert(!strcmp(summary, head) && !strcmp(detail, body));
+    sqlite3_free(summary);
+    sqlite3_free(detail);
+    assert(BPPHistorySave(db, "ABC", 2, true, "{}", body));
+    assert(BPPHistorySave(db, "ABC", 3, true, "{}", "{}"));
+    assert(!BPPHistoryResume(db, "ABC", &summary, &detail));
+    detail = BPPHistoryDetail(db, "ABC");
+    assert(detail && !strcmp(detail, body));
+    sqlite3_free(detail);
+    sqlite3_close(db);
+    assert(remove(path) == 0);
+}
+
+static void counters_may_lag_the_return_to_play(void) {
+    BPPHistoryState state = {0};
+    BPPHistoryObserve(&state, BPPHistoryPvp, 3, 1);
+    assert(!BPPHistoryObserve(&state, BPPHistoryPlay, 3, 1));
+    assert(!BPPHistoryObserve(&state, BPPHistoryGap, -1, -1));
+    assert(BPPHistoryObserve(&state, BPPHistoryPlay, 4, 1) == BPPHistoryWon);
+    assert(BPPHistoryObserve(&state, BPPHistoryPvp, 4, 1) == BPPHistoryBattle);
+    assert(!BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1));
+    assert(!BPPHistoryObserve(&state, BPPHistoryEnd, 0, 0));
+    assert(BPPHistoryObserve(&state, BPPHistoryEnd, 5, 1) == BPPHistoryFinish);
+}
+
+static void both_sides_need_independent_evidence(void) {
+    assert(!BPPHistoryOpponent(false, "Opponent"));
+    assert(!BPPHistoryOpponent(true, NULL));
+    assert(!BPPHistoryOpponent(true, "Player"));
+    assert(BPPHistoryOpponent(true, "Opponent"));
+    assert(!BPPHistoryMetadata(NULL, "Vanessa"));
+    assert(!BPPHistoryMetadata("Vanessa", "Pygmalien"));
+    assert(BPPHistoryMetadata("Vanessa", "Vanessa"));
+}
+
+static void delayed_rank_refresh_is_conditional(void) {
+    sqlite3 *db = BPPHistoryOpen(":memory:");
+    assert(db && BPPHistorySave(db, "id", 5, true, "{}", "{\"battles\":[]}"));
+    assert(!BPPHistoryRefreshRank(db, "id", "other", "bad"));
+    assert(BPPHistoryRefreshRank(db, "id", "{}", "{\"ratingDelta\":-15}"));
+    assert(!BPPHistoryRefreshRank(db, "id", "{}", "bad"));
+    char *rows = BPPHistoryList(db);
+    assert(rows && !strcmp(rows, "[{\"ratingDelta\":-15}]"));
+    sqlite3_free(rows);
+    assert(BPPHistoryClear(db));
+    assert(!BPPHistoryRefreshRank(db, "id", "{}", "bad"));
+    sqlite3_close(db);
+}
+
+static void interruptions_require_identity_and_forward_progress(void) {
+    BPPHistoryProgress first = { "Mak", 3, 2, 0 };
+    BPPHistoryProgress later = { "Mak", 4, 3, 0 };
+    assert(BPPHistoryContinues(true, first, later));
+    assert(!BPPHistoryContinues(false, first, first));
+    assert(!BPPHistoryContinues(true, later, first));
+    later.wins = 0;
+    assert(!BPPHistoryContinues(true, first, later));
+    later.wins = -1;
+    assert(BPPHistoryContinues(true, first, later));
+    later.hero = "Vanessa";
+    assert(!BPPHistoryContinues(true, first, later));
+}
+
+static void interrupted_list_returns_no_partial_json(void) {
+    sqlite3 *db = BPPHistoryOpen(":memory:");
+    assert(db && BPPHistorySave(db, "a", 1, false, "{}", "{}"));
+    char huge[2048];
+    memset(huge, '1', sizeof(huge) - 1);
+    huge[sizeof(huge) - 1] = 0;
+    assert(BPPHistorySave(db, "z", 0, false, huge, "{}"));
+    sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 1024);
+    assert(!BPPHistoryList(db));
+    sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 4096);
+    char *rows = BPPHistoryList(db);
+    assert(rows && strlen(rows) == 2052);
+    sqlite3_free(rows);
+    sqlite3_close(db);
+}
+
 int main(void) {
+    interrupted_list_returns_no_partial_json();
+    interruptions_require_identity_and_forward_progress();
+    delayed_rank_refresh_is_conditional();
+    both_sides_need_independent_evidence();
+    counters_may_lag_the_return_to_play();
+    resume_only_exact_unfinished_id();
+    list_exceeds_the_sqlite_single_value_limit();
+    migrate_057_and_retry();
     a_reset_score_cannot_settle_the_previous_run();
     unreadable_settlement_does_not_close_or_invent_a_result();
     new_run_evidence_does_not_complete_an_interrupted_run();
