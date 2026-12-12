@@ -58,3 +58,10 @@ bool BPPHistoryContinues(bool sameRun, BPPHistoryProgress previous, BPPHistoryPr
         (current.wins < 0 || current.wins >= previous.wins) &&
         (current.losses < 0 || current.losses >= previous.losses);
 }
+
+const char *BPPHistoryReplayBlock(bool transitioning, bool replaying, bool active) {
+    if (transitioning) return "transition";
+    if (replaying) return "replaying";
+    if (active) return "active";
+    return "missing";
+}

@@ -63,23 +63,142 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   root.querySelector("#history-close").onclick = () => native.postMessage({ action: "close", panel: "history" });
 
   const clear = root.querySelector("#history-clear");
-  const confirm = root.querySelector("#history-confirm");
   const status = root.querySelector("#history-status");
-  clear.onclick = () => { confirm.hidden = false; };
-  root.querySelector("#history-cancel").onclick = () => { confirm.hidden = true; };
-  root.querySelector("#history-erase").onclick = async () => {
-    const token = generation;
-    confirm.hidden = clear.hidden = true;
-    try {
-      await request({ action: "clear" });
-      if (generation === token) await open();
-    } catch {
-      if (generation === token) {
-        status.textContent = "清除失败，请重试";
-        clear.hidden = false;
-      }
+  let view, modal, busy = false;
+  function dismissDialog() {
+    content.style.pointerEvents = "";
+    modal?.remove();
+    modal = null;
+    busy = false;
+  }
+  function fitDialog() {
+    const viewport = window.visualViewport;
+    if (!viewport || !modal) return;
+    Object.assign(modal.style, { top: viewport.offsetTop + "px", left: viewport.offsetLeft + "px",
+      width: viewport.width + "px", height: viewport.height + "px" });
+  }
+  window.visualViewport?.addEventListener("resize", fitDialog);
+  window.visualViewport?.addEventListener("scroll", fitDialog);
+
+  function dialog(prompt, label, data, done, note) {
+    if (modal || busy) return;
+    const overlay = modal = el("div", "history-dialog");
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-label", prompt);
+    const box = el("div", "history-sheet");
+    const message = el("p", "", prompt);
+    const controls = el("div", "history-controls");
+    const cancel = button("取消", dismissDialog);
+    const input = el("textarea", "");
+    if (note != null) {
+      box.classList.add("editing");
+      input.setAttribute("aria-label", "收藏备注");
+      input.maxLength = 500;
+      input.value = note;
+      input.oninput = () => { message.textContent = prompt + " · " + input.value.length + "/500"; };
+      input.oninput();
+      controls.append(button("清空", () => { input.value = ""; input.oninput(); input.focus(); }));
     }
-  };
+    const save = button(label, async () => {
+      if (busy || modal !== overlay) return;
+      busy = true;
+      for (const control of controls.children) control.disabled = true;
+      input.readOnly = true;
+      let result;
+      try {
+        result = await request(note == null ? data : { ...data, note: input.value });
+      } catch {
+        if (modal !== overlay) return;
+        message.textContent = (note == null ? label.replace("确认", "") : "保存") + "失败，请重试";
+        for (const control of controls.children) control.disabled = false;
+        input.readOnly = false;
+        busy = false;
+        return;
+      }
+      if (modal !== overlay) return;
+      dismissDialog();
+      done(result);
+    });
+    controls.append(cancel, save);
+    box.append(message);
+    if (note != null) box.append(input);
+    box.append(controls);
+    overlay.append(box);
+    root.append(overlay);
+    fitDialog();
+    if (note != null) input.focus();
+    else cancel.focus();
+  }
+  clear.onclick = () => dialog("清除本机所有账号的历史对局？收藏和备注会保留。此操作无法撤销。",
+    "确认清除", { action: "clear" }, open);
+
+  function actions(row, battle, entry, info, fallback) {
+    const { select, offset, favorites } = view;
+    const refresh = () => archive(select, offset, !favorites, favorites);
+    const group = el("div", "history-actions");
+    info.append(group);
+    if (!fallback) {
+      const key = { id: row.id, index: battle.index };
+      const reason = { active: "对局中", transition: "场景未就绪", replaying: "战后回放中" }[row.replayBlock];
+      const replay = button("回放 · 缺少素材" + (reason ? " · " + reason : ""));
+      replay.disabled = true;
+      const label = entry.querySelector("span");
+      const mark = () => {
+        group.replaceChildren();
+        if (battle.favorite) {
+          if (!label.textContent.startsWith("★")) label.prepend("★ ");
+          row.marker.textContent = "★ ";
+          const edit = button("备注", () => dialog("收藏备注", "保存", { action: "note", ...key },
+            result => {
+              battle.note = result.note;
+              if (favorites) {
+                row.note = result.note;
+                row.preview.textContent = result.note || "暂无备注";
+              }
+              mark();
+            }, battle.note ?? ""));
+          group.append(edit, button("取消收藏", () => dialog("移除本场收藏和备注？原对局不受影响。",
+            "确认取消收藏", { action: "remove", ...key }, refresh)));
+        } else {
+          const add = button("收藏本场", async () => {
+            if (busy) return;
+            const token = generation;
+            busy = add.disabled = true;
+            content.style.pointerEvents = "none";
+            try {
+              await request({ action: "favorite", ...key });
+              if (generation === token) {
+                battle.favorite = true;
+                battle.note = "";
+                mark();
+              }
+            } catch {
+              add.textContent = "收藏失败，重试";
+            } finally {
+              if (generation === token) {
+                content.style.pointerEvents = "";
+                busy = add.disabled = false;
+              }
+            }
+          });
+          group.append(add);
+        }
+        group.append(replay);
+        if (!favorites) group.append(remove);
+      };
+      const remove = deleteButton();
+      mark();
+    } else group.append(deleteButton());
+
+    function deleteButton() {
+      const remove = button(row.current ? "当前局不可删" : "删除本局", () =>
+        dialog("删除 " + (heroes[row.hero] ?? row.hero ?? "") + " " + stamp(row.time) +
+          " 的整局和所有场次？收藏会保留，删除无法撤销。", "确认删除", { action: "delete", id: row.id }, refresh));
+      remove.disabled = !!row.current;
+      return remove;
+    }
+  }
   const back = root.querySelector("#history-back");
   const title = root.querySelector("h1");
   function returnToList() {
@@ -197,7 +316,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     };
   }
 
-  function renderBattle(target, battle, defs, fallback) {
+  function renderBattle(target, battle, defs, fallback, row, entry) {
     const later = battle.duringCombat;
     function render(sample, phase) {
       const info = el("div", "history-info");
@@ -209,6 +328,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         }
       } else info.append(el("span", "", fallback ? "没有逐场记录 · 最后一次本方阵容" : "开场"));
       info.append(el("small", "", sample.time ? stamp(sample.time) : "时间未知"));
+      actions(row, battle, entry, info, fallback);
       target.replaceChildren(info);
       if (sample.opponent) renderSide(target, sample.opponent, defs, "对手", phase);
       renderSide(target, sample, defs, "本方", phase);
@@ -277,10 +397,12 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     detail.textContent = "正在读取阵容…";
     try {
       catalog ??= definitions();
-      const [{ battles, latest, total }, defs] = await Promise.all([
-        request({ action: "detail", id: row.id, offset, limit: pageSize }), catalog,
+      const [{ battles, latest, total, replayBlock }, defs] = await Promise.all([
+        view.favorites ? { battles: [{ ...row.battle, index: row.index, favorite: true, note: row.note }],
+          total: 1 } : request({ action: "detail", id: row.id, offset, limit: pageSize }), catalog,
       ]);
       if (selection !== token) return;
+      if (!view.favorites) row.replayBlock = replayBlock;
       if (offset && !battles.length) return show(row);
       const column = el("div", "history-column");
       const timeline = el("div", "history-timeline");
@@ -292,21 +414,21 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         const result = { win: "胜利", loss: "失败" }[battle.result] ?? "未确认";
         const entry = button("", () => {
           for (const other of timeline.children) other.setAttribute("aria-pressed", String(other === entry));
-          renderBattle(board, battle, defs, false);
+          renderBattle(board, battle, defs, false, row, entry);
         }, "history-fight");
         const opening = battle.opponent;
         const later = battle.duringCombat?.opponent;
         // The profile may arrive after the first frame. Keep rank and name from one sample.
         const opponent = !opening || (!opening.name && later?.name && opening.hero === later.hero)
           ? later : opening;
-        entry.append(el("span", "", "第 " + (battle.day ?? "?") + " 天 · " + (battle.hour ?? "?") + " 时"),
+        entry.append(el("span", "", (battle.favorite ? "★ " : "") + "第 " + (battle.day ?? "?") + " 天 · " + (battle.hour ?? "?") + " 时"),
           el("strong", battle.result, result), el("span", "", opponent?.name || "未知对手"),
           el("small", "", heroes[opponent?.hero] ?? opponent?.hero ?? "英雄未知"),
           el("small", "", rankText(opponent)));
         timeline.append(entry);
       }
       if (battles.length) timeline.firstElementChild.click();
-      else renderBattle(board, latest, defs, true);
+      else renderBattle(board, latest, defs, true, row);
     } catch {
       if (selection === token) detail.replaceChildren(button("详情读取失败，点按重试", () => show(row, offset)));
     }
@@ -328,40 +450,51 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       el("small", "history-meta", rankText(row.endRank ?? row.firstRank) + " · 积分变化 " + delta)];
   }
 
-  async function archive(select, offset = 0, refresh = false) {
+  async function archive(select, offset = 0, refresh = false, favorites = false) {
+    dismissDialog();
+    view = { select, offset, favorites };
     const token = ++generation;
     ++selection;
     returnToList();
     detail.replaceChildren();
     const sidebar = el("div", "history-sidebar");
     const list = el("div", "history-runs", "正在读取本机记录…");
-    sidebar.append(select, list);
+    const filters = el("div", "history-filters");
+    select.hidden = favorites;
+    filters.append(select, button(favorites ? "全部对局" : "收藏夹", () => archive(select, 0, false, !favorites)));
+    sidebar.append(filters, list);
+    status.textContent = favorites ? "本机收藏 · 按收藏时间排序" : "本机共享 · 保留最近 100 局已结算记录";
     content.replaceChildren(sidebar, detail);
     try {
-      const { runs, total, heroes: names, writeFailed } = await request({
-        action: "list", refresh, hero: select.value, offset, limit: pageSize,
+      const { runs, total, heroes: names, writeFailed, replayBlock } = await request({
+        action: favorites ? "favorites" : "list", refresh, hero: select.value, offset, limit: pageSize,
       });
       if (generation !== token) return;
-      if (!runs.length && offset) return archive(select);
+      if (!runs.length && offset) return archive(select, Math.max(0, Math.ceil(total / pageSize) - 1) * pageSize, false, favorites);
       if (writeFailed) status.textContent = "最近一次保存失败";
-      clear.hidden = !names.length;
+      clear.hidden = favorites || (!names.length && !total);
       const hero = select.value;
-      select.replaceChildren(new Option("全部英雄", ""));
-      for (const name of new Set([...names, hero])) {
+      if (!favorites) select.replaceChildren(new Option("全部英雄", ""));
+      for (const name of new Set(favorites ? [] : [...names, hero])) {
         if (name) select.add(new Option(heroes[name] ?? name, name));
       }
       select.value = hero;
       if (!runs.length) {
-        if (hero) list.textContent = "该英雄暂无本机对局";
+        if (favorites) list.textContent = "暂无收藏";
+        else if (hero) list.textContent = "该英雄暂无本机对局";
         else {
           const empty = el("div", "history-empty");
           empty.append(el("h2", "", "暂无本机对局"), el("p", "", "进入对局后，插件会自动记录可用阵容。"));
-          content.replaceChildren(empty);
+          list.replaceChildren(empty);
         }
         return;
       }
       list.replaceChildren();
       for (const row of runs) {
+        if (favorites) {
+          row.day = row.battle.day;
+          row.replayBlock = replayBlock;
+        }
         const item = button("", () => {
           if (matchMedia("(max-width: 760px)").matches) {
             title.textContent = (heroes[row.hero] ?? row.hero) + " · 第 " + row.day + " 天";
@@ -370,13 +503,20 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
           for (const other of list.children) other.setAttribute("aria-pressed", String(other === item));
           void show(row);
         }, "history-run");
-        item.append(el("strong", "", heroes[row.hero] ?? row.hero),
+        const name = el("strong", "", heroes[row.hero] ?? row.hero ?? "未知英雄");
+        row.marker = el("span", "history-star", row.favorite || favorites ? "★ " : "");
+        name.prepend(row.marker);
+        if (favorites) {
+          row.preview = el("small", "history-meta history-note", row.note || "暂无备注");
+          item.append(name, el("span", "", "第 " + (row.day ?? "?") + " 天"),
+            el("small", "history-meta", stamp(row.added) + " 收藏"), row.preview);
+        } else item.append(name,
           el("span", "history-score", row.wins == null || row.losses == null ? "胜负未知" : row.wins + "胜 " + row.losses + "负"),
           el("small", "", stamp(row.time)), el("small", "", "第 " + row.day + " 天"), ...runSummary(row));
-        if (!row.finished) item.append(el("small", "history-unfinished", "未确认结束"));
+        if (!favorites && !row.finished) item.append(el("small", "history-unfinished", "未确认结束"));
         list.append(item);
       }
-      sidebar.append(pager(offset, total, start => archive(select, start)));
+      sidebar.append(pager(offset, total, start => archive(select, start, false, favorites)));
       list.firstElementChild.setAttribute("aria-pressed", "true");
       await show(runs[0]);
     } catch {
@@ -391,7 +531,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   async function open() {
     dismissCard();
     root.hidden = false;
-    clear.hidden = confirm.hidden = true;
+    clear.hidden = true;
     status.textContent = "本机共享 · 保留最近 100 局已结算记录";
     const select = el("select", "plate");
     select.setAttribute("aria-label", "英雄筛选");
@@ -400,6 +540,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   }
 
   function hide() {
+    dismissDialog();
     dismissCard();
     generation++;
     selection++;

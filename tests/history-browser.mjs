@@ -11,11 +11,25 @@ try {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.addInitScript(() => {
-    window.runs = [];
+    window.runs = []; window.favorites = {};
     window.webkit = { messageHandlers: {
       catalog: { postMessage(msg) { if (msg.action === "close") window.hidePanels(); } },
-      history: { async postMessage({ action, id, offset, limit, hero }) {
+      history: { async postMessage({ action, id, offset, limit, hero, index, note }) {
         if (window.failure) throw Error("read failed");
+        const key = id + ":" + index;
+        if (action === "favorites") {
+          const rows = Object.values(window.favorites).reverse();
+          return {runs: structuredClone(rows.slice(offset, offset+limit)), total: rows.length, heroes: []};
+        }
+        if (action === "favorite") {
+          const run = window.runs.find(row => row.id === id);
+          const data = await this.postMessage({action:"detail", id, offset:0, limit:100});
+          window.favorites[key] = {id, index, added:1783803600000, hero:run.hero, battle:data.battles.at(-1-index), note:""};
+          return {};
+        }
+        if (action === "remove") { delete window.favorites[key]; return {}; }
+        if (action === "note") { window.favorites[key].note = note.trim(); return {note:note.trim()}; }
+        if (action === "delete") { window.runs = window.runs.filter(row => row.id !== id); return {}; }
         if (action === "list") {
           if (window.holdList) await new Promise(resolve => { window.resumeList = resolve; });
           const rows = window.runs.filter(run => !hero || hero === run.hero);
@@ -47,7 +61,7 @@ try {
             const opponent = { name: "夜航", hero: "Mak", rank: "Silver", division: 1, cards: pair(81,17) };
             opponent.cards.board[1].attributes = { DamageAmount: -7, AmmoMax: 0 };
             opponent.cards.board[1].state = "<img src=bad>";
-            if (window.late) return { total: 1, battles: [{ day, hour: 3, time, result: "win",
+            if (window.late) return { replayBlock: window.block, total: 1, battles: [{ index: 0, favorite: !!window.favorites[id + ":0"], note: window.favorites[id + ":0"]?.note, day, hour: 3, time, result: "win",
               opponent: { hero: "Mak" }, cards, duringCombat: { time: time + 1000, opponent, cards } }] };
             return { total: 1, battles: [{ day, hour: 3, time, result: "win", opponent, cards: pair(21,13),
               duringCombat: { time: time + 1500, cards: pair(34,15,{ BuyPrice: 19 }),
@@ -434,6 +448,88 @@ try {
   await root.getByRole("button", { name: "开场" }).click();
   await enemy.getByText("棋盘未采集").waitFor();
   assert.equal(await enemy.locator(".history-card").count(), 0);
+  const action = name => root.getByRole("button", { name, exact: true });
+  // All native entries call the same host. Simulate only the native frame facts returned by the bridge.
+  for (const [entry, block, suffix] of [["lobby","missing",""], ["settings","transition"," · 场景未就绪"],
+    ["fight","active"," · 对局中"], ["reward","replaying"," · 战后回放中"]]) {
+    await page.evaluate(block => {
+      window.hidePanels();
+      window.block = block;
+      return window.openHistory({ nativeClose: true });
+    }, block);
+    await dooley.click();
+    assert.ok(await action("回放 · 缺少素材" + suffix).isDisabled(), entry);
+    assert.ok(await action("收藏本场").isVisible());
+  }
+  await page.evaluate(() => { window.block = "missing"; });
+  await action("收藏本场").click();
+  await action("备注").click();
+  const editor = root.getByRole("textbox");
+  const note = "<img src=bad>\n中毒流 · 第五天";
+  await editor.fill(note);
+  assert.equal(await editor.getAttribute("maxlength"), "500");
+  const keyboard = await page.context().newCDPSession(page);
+  for (const [width, height] of [[932,430],[393,852],[393,340],[667,160]]) {
+    const insets = width === 393 ? {top:59, bottom:34} : {left:59, right:59, bottom:21};
+    await keyboard.send("Emulation.setSafeAreaInsetsOverride", {insets});
+    await page.setViewportSize({width, height});
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const save = await action("保存").boundingBox();
+    assert.ok(save.y >= (insets.top ?? 0) && save.y + save.height <= height - insets.bottom);
+    assert.ok(save.x + save.width <= width - (insets.right ?? 0));
+    await page.screenshot({path:join(output, "note-" + height + ".png")});
+  }
+  await keyboard.send("Emulation.setSafeAreaInsetsOverride", {insets:{}});
+  await keyboard.detach();
+  await page.setViewportSize({width:932,height:430});
+  await page.evaluate(() => { window.failure = true; });
+  await action("保存").click();
+  await root.getByText(/保存失败/).waitFor();
+  assert.equal(await editor.inputValue(), note);
+  await page.evaluate(() => { window.failure = false; });
+  await action("保存").click();
+  await editor.waitFor({state:"hidden"});
+  await openUnderCover();
+  await action("收藏夹").click();
+  await root.locator(".history-run").getByText(/中毒流/).waitFor();
+  assert.doesNotMatch(await root.innerText(), /Invalid Date/);
+  await page.screenshot({path:join(output, "favorites.png")});
+  assert.equal(await root.locator("img[src=bad]").count(),0);
+  await action("备注").click();
+  assert.equal(await editor.inputValue(), note);
+  await action("清空").click();
+  await action("保存").click();
+  await root.locator(".history-run").getByText(/中毒流/).waitFor({state:"hidden"});
+  await action("全部对局").click();
+  await action("删除本局").click();
+  await action("取消").click();
+  assert.equal(await root.locator(".history-run").count(),1);
+  await action("删除本局").click();
+  await page.screenshot({path:join(output,"confirm.png")});
+  await action("确认删除").click();
+  await root.getByText("暂无本机对局").waitFor();
+  await action("收藏夹").click();
+  await action("取消收藏").click();
+  await action("确认取消收藏").click();
+  await root.getByText("暂无收藏").waitFor();
+  await page.evaluate(() => {
+    window.runs = Array.from({length: 7}, (_, i) => ({
+      id: String(i), time: 1783803000000, day: i+1, hero: "Dooley", current: i === 0,
+    }));
+    return window.openHistory();
+  });
+  assert.ok(await action("当前局不可删").isDisabled());
+  await action("较早").click();
+  await root.getByText("7–7 / 7").waitFor();
+  await action("删除本局").click();
+  await page.evaluate(() => { window.failure = true; });
+  await action("确认删除").click();
+  await root.getByText("删除失败，请重试").waitFor();
+  await page.evaluate(() => { window.failure = false; });
+  await action("确认删除").click();
+  await root.getByText("1–6 / 6").waitFor();
+  assert.ok(await action("当前局不可删").isDisabled());
+  await page.setViewportSize({width:667,height:320});
   // Reload the actual host document, then dismiss during a pending history read.
   await page.reload();
   await page.evaluate(() => { window.holdList = true; });

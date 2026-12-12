@@ -25,6 +25,11 @@ static void exercise(int version) {
         table, version == 1 ? 0 : 2);
     assert(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_free(sql);
+    if (version == 3) assert(sqlite3_exec(db,
+        "CREATE INDEX recent_v2 ON runs_v2(seen DESC,id DESC);"
+        "CREATE TRIGGER trim_v2 AFTER INSERT ON runs_v2 WHEN NEW.finished=1 "
+        "BEGIN DELETE FROM runs_v2 WHERE id IN (SELECT id FROM runs_v2 WHERE finished=1 "
+        "ORDER BY seen DESC,id DESC LIMIT -1 OFFSET 100); END;", NULL, NULL, NULL) == SQLITE_OK);
     const char *ids[] = {"43038b47-ca68-440a-aec8-b32f7da96cf1", "43038b47-ca68-440a-aec8-b32f7da96cf2",
                          "43038b47-ca68-440a-aec8-b32f7da96cf3"};
     const char *body = version == 1
@@ -41,6 +46,16 @@ static void exercise(int version) {
         "('missing',1,0,'{\"id\":\"missing\"}','{}')", table);
     assert(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_free(sql);
+    // Fail at the last DDL statement and reopen the original schema for retry.
+    assert(sqlite3_exec(db, "CREATE TABLE saved_order(conflict)", NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    assert(!BPPHistoryOpen(path));
+    assert(sqlite3_open(path, &db) == SQLITE_OK);
+    sqlite3_stmt *probe = NULL;
+    assert(sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &probe, NULL) == SQLITE_OK);
+    assert(sqlite3_step(probe) == SQLITE_ROW && sqlite3_column_int(probe, 0) == (version == 1 ? 0 : 2));
+    sqlite3_finalize(probe);
+    assert(sqlite3_exec(db, "DROP TABLE saved_order", NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(db);
 
     for (int pass = 0; pass < 2; ++pass) {
@@ -72,11 +87,57 @@ static void exercise(int version) {
             }
         }
         char *detail = BPPHistoryDetail(db, ids[1]);
+        NSString *run = [NSString stringWithUTF8String:ids[1]];
+        NSDictionary *fav = @{@"action": @"favorite", @"id": run, @"index": @2};
+        NSDictionary *query = @{@"action": @"favorites", @"offset": @0, @"limit": @6};
+        if (!pass) assert([archive page:fav database:db]);
+        NSDictionary *favorites = [archive page:query database:db];
+        assert([[favorites objectForKey:@"total"] intValue] == 1);
+        NSDictionary *saved = [[favorites objectForKey:@"runs"] firstObject];
+        assert([[saved objectForKey:@"id"] isEqual:run]);
+        assert([[[saved objectForKey:@"battle"] objectForKey:@"day"] intValue] == 3);
+        assert([[saved objectForKey:@"hero"] isEqual:@"Dooley"]);
+        NSDictionary *read = [archive page:@{@"action": @"detail", @"id": run, @"offset": @0, @"limit": @1} database:db];
+        assert([[[[read objectForKey:@"battles"] firstObject] objectForKey:@"favorite"] boolValue]);
         assert(detail && !strcmp(detail, body));
         sqlite3_free(detail);
         char *summary = NULL;
         assert(BPPHistoryResume(db, "bad", &summary, &detail) && !strcmp(summary, "{bad"));
         sqlite3_free(summary);
+        NSMutableDictionary *edit = [fav mutableCopy];
+        [edit setObject:@"note" forKey:@"action"];
+        NSString *note = @"<b>'\n第二行";
+        if (!pass) {
+            [edit setObject:@"  <b>'\r\n第二行  " forKey:@"note"];
+            assert([archive page:edit database:db]);
+            [edit setObject:[@"x" stringByPaddingToLength:501 withString:@"x" startingAtIndex:0] forKey:@"note"];
+            assert(![archive page:edit database:db]);
+            assert(![archive page:fav database:db]);
+        } else {
+            assert([[saved objectForKey:@"note"] isEqual:note]);
+            NSDictionary *deletion = @{@"action": @"delete", @"id": run};
+            assert(![archive page:deletion database:db currentRun:run]);
+            assert((![archive page:@{@"action": @"replay", @"id": run} database:db]));
+            assert(sqlite3_exec(db, "CREATE TEMP TRIGGER refuse BEFORE DELETE ON runs_v2 "
+                "BEGIN SELECT RAISE(ABORT,'busy'); END;", NULL, NULL, NULL) == SQLITE_OK);
+            assert(![archive page:deletion database:db]);
+            assert(!BPPHistoryClear(db));
+            assert([[list(archive, db, @"", 0, NO) objectForKey:@"total"] isEqual:@4]);
+            assert(sqlite3_exec(db, "DROP TRIGGER refuse", NULL, NULL, NULL) == SQLITE_OK);
+            assert([archive page:deletion database:db]);
+            assert(![archive page:deletion database:db]);
+            assert(!BPPHistoryDetail(db, ids[1]));
+            assert([[list(archive, db, @"", 0, NO) objectForKey:@"total"] isEqual:@3]);
+            [edit setObject:@"" forKey:@"note"];
+            assert([archive page:edit database:db]);
+            assert(BPPHistoryClear(db));
+            NSDictionary *kept = [[[archive page:query database:db] objectForKey:@"runs"] firstObject];
+            assert([[kept objectForKey:@"note"] isEqual:@""]);
+            [edit setObject:@"remove" forKey:@"action"];
+            assert([archive page:edit database:db]);
+            assert(![archive page:edit database:db]);
+            assert([[[archive page:query database:db] objectForKey:@"total"] isEqual:@0]);
+        }
         sqlite3_free(detail);
         if (pass == 1) {
             assert(BPPHistoryClear(db));
@@ -92,6 +153,32 @@ static void exercise(int version) {
     }
     assert(remove(path) == 0);
     printf("0.5.%d archive passed with SQLite JSON functions denied\n", version + 6);
+}
+
+static void favoritePages(void) {
+    sqlite3 *db = BPPHistoryOpen(":memory:");
+    assert(db);
+    BPPHistoryArchive *archive = [BPPHistoryArchive new];
+    NSString *key = @"43038b47-ca68-440a-aec8-b32f7da96cf1";
+    assert(BPPHistorySave(db, key.UTF8String, 1, true,
+        "{\"id\":\"43038b47-ca68-440a-aec8-b32f7da96cf1\"}",
+        "{\"battles\":[{},{},{},{},{},{},{}]}"));
+    for (int i = 0; i < 8; ++i) {
+        NSDictionary *add = @{@"action": @"favorite", @"id": key, @"index": @(i)};
+        assert(!![archive page:add database:db] == (i < 7));
+    }
+    assert(BPPHistoryClear(db));
+    NSMutableSet *seen = [NSMutableSet set];
+    for (int i = 0; i <= 6; i += 6) {
+        NSDictionary *page = [archive page:@{@"action": @"favorites", @"offset": @(i), @"limit": @6} database:db];
+        assert([[page objectForKey:@"total"] isEqual:@7]);
+        NSArray *rows = [page objectForKey:@"runs"];
+        assert(rows.count == (i ? 1 : 6));
+        for (NSDictionary *row in rows) [seen addObject:[row objectForKey:@"index"]];
+    }
+    assert(seen.count == 7);
+    assert(sqlite3_close(db) == SQLITE_OK);
+    puts("Seven independent favorites across two pages after clear passed");
 }
 
 static void largeArchive(void) {
@@ -119,7 +206,9 @@ int main(void) {
     @autoreleasepool {
         disable_sqlite_json();
         exercise(1);
-        exercise(2);
+        exercise(2); // Shared runs_v2 schema with 0.5.9
+        exercise(3);
+        favoritePages();
         largeArchive();
     }
     return 0;

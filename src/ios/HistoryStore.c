@@ -11,20 +11,28 @@ static bool migrate(sqlite3 *db) {
     if (sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &s, NULL) != SQLITE_OK) return false;
     int version = sqlite3_step(s) == SQLITE_ROW ? sqlite3_column_int(s, 0) : -1;
     if (sqlite3_finalize(s) != SQLITE_OK) return false;
-    if (version == 2)
-        return execute(db, "SELECT id,seen,finished,summary,detail FROM runs_v2 LIMIT 0");
-    if (version != 0) return false;
+    if (version == 3)
+        return execute(db, "SELECT id,seen,finished,summary,detail FROM runs_v2 LIMIT 0;"
+                           "SELECT run,idx,added,hero,battle,note FROM favorites LIMIT 0");
+    if (version == 2 && !execute(db, "SELECT id,seen,finished,summary,detail FROM runs_v2 LIMIT 0")) return false;
+    if (version != 0 && version != 2) return false;
+
     // 0.5.7 used the default user_version. Copy opaque JSON, including unknown keys,
     // before retiring the original table and both of its automatic trim triggers.
-    return execute(db,
+    if (!version && !execute(db,
         "CREATE TABLE IF NOT EXISTS runs_v1(id TEXT PRIMARY KEY, seen INTEGER NOT NULL,"
         "finished INTEGER NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL);"
         "CREATE TABLE runs_v2(id TEXT PRIMARY KEY NOT NULL, seen INTEGER NOT NULL,"
         "finished INTEGER NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL);"
         "INSERT INTO runs_v2 SELECT id,seen,finished,summary,detail FROM runs_v1;"
         "DROP TABLE runs_v1;"
-        "CREATE INDEX recent_v2 ON runs_v2(seen DESC,id DESC);"
-        "PRAGMA user_version=2;");
+        "CREATE INDEX recent_v2 ON runs_v2(seen DESC,id DESC);")) return false;
+    // A favorite is an independent copy, even after its source is cleared or trimmed.
+    return execute(db,
+        "CREATE TABLE favorites(run TEXT NOT NULL,idx INTEGER NOT NULL,added INTEGER NOT NULL,"
+        "hero TEXT NOT NULL,battle TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',PRIMARY KEY(run,idx));"
+        "CREATE INDEX saved_order ON favorites(added DESC,run DESC,idx DESC);"
+        "PRAGMA user_version=3;");
 }
 
 // Install only after the copy, including when opening a pre-release v2 database.
@@ -207,7 +215,11 @@ fail:
 }
 
 bool BPPHistoryClear(sqlite3 *db) {
-    return execute(db, "DROP TABLE IF EXISTS temp.archive_keys; DELETE FROM runs_v2");
+    if (!execute(db, "SAVEPOINT archive_clear")) return false;
+    if (execute(db, "DROP TABLE IF EXISTS temp.archive_keys; DELETE FROM runs_v2; RELEASE archive_clear"))
+        return true;
+    execute(db, "ROLLBACK TO archive_clear; RELEASE archive_clear");
+    return false;
 }
 
 // A delayed cache refresh must never reopen a run or recreate a cleared record.

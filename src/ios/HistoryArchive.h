@@ -6,4 +6,5 @@
     NSOrderedSet<NSString *> *_heroes;
 }
 - (NSDictionary *)page:(NSDictionary *)request database:(sqlite3 *)db;
+- (NSDictionary *)page:(NSDictionary *)request database:(sqlite3 *)db currentRun:(NSString *)current;
 @end

@@ -49,7 +49,12 @@ static void Checkpoint(NSDictionary *summary, NSDictionary *latest, NSArray *bat
     });
 }
 
+static const char *replayBlock = "transition";
+static NSString *currentRunID; // main thread only, never supplied by WebKit
+
 void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
+    NSString *current = currentRunID;
+    NSString *blocked = [NSString stringWithUTF8String:replayBlock];
     dispatch_async(HistoryQueue(), ^{
         static BPPHistoryArchive *archive;
         sqlite3 *db = Database();
@@ -62,8 +67,10 @@ void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
             }
         } else if (db) {
             if (!archive) archive = [BPPHistoryArchive new];
-            NSMutableDictionary *page = [[archive page:request database:db] mutableCopy];
+            NSMutableDictionary *page = [[archive page:request database:db currentRun:current] mutableCopy];
             if ([request[@"action"] isEqual:@"list"]) page[@"writeFailed"] = @(writeFailed);
+            if ([request[@"action"] isEqual:@"detail"] || [request[@"action"] isEqual:@"favorites"])
+                page[@"replayBlock"] = blocked;
             result = page;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -150,6 +157,9 @@ static NSDictionary *BattleFrame(GameFrameSnapshot *frame, NSNumber *time, NSDic
 // A handle proves continuity only for the lifetime of this managed Run.
 // No lookup by hero, score, board, account or most recent unfinished row.
 void BPPHistoryTick(GameFrameSnapshot *frame) {
+    replayBlock = BPPHistoryReplayBlock(frame.changing || !frame.activeScene.length || frame.endOfRun,
+        frame.isReplay, frame.inGameScene && (frame.combat || frame.clockInRun || frame.role ||
+                                               (frame.settingsAnchorAvailable && frame.settingsInRun)));
     static GCHandle handle;
     static BPPHistoryState state;
     static NSDictionary *summary, *latest;
@@ -192,6 +202,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         handle = 0;
         summary = latest = nil;
         battles = nil;
+        currentRunID = nil;
         BPPHistoryObserve(&state, BPPHistoryDetach, -1, -1);
         return;
     }
@@ -221,6 +232,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         if (end) return;
         unity.gchandle_free(handle);
         handle = 0;
+        currentRunID = nil;
         BPPHistoryObserve(&state, BPPHistoryDetach, -1, -1);
     }
     if (!handle && !(handle = unity.gchandle_new(run, false))) return;
@@ -234,6 +246,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
     if (actions & BPPHistoryStart) {
         summary = @{@"id": NSUUID.UUID.UUIDString, @"hero": hero, @"firstSeen": now};
         latest = nil;
+        currentRunID = summary[@"id"];
         battles = [NSMutableArray array];
     }
     BOOL changed = actions != 0;
@@ -294,6 +307,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         Checkpoint(summary, latest, [battles copy]);
     }
     if (end) {
+        currentRunID = nil;
         rankDeadline = frame.now + 15;
         latest = nil;
         battles = nil;

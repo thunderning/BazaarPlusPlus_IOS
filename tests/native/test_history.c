@@ -366,6 +366,10 @@ static void paged_archive(void) {
 }
 
 int main(void) {
+    assert(!strcmp(BPPHistoryReplayBlock(true, true, true), "transition"));
+    assert(!strcmp(BPPHistoryReplayBlock(false, true, true), "replaying"));
+    assert(!strcmp(BPPHistoryReplayBlock(false, false, true), "active"));
+    assert(!strcmp(BPPHistoryReplayBlock(false, false, false), "missing"));
     disable_sqlite_json();
     paged_archive();
     migration_keeps_excess_until_an_update_settles();
