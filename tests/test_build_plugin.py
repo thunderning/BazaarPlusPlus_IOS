@@ -31,6 +31,22 @@ class InjectorPackageTests(unittest.TestCase):
                               archive.read("README.md").decode("utf-8"))
 
 
+class HistoryBundleTests(unittest.TestCase):
+    def test_rejects_host_without_history_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            panel = Path(tmp)
+            for source in (ROOT / "src/panel").iterdir():
+                if source.name not in {"history-panel.mjs", "history.css"}:
+                    (panel / source.name).touch()
+            for asset in ("catalog.json", "catalog-shortcut.png"):
+                (panel / asset).touch()
+            for name in ("history-panel.mjs", "history.css"):
+                with self.assertRaises(FileNotFoundError) as missing:
+                    build_plugin.validate_panel(panel, "source")
+                self.assertEqual(missing.exception.args[0], panel / name)
+                (panel / name).touch()
+
+
 class BuildPluginToolchainTests(unittest.TestCase):
     def test_resolves_windows_llvm_tools(self):
         with tempfile.TemporaryDirectory() as tmp:

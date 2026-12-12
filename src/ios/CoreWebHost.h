@@ -15,6 +15,7 @@ extern NSNotificationName const BPPWebHostDidResetNotification;
 - (void)setInRun:(BOOL)inRun;
 - (void)ensureHostForRun;
 - (void)openCatalog;
+- (void)openHistory;
 - (void)openTenWinWithRun:(nullable NSDictionary *)run;
 - (void)closeAll;
 - (void)reportEncounterBridgeErrorForWebView:(nullable WKWebView *)webView;

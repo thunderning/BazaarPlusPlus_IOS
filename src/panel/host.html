@@ -8,9 +8,27 @@
   <title>BazaarPlusPlus · Host</title>
   <link rel="stylesheet" href="panel.css">
   <link rel="stylesheet" href="ten-win.css">
+  <link rel="stylesheet" href="history.css">
   <script type="module" src="host.mjs"></script>
 </head>
 <body>
+  <main id="history-root" hidden>
+    <div class="history-bar">
+      <button class="plate" id="history-back">返回列表</button>
+      <h1>历史对局</h1>
+      <span id="history-status"></span>
+      <button class="plate" id="history-clear" hidden>清除记录</button>
+      <button class="plate" id="history-close" aria-label="关闭">×</button>
+    </div>
+    <section id="history-content"></section>
+    <div id="history-confirm" hidden role="alertdialog" aria-label="清除本机记录">
+      <div>
+        <p>清除本机所有账号的历史对局？此操作无法撤销。</p>
+        <button class="plate" id="history-cancel">取消</button>
+        <button class="plate" id="history-erase">确认清除</button>
+      </div>
+    </div>
+  </main>
   <div id="catalog-root" hidden>
     <main id="catalog">
       <header>

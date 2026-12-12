@@ -1,0 +1,12 @@
+#pragma once
+#include <sqlite3.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+// Single serial owner. Returned text is owned by the caller (sqlite3_free).
+sqlite3 *BPPHistoryOpen(const char *path);
+bool BPPHistorySave(sqlite3 *db, const char *id, int64_t time, bool finished,
+                    const char *summary, const char *detail);
+char *BPPHistoryList(sqlite3 *db);
+bool BPPHistoryClear(sqlite3 *db);
+char *BPPHistoryDetail(sqlite3 *db, const char *id);

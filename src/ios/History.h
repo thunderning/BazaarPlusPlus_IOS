@@ -1,0 +1,5 @@
+#import <Foundation/Foundation.h>
+
+@class GameFrameSnapshot;
+void BPPHistoryTick(GameFrameSnapshot *frame);
+void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *));

@@ -1,5 +1,6 @@
 #import "CoreWebHost.h"
 #import "CatalogServer.h"
+#import "History.h"
 #import "PluginBundle.h"
 #import <os/log.h>
 
@@ -12,6 +13,7 @@ typedef NS_ENUM(NSInteger, BPPHostPanel) {
     BPPHostPanelNone = 0,
     BPPHostPanelCatalog = 1,
     BPPHostPanelTenWin = 2,
+    BPPHostPanelHistory = 3,
 };
 
 static UIImage *PlateImage(NSString *name) {
@@ -75,7 +77,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 }
 @end
 
-@interface CoreWebHost () <WKScriptMessageHandler, WKNavigationDelegate>
+@interface CoreWebHost () <WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate>
 @property(nonatomic, weak) UIWindow *window;
 @property(nonatomic) CatalogServer *server;
 @property(nonatomic) WKWebsiteDataStore *dataStore;
@@ -92,6 +94,8 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 @property(nonatomic) BOOL catalogReady;
 @property(nonatomic) BOOL catalogOpening;
 @property(nonatomic) BOOL tenWinReady;
+@property(nonatomic) BOOL historyOpening;
+@property(nonatomic) NSUInteger historyGeneration;
 @property(nonatomic) BOOL tenWinOpening;
 @property(nonatomic) NSDictionary *tenWinRun;
 @property(nonatomic) NSMutableArray<NSDictionary *> *tenWinQueries;
@@ -143,6 +147,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 }
 
 - (NSString *)pageTitleForTenWin:(BOOL)tenWin {
+    if (self.activePanel == BPPHostPanelHistory) return @"历史对局";
     return tenWin ? @"十胜推荐" : @"图鉴";
 }
 
@@ -312,6 +317,8 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     config.websiteDataStore = self.dataStore;
     [config setURLSchemeHandler:self.server forURLScheme:self.server.pageURL.scheme];
     [config.userContentController addScriptMessageHandler:self name:@"catalog"];
+    [config.userContentController addScriptMessageHandlerWithReply:self
+        contentWorld:WKContentWorld.pageWorld name:@"history"];
     NSString *script = @"webkit.messageHandlers.catalog.postMessage({ action: 'document' });";
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:script
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
@@ -362,6 +369,10 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     self.catalogOpening = NO;
     self.tenWinReady = NO;
     self.tenWinOpening = NO;
+    self.historyGeneration++;
+    self.historyOpening = NO;
+    [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"history"
+        contentWorld:WKContentWorld.pageWorld];
     self.tenWinRun = nil;
     self.tenWinQueries = nil;
     [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"catalog"];
@@ -441,7 +452,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
                                error:(NSError *)error
                       fallbackStatus:(NSString *)fallbackStatus {
     NSString *panelName = panel == BPPHostPanelTenWin ? @"tenWin"
-        : panel == BPPHostPanelCatalog ? @"catalog" : @"host";
+        : panel == BPPHostPanelHistory ? @"history" : panel == BPPHostPanelCatalog ? @"catalog" : @"host";
     [self recordLoadError:stage panel:panelName error:error];
     if (panel == BPPHostPanelNone) {
         [self resetWebView];
@@ -455,6 +466,8 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
         [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
         if (panel == BPPHostPanelCatalog) {
             [self openCatalogWithRetryCount:currentRetry + 1];
+        } else if (panel == BPPHostPanelHistory) {
+            [self openHistoryWithRetryCount:currentRetry + 1];
         } else if (panel == BPPHostPanelTenWin) {
             [self openTenWinWithRun:runSnapshot ?: @{} retryCount:currentRetry + 1];
         }
@@ -485,6 +498,57 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     if (self.pendingRunEncounters) [self invokeEnsureEncounters];
     if (self.activePanel == BPPHostPanelCatalog) [self invokeOpenCatalog];
     else if (self.activePanel == BPPHostPanelTenWin) [self invokeOpenTenWin];
+    else if (self.activePanel == BPPHostPanelHistory) [self invokeOpenHistory];
+}
+
+- (void)openHistory {
+    [self openHistoryWithRetryCount:0];
+}
+
+- (void)openHistoryWithRetryCount:(NSUInteger)retryCount {
+    if (!self.window || self.isAnyPanelVisible) return;
+    self.historyGeneration++;
+    self.activePanel = BPPHostPanelHistory;
+    self.panelRetryCount = retryCount;
+    self.hasLoadError = NO;
+    [self showLoadingCover:@"正在打开历史对局…" forTenWin:NO];
+    if (self.onPanelVisibilityChanged) self.onPanelVisibilityChanged();
+    [self ensureWebView];
+    if (self.hostLoaded && self.hostScriptReady) [self invokeOpenHistory];
+}
+
+- (void)invokeOpenHistory {
+    if (self.historyOpening || !self.webView || self.activePanel != BPPHostPanelHistory) return;
+    self.historyOpening = YES;
+    NSUInteger generation = self.historyGeneration;
+    [self.webView callAsyncJavaScript:@"await globalThis.openHistory();"
+        arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+        completionHandler:^(id value, NSError *error) {
+            if (self.historyGeneration != generation) return;
+            if (error) {
+                [self handleWebViewFailureForPanel:BPPHostPanelHistory stage:@"openHistory"
+                                             error:error fallbackStatus:nil];
+                return;
+            }
+            self.panelRetryCount = 0;
+            [self clearCovers];
+            [self revealPanelWebView];
+        }];
+}
+
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id, NSString *))reply {
+    if (message.webView != self.webView || !message.frameInfo.isMainFrame ||
+        self.activePanel != BPPHostPanelHistory || ![message.body isKindOfClass:NSDictionary.class]) {
+        reply(nil, @"历史面板已关闭");
+        return;
+    }
+    NSUInteger generation = self.historyGeneration;
+    BPPHistoryRequest(message.body, ^(id result, NSString *error) {
+        if (generation == self.historyGeneration) reply(result, error);
+        else reply(nil, @"历史面板已关闭");
+    });
 }
 
 - (void)invokeOpenCatalog {
@@ -569,6 +633,8 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 }
 
 - (void)closeActivePanel {
+    self.historyGeneration++;
+    self.historyOpening = NO;
     self.activePanel = BPPHostPanelNone;
     self.catalogOpening = NO;
     self.tenWinOpening = NO;
@@ -743,6 +809,8 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
     if (active == BPPHostPanelCatalog) {
         [self openCatalog];
+    } else if (active == BPPHostPanelHistory) {
+        [self openHistory];
     } else if (active == BPPHostPanelTenWin) {
         [self openTenWinWithRun:runSnapshot ?: @{}];
     }
@@ -785,6 +853,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     } else if ([action isEqual:@"tenWinQuery"] && [payload[@"query"] isKindOfClass:NSDictionary.class]) {
         [self recordTenWin:payload[@"query"]];
     } else if ([action isEqual:@"close"]) {
+        if ((self.activePanel == BPPHostPanelHistory) != [payload[@"panel"] isEqual:@"history"]) return;
         NSString *panel = payload[@"panel"];
         BOOL isCatalog = [panel isEqual:@"catalog"] || (!panel && self.activePanel == BPPHostPanelCatalog);
         if (isCatalog) {

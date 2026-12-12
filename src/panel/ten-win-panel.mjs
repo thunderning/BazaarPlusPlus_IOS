@@ -8,7 +8,7 @@ import {
 
 const regions = { board: "棋盘", stash: "仓库", shop: "商店" };
 const regionOrder = Object.keys(regions);
-const heroes = {
+export const heroes = {
   Vanessa: "瓦内莎", Pygmalien: "皮格马利翁", Dooley: "杜利", Mak: "麦克",
   Stelle: "斯黛尔", Jules: "朱尔斯", Karnok: "卡诺克", TheDragons: "双龙", Hero8: "双龙",
 };

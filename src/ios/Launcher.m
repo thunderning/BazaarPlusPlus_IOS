@@ -165,6 +165,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 @property(nonatomic, weak) UIWindow *window;
 @property(nonatomic) UIButton *entry;
 @property(nonatomic) UIButton *tenWinEntry;
+@property(nonatomic) UIButton *historyEntry;
+@property(nonatomic) BOOL hudLobby;
 
 @property(nonatomic) BOOL itemTooltipVisible;
 @property(nonatomic) BOOL hudVisible;
@@ -210,6 +212,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     NSDictionary *info = notification.userInfo;
     self.hudVisible = [info[@"visible"] boolValue];
     self.hudInRun = [info[@"inRun"] boolValue];
+    self.hudLobby = [info[@"lobby"] boolValue];
     NSValue *rectValue = info[@"gearRect"];
     self.gearNormRect = [rectValue isKindOfClass:NSValue.class] ? rectValue.CGRectValue : CGRectZero;
     [self updateShortcuts];
@@ -258,7 +261,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     if (index == NSNotFound) return NO;
     for (NSUInteger i = index + 1; i < subviews.count; i++) {
         UIView *above = subviews[i];
-        if (above != self.entry && above != self.tenWinEntry && above != self.combatClock && above != self.debugPerfHUD) {
+        if (above != self.entry && above != self.tenWinEntry && above != self.historyEntry && above != self.combatClock && above != self.debugPerfHUD) {
             return NO;
         }
     }
@@ -315,12 +318,17 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
             CGRect twFrame = CGRectMake(twX, twY, target, target);
             self.entry.frame = catFrame;
             self.tenWinEntry.frame = twFrame;
+            self.historyEntry.frame = twFrame;
         }
         self.entry.hidden = !showCatalog;
         self.tenWinEntry.hidden = !showTenWin;
+        self.historyEntry.hidden = !(showCatalog && self.hudLobby);
         if (showCatalog && !panelOpen) {
             if (![self isViewAboveGameContent:self.entry]) {
                 [self.window bringSubviewToFront:self.entry];
+            }
+            if (!self.historyEntry.hidden && ![self isViewAboveGameContent:self.historyEntry]) {
+                [self.window bringSubviewToFront:self.historyEntry];
             }
             if (showTenWin && ![self isViewAboveGameContent:self.tenWinEntry]) {
                 [self.window bringSubviewToFront:self.tenWinEntry];
@@ -414,6 +422,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     [[CoreWebHost sharedHost] attachWindow:window];
     [self.entry removeFromSuperview];
     [self.tenWinEntry removeFromSuperview];
+    [self.historyEntry removeFromSuperview];
     [self.combatClock removeFromSuperview];
     [self.debugPerfHUD removeFromSuperview];
     [self.touchObserver.view removeGestureRecognizer:self.touchObserver];
@@ -426,6 +435,12 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     self.window = window;
     self.entry = [self shortcut:@"catalog-shortcut" title:@"图鉴" action:@selector(open)];
     self.tenWinEntry = [self shortcut:@"ten-win-shortcut" title:@"十胜推荐" action:@selector(openTenWin)];
+    self.historyEntry = [self button:@"" action:@selector(openHistory)];
+    self.historyEntry.translatesAutoresizingMaskIntoConstraints = YES;
+    self.historyEntry.accessibilityLabel = @"历史对局";
+    self.historyEntry.layer.cornerRadius = CatalogShortcutTarget / 2;
+    self.historyEntry.tintColor = [UIColor colorWithRed:.96 green:.89 blue:.73 alpha:1];
+    [self.historyEntry setImage:[UIImage systemImageNamed:@"clock.arrow.circlepath"] forState:UIControlStateNormal];
     self.combatClock = [CombatClockView new];
     self.combatClock.hidden = YES;
     self.combatClock.onSpeedTap = ^{ BPPCombatStatusCycleSpeed(); };
@@ -434,6 +449,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     self.debugPerfHUD.hidden = YES;
     [window addSubview:self.entry];
     [window addSubview:self.tenWinEntry];
+    [window addSubview:self.historyEntry];
     [window addSubview:self.combatClock];
     [window addSubview:self.debugPerfHUD];
     [self updateShortcuts];
@@ -441,6 +457,10 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 
 - (void)open {
     [[CoreWebHost sharedHost] openCatalog];
+}
+
+- (void)openHistory {
+    [[CoreWebHost sharedHost] openHistory];
 }
 
 - (void)openTenWin {

@@ -1,3 +1,4 @@
+import { createHistoryPanel } from "./history-panel.mjs";
 import { startCore } from "./core-runtime.mjs";
 import { createCatalogPanel } from "./catalog-panel.mjs";
 import { createEncounterClient } from "./encounter-client.mjs";
@@ -49,9 +50,18 @@ const tenWinPanel = createTenWinPanel({
   native,
 });
 
+const historyPanel = createHistoryPanel(document.getElementById("history-root"), native, sharedCatalog);
+globalThis.openHistory = async () => {
+  catalogPanel.hide();
+  catalogRoot.hidden = tenWinRoot.hidden = true;
+  document.documentElement.className = "history-page";
+  await historyPanel.open();
+};
+
 globalThis.ensureEncounters = () => encounterClient.ensureLoaded();
 
 globalThis.openCatalog = async hero => {
+  historyPanel.hide();
   tenWinRoot.hidden = true;
   document.documentElement.className = "catalog-page";
   catalogRoot.hidden = false;
@@ -59,6 +69,7 @@ globalThis.openCatalog = async hero => {
 };
 
 globalThis.openTenWin = async run => {
+  historyPanel.hide();
   catalogPanel.hide();
   catalogRoot.hidden = true;
   document.documentElement.className = "ten-win-page";
@@ -67,12 +78,14 @@ globalThis.openTenWin = async run => {
 };
 
 globalThis.hidePanels = () => {
+  historyPanel.hide();
   catalogPanel.hide();
   catalogRoot.hidden = true;
   tenWinRoot.hidden = true;
 };
 
 globalThis.trimMemory = async (mode = "inRun") => {
+  historyPanel.hide();
   catalogPanel.evict();
   tenWinPanel.evict();
   catalogRoot.hidden = true;

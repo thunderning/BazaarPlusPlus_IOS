@@ -1,5 +1,6 @@
 #import "GameFrameCoordinator.h"
 #import "CombatStatus.h"
+#import "History.h"
 #import "CoreWebHost.h"
 #import "GameEncounters.h"
 #import "GameFrameSchedule.h"
@@ -86,7 +87,7 @@ static Object *FindSceneObject(ClassInfo *type) {
     return selected;
 }
 
-static Object *FindSettingsButton(BOOL *outInRun) {
+static Object *FindSettingsButton(BOOL *outInRun, BOOL *outLobby) {
     ClassInfo *fightType = FindClassIn2("", "TheBazaar", "FightMenuDialog");
     for (NSValue *entry in FindAllObjects(fightType)) {
         Object *fight = entry.pointerValue;
@@ -105,6 +106,7 @@ static Object *FindSettingsButton(BOOL *outInRun) {
             ?: Get(view, "get_MainMenuSettingOptionButton") ?: UnityFieldObject(view, "_mainMenuSettingOptionButton");
         if (UnityIsActiveInHierarchy(mainMenu)) {
             if (outInRun) *outInRun = NO;
+            *outLobby = YES;
             return mainMenu;
         }
         Object *heroSelect = UnityFieldObject(view, "HeroSelectSettingOptionButton")
@@ -339,6 +341,8 @@ static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
 @property(nonatomic, readwrite) BOOL hasCanvasCallback;
 @property(nonatomic) GCHandle settingsAnchor;
 @property(nonatomic) BOOL settingsInRun;
+@property(nonatomic) BOOL settingsInLobby;
+@property(nonatomic) BOOL lastHudLobby;
 @property(nonatomic) NSTimeInterval nextAnchorCheck;
 @property(nonatomic) GCHandle popupManager;
 @property(nonatomic) NSTimeInterval nextPopupCheck;
@@ -627,6 +631,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         ? NormalizedScreenRect(anchor, &rectDiag) : CGRectZero;
     BOOL visible = !CGRectIsEmpty(gearRect);
     BOOL inRun = visible && self.settingsInRun;
+    BOOL lobby = visible && self.settingsInLobby && !snapshot.clockInRun && !snapshot.role;
 
     NSString *histKey = [NSString stringWithFormat:@"s=%@ v=%d r=%d a=%d p=%d pop=%d i=%d c=%d(%@) e=%d",
         snapshot.activeScene ?: @"?", visible, inRun, anchorAvailable, snapshot.isInCombat,
@@ -653,14 +658,16 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         fabs(gearRect.origin.y - self.lastGearRect.origin.y) > 0.002 ||
         fabs(gearRect.size.width - self.lastGearRect.size.width) > 0.002 ||
         fabs(gearRect.size.height - self.lastGearRect.size.height) > 0.002;
-    if (!self.hudPosted || visible != self.lastHudVisible || inRun != self.lastHudInRun || rectChanged) {
+    if (!self.hudPosted || visible != self.lastHudVisible || inRun != self.lastHudInRun || lobby != self.lastHudLobby || rectChanged) {
         self.hudPosted = YES;
         self.lastHudVisible = visible;
         self.lastHudInRun = inRun;
+        self.lastHudLobby = lobby;
         self.lastGearRect = gearRect;
         NSDictionary *info = @{
             @"visible": @(visible),
             @"inRun": @(inRun),
+            @"lobby": @(lobby),
             @"gearRect": [NSValue valueWithCGRect:gearRect],
         };
         [NSNotificationCenter.defaultCenter postNotificationName:BPPShortcutHudChanged object:nil userInfo:info];
@@ -699,7 +706,9 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
             self.settingsAnchor = 0;
         }
         BOOL inRun = NO;
-        Object *found = FindSettingsButton(&inRun);
+        BOOL lobby = NO;
+        Object *found = FindSettingsButton(&inRun, &lobby);
+        self.settingsInLobby = lobby;
         if (found) {
             self.settingsAnchor = unity.gchandle_new(found, false);
             self.settingsInRun = inRun;
@@ -767,6 +776,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         [[CoreWebHost sharedHost] setInRun:(role != nil || isInCombat || self.settingsInRun)];
     }
 
+    BPPHistoryTick(snap);
     if (self.onFrame) self.onFrame(snap);
     self.inFrame = NO;
 }

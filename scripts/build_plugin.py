@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYLIB_INSTALL_NAME = "@rpath/BazaarPlusPlus.dylib"
 DEFAULT_SDK_VERSION = "26.2.0"
 
-C_SOURCES = ("UnityRuntimeCache.c", "GameFrameSchedule.c")
+C_SOURCES = ("UnityRuntimeCache.c", "GameFrameSchedule.c", "HistoryState.c", "HistoryStore.c")
 OBJC_SOURCES = (
     "Launcher.m",
     "PluginBundle.m",
@@ -31,6 +31,7 @@ OBJC_SOURCES = (
     "UnityRuntime.m",
     "GameFrameCoordinator.m",
     "GameEncounters.m",
+    "History.m",
     "ItemPreviewView.m",
     "CombatStatus.m",
     "CombatClockView.m",
@@ -175,7 +176,7 @@ def validate_panel(panel, source_revision, *, reuse=False):
         panel / "catalog.json", panel / "catalog-shortcut.png",
         panel / "host.html", panel / "host.mjs", panel / "core-runtime.mjs",
         panel / "encounter-core.html", panel / "encounter-core.mjs", panel / "encounter-client.mjs",
-        panel / "card-art.mjs",
+        panel / "card-art.mjs", panel / "history-panel.mjs", panel / "history.css",
         panel / "ten-win.html", panel / "ten-win.mjs", panel / "ten-win-panel.mjs", panel / "ten-win.css",
         panel / "ten-win-shortcut.png", panel / "ten-win-close.js",
         panel / "art/control-normal.png", panel / "art/control-selected.png",

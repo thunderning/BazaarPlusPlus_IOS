@@ -178,6 +178,35 @@ static NSDictionary *TenWinCard(Object *card, NSUInteger order) {
     return row;
 }
 
+NSDictionary *ReadHistoryLoadout(Object *player) {
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"board", @"skills"]) {
+        BOOL skill = [key isEqual:@"skills"];
+        Object *list = skill ? Get(player, "get_Skills") : Get(Get(player, "get_Hand"), "GetItems");
+        ClassInfo *type = FindClass("BazaarGameClient.Domain.Models.Cards", skill ? "SkillCard" : "ItemCard");
+        NSArray *entries = CardsIn(list, type);
+        if (!entries) continue;
+        NSMutableArray *cards = [NSMutableArray array];
+        for (NSValue *entry in entries) {
+            Object *card = entry.pointerValue;
+            if (!skill && (Get(card, "get_Owner") != player ||
+                           ![EnumName(Get(card, "get_Section")) isEqual:@"Hand"])) break;
+            NSDictionary *row;
+            if (skill) {
+                NSString *identifier = TemplateID(Get(card, "get_TemplateId"));
+                if (!identifier) break;
+                row = @{@"id": identifier, @"tier": EnumName(Get(card, "get_Tier")) ?: @""};
+            } else {
+                row = TenWinCard(card, cards.count);
+            }
+            if (!row) break;
+            [cards addObject:row];
+        }
+        if (cards.count == entries.count) result[key] = [cards copy];
+    }
+    return [result copy];
+}
+
 static NSArray *TenWinContainer(Object *player, Object *container, NSString *section, ClassInfo *item) {
     NSArray<NSValue *> *entries = CardsIn(Get(container, "GetItems"), item);
     if (!entries) return nil;
