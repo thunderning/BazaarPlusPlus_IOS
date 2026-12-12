@@ -105,10 +105,7 @@ char *BPPHistoryDetail(sqlite3 *db, const char *id) {
     return detail;
 }
 
-char *BPPHistoryList(sqlite3 *db) {
-    sqlite3_stmt *s = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT summary FROM runs_v2 ORDER BY seen DESC,id DESC",
-                           -1, &s, NULL) != SQLITE_OK) return NULL;
+static char *readRows(sqlite3_stmt *s) {
     size_t capacity = 256, used = 1;
     char *rows = sqlite3_malloc64(capacity);
     if (!rows) goto fail;
@@ -144,8 +141,53 @@ fail:
     return NULL;
 }
 
+char *BPPHistoryList(sqlite3 *db) {
+    sqlite3_stmt *s = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT summary FROM runs_v2 ORDER BY seen DESC,id DESC",
+                           -1, &s, NULL) != SQLITE_OK) return NULL;
+    return readRows(s);
+}
+
+// Freeze only keys and filter values. Never copy detail blobs or hold a read
+// transaction across taps. CREATE TABLE AS assigns rowids in SELECT order.
+bool BPPHistoryStartArchive(sqlite3 *db) {
+    return execute(db, "DROP TABLE IF EXISTS temp.archive_keys;"
+        "CREATE TEMP TABLE archive_keys AS SELECT id,json_extract(summary,'$.hero') AS hero "
+        "FROM runs_v2 ORDER BY seen DESC,id DESC;");
+}
+
+char *BPPHistoryHeroes(sqlite3 *db) {
+    sqlite3_stmt *s = NULL;
+    const char *sql = "SELECT DISTINCT json_quote(hero) FROM temp.archive_keys ORDER BY 1";
+    if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) != SQLITE_OK) return NULL;
+    return readRows(s);
+}
+
+// HistoryQueue serializes writes across both statements. Empty hero selects all runs.
+char *BPPHistoryPage(sqlite3 *db, const char *hero, int offset, int limit, int64_t *total) {
+    if (!hero || !total || offset < 0 || limit < 1 || limit > 100) return NULL;
+    sqlite3_stmt *s = NULL;
+    const char *count = "SELECT count(*) FROM temp.archive_keys a JOIN runs_v2 USING(id) "
+                        "WHERE ?1='' OR a.hero=?1";
+    if (sqlite3_prepare_v2(db, count, -1, &s, NULL) != SQLITE_OK ||
+        sqlite3_bind_text(s, 1, hero, -1, SQLITE_STATIC) != SQLITE_OK ||
+        sqlite3_step(s) != SQLITE_ROW) goto fail;
+    *total = sqlite3_column_int64(s, 0);
+    if (sqlite3_finalize(s) != SQLITE_OK) return NULL;
+    const char *sql = "SELECT summary FROM temp.archive_keys a JOIN runs_v2 USING(id) "
+                      "WHERE ?1='' OR a.hero=?1 ORDER BY a.rowid LIMIT ?2 OFFSET ?3";
+    if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) != SQLITE_OK ||
+        sqlite3_bind_text(s, 1, hero, -1, SQLITE_STATIC) != SQLITE_OK ||
+        sqlite3_bind_int(s, 2, limit) != SQLITE_OK ||
+        sqlite3_bind_int(s, 3, offset) != SQLITE_OK) goto fail;
+    return readRows(s);
+fail:
+    sqlite3_finalize(s);
+    return NULL;
+}
+
 bool BPPHistoryClear(sqlite3 *db) {
-    return sqlite3_exec(db, "DELETE FROM runs_v2", NULL, NULL, NULL) == SQLITE_OK;
+    return execute(db, "DROP TABLE IF EXISTS temp.archive_keys; DELETE FROM runs_v2");
 }
 
 // A delayed cache refresh must never reopen a run or recreate a cleared record.

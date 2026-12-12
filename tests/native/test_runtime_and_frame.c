@@ -384,7 +384,30 @@ static void TestHistoryMenuRebuild(void) {
     assert(mounts == 2 && discards == 2 && opens == 1 && !owner);
 }
 
+static void TestHistoryPaths(void) {
+    HistoryAccess access = {.settingsOpen = true};
+    assert(HistoryPath(access) == HistorySettings);
+    access.fightMenuOpen = true;
+    assert(HistoryPath(access) == HistorySettings);
+    access.settingsOpen = false;
+    assert(HistoryPath(access) == HistoryUnavailable);
+    access.inRun = true;
+    assert(HistoryPath(access) == HistoryFightMenu);
+    access.playing = true;
+    assert(HistoryPath(access) == HistoryUnavailable);
+    access.settingsOpen = true;
+    assert(HistoryPath(access) == HistoryUnavailable);
+    access.playing = false;
+    access.blocked = true;
+    assert(HistoryPath(access) == HistoryUnavailable);
+    access.settingsOpen = false;
+    assert(HistoryPath(access) == HistoryUnavailable);
+    access.blocked = access.fightMenuOpen = false;
+    assert(HistoryPath(access) == HistoryUnavailable);
+}
+
 int main(void) {
+    TestHistoryPaths();
     TestHistoryMenuRebuild();
     TestHistoryMenuTap();
     TestHistoryMenuLifecycle();

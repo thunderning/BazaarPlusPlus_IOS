@@ -48,28 +48,48 @@ static void Checkpoint(NSDictionary *summary, NSDictionary *latest, NSArray *bat
     });
 }
 
+static id DecodeHistory(char *json) {
+    if (!json) return nil;
+    NSData *data = [NSData dataWithBytes:json length:strlen(json)];
+    sqlite3_free(json);
+    return [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+}
+
 void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
     NSString *action = request[@"action"];
     NSString *key = request[@"id"];
     dispatch_async(HistoryQueue(), ^{
         sqlite3 *db = Database();
-        char *json = NULL;
         id result = nil;
-        if (db && [action isEqual:@"list"]) {
-            json = BPPHistoryList(db);
-        } else if (db && [action isEqual:@"detail"] && [key isKindOfClass:NSString.class] &&
+        NSNumber *start = request[@"offset"], *size = request[@"limit"];
+        BOOL valid = [start isKindOfClass:NSNumber.class] && [size isKindOfClass:NSNumber.class] &&
+            start.integerValue >= 0 && start.integerValue <= INT_MAX &&
+            size.integerValue > 0 && size.integerValue <= 100;
+        NSString *hero = request[@"hero"];
+        if (db && valid && [action isEqual:@"list"] && [hero isKindOfClass:NSString.class] &&
+            (![request[@"refresh"] isEqual:@YES] || BPPHistoryStartArchive(db))) {
+            int64_t total = 0;
+            NSArray *rows = DecodeHistory(BPPHistoryPage(db, hero.UTF8String, start.intValue, size.intValue, &total));
+            NSArray *heroes = DecodeHistory(BPPHistoryHeroes(db));
+            if (rows && heroes) result = @{@"runs": rows, @"heroes": heroes, @"total": @(total),
+                                           @"writeFailed": @(writeFailed)};
+        } else if (db && valid && [action isEqual:@"detail"] && [key isKindOfClass:NSString.class] &&
                    key.length == 36 && [[NSUUID alloc] initWithUUIDString:key]) {
-            json = BPPHistoryDetail(db, key.UTF8String);
+            // v1 and v2 both append battles in capture order within one JSON document.
+            NSDictionary *detail = DecodeHistory(BPPHistoryDetail(db, key.UTF8String));
+            if ([detail isKindOfClass:NSDictionary.class]) {
+                NSArray *all = detail[@"battles"] ?: @[];
+                if ([all isKindOfClass:NSArray.class]) {
+                    NSMutableArray *page = [NSMutableArray array];
+                    for (NSInteger i = (NSInteger)all.count - 1 - start.integerValue;
+                         i >= 0 && page.count < size.unsignedIntegerValue; --i) [page addObject:all[i]];
+                    result = @{@"total": @(all.count), @"battles": page,
+                               @"latest": all.count ? @{} : detail[@"latest"] ?: @{}};
+                }
+            }
         } else if (db && [action isEqual:@"clear"] && BPPHistoryClear(db)) {
             writeFailed = NO;
             result = @YES;
-        }
-        if (json) {
-            NSData *data = [NSData dataWithBytes:json length:strlen(json)];
-            sqlite3_free(json);
-            result = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if ([action isEqual:@"list"] && [result isKindOfClass:NSArray.class])
-                result = @{@"runs": result, @"writeFailed": @(writeFailed)};
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             reply(result, result ? nil : @"本机历史记录读写失败");

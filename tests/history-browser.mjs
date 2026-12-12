@@ -14,11 +14,14 @@ try {
     window.runs = [];
     window.webkit = { messageHandlers: {
       catalog: { postMessage(msg) { if (msg.action === "close") window.hidePanels(); } },
-      history: { async postMessage({ action, id }) {
+      history: { async postMessage({ action, id, offset, limit, hero }) {
         if (window.failure) throw Error("read failed");
         if (action === "list") {
           if (window.holdList) await new Promise(resolve => { window.resumeList = resolve; });
-          return { runs: window.runs };
+          const rows = window.runs.filter(run => !hero || hero === run.hero);
+          if (hero && hero === window.pauseHero) await new Promise(resolve => { window.releaseHero = resolve; });
+          return { runs: rows.slice(offset, offset + limit), total: rows.length,
+            heroes: [...new Set(window.runs.map(run => run.hero))] };
         }
         if (action === "clear") {
           window.runs = [];
@@ -35,10 +38,28 @@ try {
             skills: [{ id: "0012231c-bc8a-4367-a652-378440652e11", tier: "Gold" }],
           };
           const { day, time } = window.runs.find(run => run.id === id);
-          return { latest: { time, cards }, battles: id === "1" ? [] : [
+          if (window.duel) {
+            const pair = (damage, poison, attributes) => ({
+              board: cards.board.map((c, index) => ({ ...c, instanceId: "X" + index,
+                attributes: index === 0 ? { DamageAmount: damage } : index === 2 ? attributes : {} })),
+              skills: [{ ...cards.skills[0], attributes: { PoisonApplyAmount: poison } }],
+            });
+            const opponent = { name: "夜航", hero: "Mak", rank: "Silver", division: 1, cards: pair(81,17) };
+            opponent.cards.board[1].attributes = { DamageAmount: -7, AmmoMax: 0 };
+            opponent.cards.board[1].state = "<img src=bad>";
+            if (window.late) return { total: 1, battles: [{ day, hour: 3, time, result: "win",
+              opponent: { hero: "Mak" }, cards, duringCombat: { time: time + 1000, opponent, cards } }] };
+            return { total: 1, battles: [{ day, hour: 3, time, result: "win", opponent, cards: pair(21,13),
+              duringCombat: { time: time + 1500, cards: pair(34,15,{ BuyPrice: 19 }),
+                opponent: { ...opponent, cards: pair(95,22,{ CooldownMax: 2500, Haste: 1700, BurnApplyAmount: 99 }) } },
+            }] };
+          }
+          const battles = id === "1" ? [] : [
+            ...Array.from({ length: 6 }, (_, i) => ({ day: i + 1, time, result: "loss", cards: {} })),
             { day: day - 1, time: time - 300000, result: "unknown", cards: {} },
             { day, time, result: "win", cards },
-          ] };
+          ];
+          return { latest: { time, cards }, total: battles.length, battles: battles.reverse().slice(offset, offset + limit) };
         }
         throw Error("unexpected request");
       } },
@@ -97,17 +118,30 @@ try {
   await page.evaluate(() => {
     window.runs = Array.from({ length: 8 }, (_, i) => ({
       id: String(i), time: 1783803000000 - i * 3600000, hero: i % 2 ? "Dooley" : "Vanessa",
+      mode: "Ranked", firstRank: { rank: "Gold", division: 2 }, ratingDelta: 12, observedDurationMs: 125000,
       day: 12 - i, finished: i !== 1, wins: 10 - i, losses: 2, count: i === 1 ? 0 : 2,
     }));
     return window.openHistory();
   });
   await root.getByText("1–6 / 8").waitFor();
-  await root.getByRole("button", { name: "较早" }).click();
+  await root.getByRole("button", { name: "较早", exact: true }).click();
   await root.getByText("7–8 / 8").waitFor();
   await root.getByLabel("英雄筛选").selectOption("Dooley");
   await root.getByText("1–4 / 4").waitFor();
   await root.getByText("未确认结束").first().waitFor();
   await root.getByLabel("英雄筛选").selectOption("");
+  await page.evaluate(() => { window.pauseHero = "Dooley"; });
+  await root.getByLabel("英雄筛选").selectOption("Dooley");
+  await root.getByLabel("英雄筛选").selectOption("Vanessa");
+  await page.evaluate(() => window.releaseHero());
+  await root.getByText("1–4 / 4").waitFor();
+  assert.equal(await root.locator(".history-run").filter({ hasText: "杜利" }).count(), 0);
+  await root.getByLabel("英雄筛选").selectOption("");
+  await root.locator(".history-run").first().getByText(/排位.*2分05秒/).waitFor();
+  assert.match(await root.locator(".history-run").first().innerText(), /黄金 2.*\+12/);
+  await root.getByRole("button", { name: "较早场次" }).click();
+  await root.locator(".history-fight").first().getByText(/第 2 天/).waitFor();
+  await root.getByRole("button", { name: "较新场次" }).click();
   await root.getByText("对手数据未采集").waitFor();
   await root.getByText("枯萎之怒").waitFor();
   assert.equal(await root.getByText("鹰之护符").count(), 2);
@@ -333,6 +367,73 @@ try {
   await root.locator(".history-board .history-card").nth(2).click();
   await inspection.getByText("8f18974c-eef9-4e82-a2d2-7f4e7c67daf8").waitFor();
   await checkPreview("未知卡牌", "青铜", "剧毒"); // Catalog default when no data are available.
+  await page.unroute("**/catalog.json");
+  await page.unroute("**/current-catalog.json");
+  await page.setViewportSize({ width: 932, height: 430 });
+  await page.evaluate(() => {
+    window.trimMemory("lobby");
+    Object.assign(window.runs[0], { id: "2", mode: "Ranked", observedDurationMs: 1337000,
+      firstRank: { rank: "Gold", division: 2 }, ratingDelta: 12, wins: 4, losses: 1 });
+    window.duel = true;
+    return window.openHistory({ nativeClose: true });
+  });
+  const sides = root.locator(".history-side");
+  const enemy = sides.first(), player = sides.last();
+  await enemy.getByText(/对手 ·/).waitFor();
+  assert.match(await root.locator(".history-fight").first().innerText(), /第 5 天 · 3 时.*胜利.*夜航.*麦克.*白银 1/s);
+  for (const [width, height] of [[932,430],[667,320],[393,852]]) {
+    await page.setViewportSize({ width, height });
+    if (width === 667) await dooley.click();
+    assert.equal(await sides.count(), 2);
+    assert.ok((await enemy.boundingBox()).y < (await player.boundingBox()).y);
+    for (const side of [enemy, player]) {
+      assert.equal(await side.locator(".history-skills button").count(), 1);
+      assert.equal(await side.locator(".history-board button").count(), 5);
+      const card = await side.locator(".history-board button").last().boundingBox();
+      assert.ok(card.y + card.height <= height, "Both boards fit on screen");
+    }
+    assert.ok(await root.evaluate(e => e.scrollWidth === e.clientWidth && e.scrollHeight === e.clientHeight));
+    await page.evaluate(() => Promise.all([...document.querySelectorAll(".history-loadout img")].map(img => img.decode())));
+    await page.screenshot({ path: join(output, "duel-" + width + ".png") });
+  }
+  await page.setViewportSize({ width: 932, height: 430 });
+  for (const [side, area, expected] of [
+    [enemy, "board", "伤害 81"], [player, "board", "伤害 21"],
+    [enemy, "skills", "剧毒 17"], [player, "skills", "剧毒 13"],
+  ]) {
+    await side.locator(".history-" + area + " button").first().click();
+    await inspection.getByText(expected, { exact: true }).waitFor();
+    await inspection.getByText(/开场实录/).waitFor();
+    await returnToBattle.click();
+  }
+  await enemy.getByText("鹰之护符").nth(1).click();
+  await inspection.getByText("伤害 -7").waitFor();
+  await inspection.getByText("弹药上限 0").waitFor();
+  assert.equal(await inspection.locator("img[src=bad]").count(), 0);
+  await returnToBattle.click();
+  await root.getByRole("button", { name: "战斗中" }).click();
+  await enemy.getByText("灼烧梭鱼").click();
+  await inspection.getByText("加速 1700").waitFor();
+  await inspection.getByText("冷却 2.5 秒").waitFor();
+  await inspection.getByText("弹药 1").waitFor();
+  await inspection.getByText("造成3灼烧").waitFor();
+  assert.doesNotMatch(await inspection.innerText(), /冷却 3 秒|造成99灼烧/);
+  await inspection.locator('.history-stats img[src$="tooltip-Haste.webp"]').waitFor();
+  await page.screenshot({ path: join(output, "recorded.png") });
+  await returnToBattle.click();
+  await player.getByText("灼烧梭鱼").click();
+  await inspection.getByText("冷却 3 秒").waitFor();
+  await inspection.getByText("弹药 1").waitFor();
+  assert.doesNotMatch(await inspection.innerText(), /加速 1700/);
+  await returnToBattle.click();
+  await page.setViewportSize({ width: 667, height: 320 });
+  await page.evaluate(() => { window.late = true; return window.openHistory({ nativeClose: true }); });
+  await dooley.click();
+  await root.locator(".history-fight").first().getByText("夜航").waitFor();
+  await enemy.getByText(/对手 · 夜航/).waitFor();
+  await root.getByRole("button", { name: "开场" }).click();
+  await enemy.getByText("棋盘未采集").waitFor();
+  assert.equal(await enemy.locator(".history-card").count(), 0);
   // Reload the actual host document, then dismiss during a pending history read.
   await page.reload();
   await page.evaluate(() => { window.holdList = true; });

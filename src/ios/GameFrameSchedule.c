@@ -3,6 +3,12 @@
 #include <math.h>
 #include <string.h>
 
+HistoryEntry HistoryPath(HistoryAccess access) {
+    if (access.blocked || access.playing) return HistoryUnavailable;
+    if (access.settingsOpen) return HistorySettings;
+    return access.inRun && access.fightMenuOpen ? HistoryFightMenu : HistoryUnavailable;
+}
+
 HistoryMenuAction HistoryMenuStep(HistoryMenuState *state, double now, bool open,
                                   bool mounted, bool current, bool tapped) {
     if (mounted && !current) {

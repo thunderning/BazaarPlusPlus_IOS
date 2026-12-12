@@ -341,6 +341,10 @@ static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
 @property(nonatomic, readwrite) BOOL hasCanvasCallback;
 @property(nonatomic) GCHandle settingsAnchor;
 @property(nonatomic) GCHandle historyMenu;
+@property(nonatomic) GCHandle fightHistoryDialog;
+@property(nonatomic) NSTimeInterval nextFightLookup;
+@property(nonatomic) CGRect lastFightRect;
+@property(nonatomic) BOOL fightHistoryRequested;
 @property(nonatomic) NSTimeInterval nextHistoryMenuCheck;
 @property(nonatomic) BOOL settingsInRun;
 @property(nonatomic) NSTimeInterval nextAnchorCheck;
@@ -623,7 +627,50 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     if (self.onCanvasCallbackStatus) self.onCanvasCallbackStatus(self.hasCanvasCallback);
 }
 
+- (void)requestFightHistory {
+    // Recheck the active menu and game state on the Unity frame before opening.
+    self.fightHistoryRequested = !CGRectIsEmpty(self.lastFightRect);
+}
+
+- (CGRect)historyAnchor:(GameFrameSnapshot *)snapshot {
+    HistoryAccess access = {
+        .settingsOpen = snapshot.isSettingsOpen,
+        .inRun = snapshot.inGameScene && snapshot.run && (snapshot.clockInRun || snapshot.role),
+        .playing = snapshot.combat || snapshot.isReplay,
+        .blocked = !snapshot.appState || snapshot.changing || snapshot.endOfRun ||
+            snapshot.inspecting || [CoreWebHost sharedHost].isAnyPanelVisible,
+    };
+    snapshot.historySettingsEnabled = HistoryPath(access) == HistorySettings;
+    if (!access.inRun && _fightHistoryDialog) {
+        unity.gchandle_free(_fightHistoryDialog);
+        _fightHistoryDialog = 0;
+    }
+    if (!access.inRun || access.settingsOpen || access.playing || access.blocked) return CGRectZero;
+    BOOL scan = snapshot.now >= self.nextFightLookup;
+    if (scan) self.nextFightLookup = snapshot.now + 1;
+    Object *dialog = [self cachedObjectInSlot:&_fightHistoryDialog
+        type:scan ? FindClassIn2("", "TheBazaar", "FightMenuDialog") : NULL allowSearch:scan];
+    Object *panel = UnityFieldObject(dialog, "fightMenuDialog");
+    if (!UnityIsActiveInHierarchy(dialog) || !UnityUnboxBool(Get(panel, "get_activeInHierarchy")))
+        return CGRectZero;
+    Object *holder = UnityFieldObject(dialog, "continueButton");
+    Object *resume = Get(holder, "GetButton") ?: holder;
+    BOOL options = NO;
+    access.fightMenuOpen = UnityIsActiveInHierarchy(resume) &&
+        UnityFieldBool(dialog, "IsInOptionMenu", &options) && !options;
+    if (HistoryPath(access) != HistoryFightMenu) return CGRectZero;
+    return NormalizedScreenRect(resume, NULL);
+}
+
 - (void)updateShortcutHudWithSnapshot:(GameFrameSnapshot *)snapshot anchor:(Object *)anchor {
+    CGRect fightRect = [self historyAnchor:snapshot];
+    if (self.fightHistoryRequested) {
+        self.fightHistoryRequested = NO;
+        if (!CGRectIsEmpty(fightRect) && CGRectEqualToRect(fightRect, self.lastFightRect)) {
+            [[CoreWebHost sharedHost] openHistory];
+            fightRect = CGRectZero;
+        }
+    }
     BOOL anchorAvailable = anchor && UnityIsActiveInHierarchy(anchor);
     NSString *rectDiag = nil;
     CGRect gearRect = (anchorAvailable && !snapshot.isInCombat && !snapshot.hasPopup &&
@@ -653,7 +700,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
             atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
 
-    BOOL rectChanged = fabs(gearRect.origin.x - self.lastGearRect.origin.x) > 0.002 ||
+    BOOL rectChanged = !CGRectEqualToRect(fightRect, self.lastFightRect) || fabs(gearRect.origin.x - self.lastGearRect.origin.x) > 0.002 ||
         fabs(gearRect.origin.y - self.lastGearRect.origin.y) > 0.002 ||
         fabs(gearRect.size.width - self.lastGearRect.size.width) > 0.002 ||
         fabs(gearRect.size.height - self.lastGearRect.size.height) > 0.002;
@@ -662,9 +709,11 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         self.lastHudVisible = visible;
         self.lastHudInRun = inRun;
         self.lastGearRect = gearRect;
+        self.lastFightRect = fightRect;
         NSDictionary *info = @{
             @"visible": @(visible),
             @"inRun": @(inRun),
+            @"fightRect": [NSValue valueWithCGRect:fightRect],
             @"gearRect": [NSValue valueWithCGRect:gearRect],
         };
         [NSNotificationCenter.defaultCenter postNotificationName:BPPShortcutHudChanged object:nil userInfo:info];

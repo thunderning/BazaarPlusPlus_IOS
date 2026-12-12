@@ -135,6 +135,11 @@ static void migrate_057_and_retry(void) {
         db = BPPHistoryOpen(path);
         assert(db);
         char *list = BPPHistoryList(db), *expected = sqlite3_mprintf("[%s]", summary);
+        int64_t total;
+        assert(BPPHistoryStartArchive(db));
+        char *page = BPPHistoryPage(db, "Vanessa", 0, 6, &total);
+        assert(total == 1 && page && !strcmp(page, expected));
+        sqlite3_free(page);
         char *body = BPPHistoryDetail(db, "43038b47-ca68-440a-aec8-b32f7da96cf4");
         assert(list && !strcmp(list, expected) && body && !strcmp(body, detail));
         sqlite3_free(list);
@@ -321,7 +326,39 @@ static void migration_keeps_excess_until_an_update_settles(void) {
     assert(remove(path) == 0);
 }
 
+static void paged_archive(void) {
+    sqlite3 *db = BPPHistoryOpen(":memory:");
+    assert(db);
+    assert(BPPHistorySave(db,"a",7,false,"{\"hero\":\"Dooley\",\"day\":1}","{}"));
+    assert(BPPHistorySave(db,"b",7,false,"{\"hero\":\"Dooley\",\"day\":2}","{}"));
+    assert(BPPHistorySave(db,"c",8,false,"{\"hero\":\"Vanessa\"}","{}"));
+    int64_t total;
+    assert(BPPHistoryStartArchive(db));
+    char *heroes = BPPHistoryHeroes(db);
+    assert(heroes && !strcmp(heroes, "[\"Dooley\",\"Vanessa\"]"));
+    sqlite3_free(heroes);
+    char *page = BPPHistoryPage(db,"Dooley",0,1,&total);
+    assert(total == 2 && page && !strcmp(page,"[{\"hero\":\"Dooley\",\"day\":2}]"));
+    sqlite3_free(page);
+    // A new run and a newer checkpoint should not reorder an open archive.
+    assert(BPPHistorySave(db,"d",9,false,"{\"hero\":\"Vanessa\"}","{}"));
+    assert(BPPHistorySave(db,"a",10,false,"{\"hero\":\"Dooley\",\"day\":1}","{}"));
+    page = BPPHistoryPage(db,"",2,1,&total);
+    assert(total == 3 && page && !strcmp(page,"[{\"hero\":\"Dooley\",\"day\":1}]"));
+    sqlite3_free(page);
+    page = BPPHistoryPage(db,"' OR 1",0,6,&total);
+    assert(!total && page && !strcmp(page,"[]"));
+    sqlite3_free(page);
+    assert(BPPHistoryStartArchive(db));
+    page = BPPHistoryPage(db,"",0,1,&total);
+    assert(total == 4 && page && !strcmp(page,"[{\"hero\":\"Dooley\",\"day\":1}]"));
+    sqlite3_free(page);
+    assert(!BPPHistoryPage(db,"",-1,1,&total));
+    sqlite3_close(db);
+}
+
 int main(void) {
+    paged_archive();
     migration_keeps_excess_until_an_update_settles();
     inserting_settlements_trims_only_older_finished_runs();
     interrupted_list_returns_no_partial_json();

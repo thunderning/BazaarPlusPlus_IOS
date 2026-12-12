@@ -28,6 +28,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) BOOL hasPopupManager;
 @property(nonatomic) BOOL hasPopup;
 @property(nonatomic) BOOL isSettingsOpen;
+@property(nonatomic) BOOL historySettingsEnabled;
 @property(nonatomic) BOOL inspecting;
 @property(nonatomic) BOOL changing;
 @property(nonatomic, copy, nullable) NSString *activeScene;
@@ -48,6 +49,7 @@ NSString * _Nullable EncounterRoleForAppState(Object * _Nullable appState);
 @property(nonatomic, copy, nullable) void (^onFrame)(GameFrameSnapshot *snapshot);
 
 - (void)start;
+- (void)requestFightHistory;
 
 - (BOOL)shouldScanSettingsWithMounted:(BOOL)isMounted
                                   now:(NSTimeInterval)now

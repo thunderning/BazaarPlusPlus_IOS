@@ -21,14 +21,12 @@
   background: #1c140e; border: 1px solid #503723; border-radius: 6px;
 }
 .history-run { grid-template-columns: 1fr auto; text-align: left; }
-.history-run > :nth-child(even) { text-align: right; }
+.history-run > :nth-child(2), .history-run > :nth-child(4) { text-align: right; }
 .history-run[aria-pressed=true], .history-fight[aria-pressed=true] {
   background: linear-gradient(110deg, #51361c, #2c1d10); border-color: #cb974e;
 }
 .history-score, .history-info { color: #ffe2a3; }
 .history-run .history-unfinished { color: #e6bf81; grid-column: 1 / -1; }
-.history-detail { grid-template-columns: clamp(80px, 10vw, 112px) minmax(0, 1fr); }
-.history-timeline h3 { text-align: center; margin-block: 10px; }
 .history-fight { text-align: center; }
 .history-fight .win { color: #badd8d; }
 .history-fight .loss { color: #f4987b; }
@@ -41,9 +39,8 @@
 .history-board, .history-skills { overflow-x: auto; min-height: 44px; }
 .history-skills { display: flex; gap: 6px; }
 .history-card { padding: 0 1px; border: 0; background: transparent; min-width: 0; }
-.history-card .art { --art-height: clamp(80px, 25vh, 160px); margin: auto; }
-.history-skills .history-card { flex: 0 0 62px; }
-.history-card .Skill { --art-height: clamp(44px, 11vh, 70px); }
+.history-card .art { --art-height: clamp(60px, 20vh, 132px); margin: auto; }
+.history-skills .history-card { flex: 0 0 44px; }
 .history-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; margin-top: 4px; }
 .history-missing { display: block; background: #291c11; padding: 16px 0; }
 .history-opponent { border-top: 1px solid #4b3420; margin-top: 10px; padding-top: 7px; }
@@ -120,4 +117,42 @@
 @media (max-width: 520px) and (orientation: portrait) {
   .history-inspection { grid-template-columns: minmax(0, 1fr); grid-template-rows: 46% minmax(0, 1fr); }
   .history-picture .art { --art-height: 30vh; }
+}
+.history-run .history-meta { grid-column: 1 / -1; text-align: left; }
+.history-detail { grid-template-columns: clamp(118px, 15vw, 156px) minmax(0, 1fr); }
+.history-column { display: grid; min-height: 0; grid-template-rows: auto minmax(0,1fr) auto; text-align: center; }
+.history-column h3 { margin: 4px; font-size: 1em; }
+.history-column .history-pages { gap: 2px; font-size: 12px; }
+.history-column .history-pages button { width: 40px; padding: 0; }
+.history-fight { overflow-wrap: anywhere; font-size: .9em; }
+.history-fight small { color: var(--muted); }
+.history-side + .history-side { border-top: 1px solid var(--line); margin-top: 6px; }
+.history-side-head { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.history-side-head h3 { color: #ffe2a3; max-width: 40%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.history-side-head small { color: var(--muted); }
+.history-skills { margin-left: auto; }
+.history-skills .history-name { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+.history-skills .history-card .Skill { --art-height: 40px; }
+.history-info { justify-content: flex-start; flex-wrap: wrap; padding-bottom: 4px; }
+.history-info button { font-size: .82em; min-height: 32px; }
+.history-info small { margin-left: auto; }
+.history-stats { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.history-value { padding: 5px 8px; border-radius: 5px; background: #271a10; }
+.history-raw { color: var(--muted); margin-bottom: 10px; font-size: .9em; }
+@media (max-width: 500px) {
+  .history-detail { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .history-column { grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; align-items: center; }
+  .history-column .history-pages { justify-self: end; gap: 10px; }
+  .history-timeline { display: flex; grid-row: 2; grid-column: 1 / -1; overflow-x: auto; }
+  .history-fight { flex: 0 0 125px; margin-right: 6px; max-height: 145px; overflow: auto; }
+  .history-loadout { padding-inline: 7px; }
+  .history-board { grid-template-columns: repeat(10,minmax(34px, 1fr)); }
+}
+@media (orientation: landscape) and (max-height: 440px) {
+  .history-side { display: grid; grid-template-columns: 20% minmax(0, 1fr); align-items: center; gap: 4px; padding-block: 4px; }
+  .history-side-head { flex-direction: column; gap: 1px; min-width: 0; }
+  .history-side-head h3 { margin: 0; max-width: 100%; }
+  .history-skills { max-width: 100%; margin: 0; }
+  .history-board { grid-template-columns: repeat(10, minmax(32px, 1fr)); }
+  .history-card .art { --art-height: clamp(55px, 22vh, 95px); }
 }

@@ -2,6 +2,7 @@
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
 #import "GameEncounters.h"
+#import "GameFrameCoordinator.h"
 #import "PluginBundle.h"
 #import <QuartzCore/CADisplayLink.h>
 #import <UIKit/UIKit.h>
@@ -165,6 +166,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 @property(nonatomic, weak) UIWindow *window;
 @property(nonatomic) UIButton *entry;
 @property(nonatomic) UIButton *tenWinEntry;
+@property(nonatomic) UIButton *historyEntry;
+@property(nonatomic) CGRect fightRect;
 
 @property(nonatomic) BOOL itemTooltipVisible;
 @property(nonatomic) BOOL hudVisible;
@@ -210,6 +213,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     NSDictionary *info = notification.userInfo;
     self.hudVisible = [info[@"visible"] boolValue];
     self.hudInRun = [info[@"inRun"] boolValue];
+    self.fightRect = [info[@"fightRect"] CGRectValue];
     NSValue *rectValue = info[@"gearRect"];
     self.gearNormRect = [rectValue isKindOfClass:NSValue.class] ? rectValue.CGRectValue : CGRectZero;
     [self updateShortcuts];
@@ -258,7 +262,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     if (index == NSNotFound) return NO;
     for (NSUInteger i = index + 1; i < subviews.count; i++) {
         UIView *above = subviews[i];
-        if (above != self.entry && above != self.tenWinEntry && above != self.combatClock && above != self.debugPerfHUD) {
+        if (above != self.entry && above != self.tenWinEntry && above != self.historyEntry && above != self.combatClock && above != self.debugPerfHUD) {
             return NO;
         }
     }
@@ -288,7 +292,29 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     }];
 }
 
+- (void)updateFightHistory {
+    self.historyEntry.hidden = YES;
+    if (!self.window || CGRectIsEmpty(self.fightRect) || self.itemTooltipVisible ||
+        [CoreWebHost sharedHost].isAnyPanelVisible) return;
+    CGRect bounds = self.window.bounds;
+    CGRect safe = UIEdgeInsetsInsetRect(bounds, self.window.safeAreaInsets);
+    CGRect resume = CGRectApplyAffineTransform(self.fightRect,
+        CGAffineTransformMakeScale(bounds.size.width, bounds.size.height));
+    // Leave the native menu column untouched, including its original hit targets.
+    CGRect frame = CGRectMake(CGRectGetMaxX(resume) + 12, CGRectGetMidY(resume) - 22, 94, 44);
+    if (!CGRectContainsRect(safe, frame)) frame.origin.x = CGRectGetMinX(resume) - 106;
+    if (!CGRectContainsRect(safe, frame)) return;
+    self.historyEntry.frame = frame;
+    self.historyEntry.hidden = NO;
+    [self.window bringSubviewToFront:self.historyEntry];
+}
+
+- (void)openFightHistory {
+    [[GameFrameCoordinator sharedCoordinator] requestFightHistory];
+}
+
 - (void)updateShortcuts {
+    [self updateFightHistory];
     BOOL panelOpen = [CoreWebHost sharedHost].isAnyPanelVisible;
     BOOL showCatalog = self.window && self.hudVisible && !self.itemTooltipVisible &&
         !panelOpen && !CGRectIsEmpty(self.gearNormRect);
@@ -414,6 +440,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     [[CoreWebHost sharedHost] attachWindow:window];
     [self.entry removeFromSuperview];
     [self.tenWinEntry removeFromSuperview];
+    [self.historyEntry removeFromSuperview];
     [self.combatClock removeFromSuperview];
     [self.debugPerfHUD removeFromSuperview];
     [self.touchObserver.view removeGestureRecognizer:self.touchObserver];
@@ -426,6 +453,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     self.window = window;
     self.entry = [self shortcut:@"catalog-shortcut" title:@"图鉴" action:@selector(open)];
     self.tenWinEntry = [self shortcut:@"ten-win-shortcut" title:@"十胜推荐" action:@selector(openTenWin)];
+    self.historyEntry = [self button:@"历史对局" action:@selector(openFightHistory)];
+    self.historyEntry.translatesAutoresizingMaskIntoConstraints = YES;
     self.combatClock = [CombatClockView new];
     self.combatClock.hidden = YES;
     self.combatClock.onSpeedTap = ^{ BPPCombatStatusCycleSpeed(); };
@@ -434,6 +463,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     self.debugPerfHUD.hidden = YES;
     [window addSubview:self.entry];
     [window addSubview:self.tenWinEntry];
+    [window addSubview:self.historyEntry];
     [window addSubview:self.combatClock];
     [window addSubview:self.debugPerfHUD];
     [self updateShortcuts];
