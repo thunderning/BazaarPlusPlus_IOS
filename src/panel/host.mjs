@@ -50,12 +50,16 @@ const tenWinPanel = createTenWinPanel({
   native,
 });
 
-const historyPanel = createHistoryPanel(document.getElementById("history-root"), native, sharedCatalog);
-globalThis.openHistory = async () => {
+const historyRoot = document.getElementById("history-root");
+const historyPanel = createHistoryPanel(historyRoot, native, sharedCatalog);
+globalThis.openHistory = async ({ nativeClose = false } = {}) => {
+  historyRoot.classList.toggle("native-close", nativeClose);
   catalogPanel.hide();
   catalogRoot.hidden = tenWinRoot.hidden = true;
   document.documentElement.className = "history-page";
   await historyPanel.open();
+  // The host has already put the web view behind its opaque loading cover.
+  if (nativeClose) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 };
 
 globalThis.ensureEncounters = () => encounterClient.ensureLoaded();

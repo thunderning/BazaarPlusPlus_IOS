@@ -32,8 +32,13 @@ static UIImage *PlateImage(NSString *name) {
     return resizable;
 }
 
-static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets safe, UIFont *font) {
-    if (tenWin) {
+static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets safe, UIFont *font) {
+    if (panel == BPPHostPanelHistory) {
+        // Keep in sync with the reserved 44px slot in history.css at pageZoom 1.
+        return CGRectMake(CGRectGetMaxX(bounds) - MAX(12.0, safe.right) - 44.0,
+                          CGRectGetMinY(bounds) + MAX(8.0, safe.top), 44.0, 44.0);
+    }
+    if (panel == BPPHostPanelTenWin) {
         CGFloat top = MAX(8.0, safe.top);
         CGFloat left = MAX(12.0, safe.left);
         CGFloat right = MAX(12.0, safe.right);
@@ -55,17 +60,31 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 }
 
 @interface BPPLoadingCoverView : UIView
-@property(nonatomic) BOOL tenWin;
+@property(nonatomic) BPPHostPanel panel;
+@property(nonatomic) BOOL contentVisible;
 @property(nonatomic) UIButton *closeButton;
 @property(nonatomic) UILabel *statusLabel;
 @end
 
 @implementation BPPLoadingCoverView
+- (void)setContentVisible:(BOOL)visible {
+    _contentVisible = visible;
+    self.statusLabel.hidden = visible;
+    self.opaque = !visible;
+    self.backgroundColor = visible ? UIColor.clearColor : [UIColor colorWithRed:.055 green:.039 blue:.027 alpha:1];
+}
+
+// History keeps its original UIKit close button. Pass all other touches to WebKit after reveal.
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return self.contentVisible ? CGRectContainsPoint(self.closeButton.frame, point)
+                               : [super pointInside:point withEvent:event];
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
     UIEdgeInsets safe = self.safeAreaInsets;
-    self.closeButton.frame = CloseButtonFrameForTenWin(self.tenWin, bounds, safe, self.closeButton.titleLabel.font);
+    self.closeButton.frame = CloseButtonFrame(self.panel, bounds, safe, self.closeButton.titleLabel.font);
     CGRect safeRect = UIEdgeInsetsInsetRect(bounds, safe);
     CGSize fit = [self.statusLabel sizeThatFits:CGSizeMake(safeRect.size.width * 0.8, safeRect.size.height)];
     self.statusLabel.frame = CGRectMake(
@@ -100,7 +119,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 @property(nonatomic) NSDictionary *tenWinRun;
 @property(nonatomic) NSMutableArray<NSDictionary *> *tenWinQueries;
 
-@property(nonatomic) UIView *loadingCover;
+@property(nonatomic) BPPLoadingCoverView *loadingCover;
 @property(nonatomic) UIButton *errorBack;
 @property(nonatomic) UILabel *loadingStatus;
 
@@ -226,26 +245,30 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     return button;
 }
 
-- (UIButton *)plateCloseButtonForTenWin:(BOOL)tenWin action:(SEL)action {
+- (UIButton *)plateCloseButtonForPanel:(BPPHostPanel)panel action:(SEL)action {
+    BOOL tenWin = panel == BPPHostPanelTenWin;
+    BOOL history = panel == BPPHostPanelHistory;
+    NSString *title = (tenWin || history) ? @"×" : @"返回";
+    NSString *label = (tenWin || history) ? @"关闭" : @"返回";
     UIImage *normal = PlateImage(@"control-normal");
     UIImage *selected = PlateImage(@"control-selected");
     if (!normal) {
-        UIButton *fallback = [self fallbackButton:tenWin ? @"×" : @"返回" action:action];
-        fallback.accessibilityLabel = tenWin ? @"关闭" : @"返回";
+        UIButton *fallback = [self fallbackButton:title action:action];
+        fallback.accessibilityLabel = label;
         return fallback;
     }
     UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    [button setTitle:tenWin ? @"×" : @"返回" forState:UIControlStateNormal];
+    [button setTitle:title forState:UIControlStateNormal];
     UIColor *normalColor = tenWin
         ? [UIColor colorWithRed:0.949 green:0.894 blue:0.776 alpha:1.0]
         : [UIColor colorWithRed:0.961 green:0.890 blue:0.729 alpha:1.0];
     UIColor *activeColor = [UIColor colorWithRed:1.0 green:0.953 blue:0.839 alpha:1.0];
     [button setTitleColor:normalColor forState:UIControlStateNormal];
     [button setTitleColor:activeColor forState:UIControlStateHighlighted];
-    button.titleLabel.font = [UIFont systemFontOfSize:tenWin ? 28.0 : 17.0 weight:UIFontWeightSemibold];
+    button.titleLabel.font = [UIFont systemFontOfSize:history ? 20.0 : (tenWin ? 28.0 : 17.0) weight:UIFontWeightSemibold];
     [button setBackgroundImage:normal forState:UIControlStateNormal];
     if (selected) [button setBackgroundImage:selected forState:UIControlStateHighlighted];
-    button.accessibilityLabel = tenWin ? @"关闭" : @"返回";
+    button.accessibilityLabel = label;
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
@@ -259,13 +282,18 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     self.hasLoadError = NO;
 }
 
-- (void)showLoadingCover:(NSString *)text forTenWin:(BOOL)tenWin {
+- (void)showLoadingCover:(NSString *)text {
+    if (self.activePanel == BPPHostPanelHistory && self.loadingCover.panel == BPPHostPanelHistory) {
+        self.loadingStatus.text = text;
+        self.loadingCover.contentVisible = NO;
+        [self.loadingCover setNeedsLayout];
+        return;
+    }
     [self clearCovers];
     if (!self.window) return;
     BPPLoadingCoverView *cover = [[BPPLoadingCoverView alloc] initWithFrame:self.window.bounds];
     cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    cover.backgroundColor = [UIColor colorWithRed:.055 green:.039 blue:.027 alpha:1];
-    cover.tenWin = tenWin;
+    cover.panel = self.activePanel;
 
     UILabel *label = [UILabel new];
     label.textColor = [UIColor colorWithRed:.95 green:.89 blue:.73 alpha:1];
@@ -275,8 +303,9 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     label.text = text;
     self.loadingStatus = label;
 
-    UIButton *back = [self plateCloseButtonForTenWin:tenWin action:@selector(cancelPendingPanel)];
+    UIButton *back = [self plateCloseButtonForPanel:cover.panel action:@selector(cancelPendingPanel)];
     cover.statusLabel = label;
+    cover.contentVisible = NO;
     cover.closeButton = back;
 
     [cover addSubview:label];
@@ -289,13 +318,13 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     }];
 }
 
-- (void)showErrorBackForTenWin:(BOOL)tenWin {
+- (void)showErrorBack {
     if (self.errorBack || !self.window) return;
-    UIButton *back = [self plateCloseButtonForTenWin:tenWin action:@selector(cancelPendingPanel)];
+    UIButton *back = [self plateCloseButtonForPanel:self.activePanel action:@selector(cancelPendingPanel)];
     back.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
     self.errorBack = back;
     [UIView performWithoutAnimation:^{
-        back.frame = CloseButtonFrameForTenWin(tenWin, self.window.bounds, self.window.safeAreaInsets,
+        back.frame = CloseButtonFrame(self.activePanel, self.window.bounds, self.window.safeAreaInsets,
             back.titleLabel.font);
         [self.window addSubview:back];
     }];
@@ -358,8 +387,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     [web loadRequest:[NSURLRequest requestWithURL:self.hostURL]];
 }
 
-- (void)resetWebView {
-    self.activePanel = BPPHostPanelNone;
+- (void)discardWebView {
     self.hostLoaded = NO;
     self.hostScriptReady = NO;
     self.hasLoadError = NO;
@@ -381,6 +409,11 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     self.webView.navigationDelegate = nil;
     [self.webView removeFromSuperview];
     self.webView = nil;
+}
+
+- (void)resetWebView {
+    self.activePanel = BPPHostPanelNone;
+    [self discardWebView];
     [self clearCovers];
     if (self.onPanelVisibilityChanged) self.onPanelVisibilityChanged();
 }
@@ -462,12 +495,14 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     NSUInteger currentRetry = self.panelRetryCount;
     NSDictionary *runSnapshot = self.tenWinRun;
     if (currentRetry < 1) {
+        if (panel == BPPHostPanelHistory) {
+            [self reloadHistoryWithRetryCount:currentRetry + 1];
+            return;
+        }
         [self resetWebView];
         [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
         if (panel == BPPHostPanelCatalog) {
             [self openCatalogWithRetryCount:currentRetry + 1];
-        } else if (panel == BPPHostPanelHistory) {
-            [self openHistoryWithRetryCount:currentRetry + 1];
         } else if (panel == BPPHostPanelTenWin) {
             [self openTenWinWithRun:runSnapshot ?: @{} retryCount:currentRetry + 1];
         }
@@ -488,7 +523,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
         }
     }
     [self showLoadStatus:message];
-    if (!self.loadingCover) [self showErrorBackForTenWin:isTenWin];
+    if (!self.loadingCover) [self showErrorBack];
 }
 
 - (void)markHostScriptReadyForWebView:(WKWebView *)webView {
@@ -502,16 +537,23 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
 }
 
 - (void)openHistory {
-    [self openHistoryWithRetryCount:0];
+    if (!self.window || self.isAnyPanelVisible) return;
+    self.activePanel = BPPHostPanelHistory;
+    [self presentHistoryWithRetryCount:0];
 }
 
-- (void)openHistoryWithRetryCount:(NSUInteger)retryCount {
-    if (!self.window || self.isAnyPanelVisible) return;
+- (void)reloadHistoryWithRetryCount:(NSUInteger)retryCount {
+    // Keep the same button and active-panel ownership during a retry or process restart.
+    [self discardWebView];
+    [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
+    if (self.activePanel == BPPHostPanelHistory) [self presentHistoryWithRetryCount:retryCount];
+}
+
+- (void)presentHistoryWithRetryCount:(NSUInteger)retryCount {
     self.historyGeneration++;
-    self.activePanel = BPPHostPanelHistory;
     self.panelRetryCount = retryCount;
     self.hasLoadError = NO;
-    [self showLoadingCover:@"正在打开历史对局…" forTenWin:NO];
+    [self showLoadingCover:@"正在打开历史对局…"];
     if (self.onPanelVisibilityChanged) self.onPanelVisibilityChanged();
     [self ensureWebView];
     if (self.hostLoaded && self.hostScriptReady) [self invokeOpenHistory];
@@ -521,7 +563,9 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     if (self.historyOpening || !self.webView || self.activePanel != BPPHostPanelHistory) return;
     self.historyOpening = YES;
     NSUInteger generation = self.historyGeneration;
-    [self.webView callAsyncJavaScript:@"await globalThis.openHistory();"
+    // WebKit must be able to draw behind the opaque cover while awaiting animation frames.
+    [self revealPanelWebView];
+    [self.webView callAsyncJavaScript:@"await globalThis.openHistory({ nativeClose: true });"
         arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
         completionHandler:^(id value, NSError *error) {
             if (self.historyGeneration != generation) return;
@@ -531,8 +575,9 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
                 return;
             }
             self.panelRetryCount = 0;
-            [self clearCovers];
-            [self revealPanelWebView];
+            [UIView performWithoutAnimation:^{
+                self.loadingCover.contentVisible = YES;
+            }];
         }];
 }
 
@@ -605,7 +650,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     self.panelRetryCount = retryCount;
     self.hasLoadError = NO;
     self.activePanel = BPPHostPanelCatalog;
-    if (!self.catalogReady) [self showLoadingCover:@"正在打开图鉴页面…" forTenWin:NO];
+    if (!self.catalogReady) [self showLoadingCover:@"正在打开图鉴页面…"];
     if (self.onPanelVisibilityChanged) self.onPanelVisibilityChanged();
     [self ensureWebView];
     if (self.hostLoaded && self.hostScriptReady) [self invokeOpenCatalog];
@@ -622,7 +667,7 @@ static CGRect CloseButtonFrameForTenWin(BOOL tenWin, CGRect bounds, UIEdgeInsets
     self.panelRetryCount = retryCount;
     self.hasLoadError = NO;
     self.activePanel = BPPHostPanelTenWin;
-    if (!self.tenWinReady) [self showLoadingCover:@"正在打开十胜推荐…" forTenWin:YES];
+    if (!self.tenWinReady) [self showLoadingCover:@"正在打开十胜推荐…"];
     if (self.onPanelVisibilityChanged) self.onPanelVisibilityChanged();
     [self ensureWebView];
     if (self.hostLoaded && self.hostScriptReady) [self invokeOpenTenWin];
@@ -793,7 +838,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
         if (webView == self.webView && self.activePanel != BPPHostPanelNone) {
             BOOL isTenWin = (self.activePanel == BPPHostPanelTenWin);
             [self showLoadStatus:[[self pageTitleForTenWin:isTenWin] stringByAppendingString:@"页面资源无法读取"]];
-            if (!self.loadingCover) [self showErrorBackForTenWin:isTenWin];
+            if (!self.loadingCover) [self showErrorBack];
         }
         decisionHandler(WKNavigationResponsePolicyCancel);
         return;
@@ -804,13 +849,15 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     if (webView != self.webView) return;
     BPPHostPanel active = self.activePanel;
+    if (active == BPPHostPanelHistory) {
+        [self reloadHistoryWithRetryCount:0];
+        return;
+    }
     NSDictionary *runSnapshot = self.tenWinRun;
     [self resetWebView];
     [NSNotificationCenter.defaultCenter postNotificationName:BPPWebHostDidResetNotification object:self];
     if (active == BPPHostPanelCatalog) {
         [self openCatalog];
-    } else if (active == BPPHostPanelHistory) {
-        [self openHistory];
     } else if (active == BPPHostPanelTenWin) {
         [self openTenWinWithRun:runSnapshot ?: @{}];
     }

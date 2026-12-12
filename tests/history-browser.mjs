@@ -16,7 +16,10 @@ try {
       catalog: { postMessage(msg) { if (msg.action === "close") window.hidePanels(); } },
       history: { async postMessage({ action, id }) {
         if (window.failure) throw Error("read failed");
-        if (action === "list") return { runs: window.runs };
+        if (action === "list") {
+          if (window.holdList) await new Promise(resolve => { window.resumeList = resolve; });
+          return { runs: window.runs };
+        }
         if (action === "clear") {
           window.runs = [];
           return true;
@@ -42,8 +45,52 @@ try {
     } };
   });
   await page.goto(url);
-  await page.evaluate(() => window.openHistory());
   const root = page.locator("#history-root");
+  const close = root.locator("#history-close");
+  const openUnderCover = () => page.evaluate(() => window.openHistory({ nativeClose: true }));
+  await page.evaluate(() => { window.holdList = true; });
+  const cold = openUnderCover();
+  await root.getByText("正在读取本机记录…").waitFor();
+  const closeSlot = () => close.evaluate(element => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { x, y, width, height, visibility: getComputedStyle(element).visibility };
+  });
+  const pending = await closeSlot();
+  await page.evaluate(() => { window.holdList = false; window.resumeList(); });
+  await cold;
+  const ready = await closeSlot();
+  assert.deepEqual({ pending, ready }, {
+    pending: { x: 876, y: 8, width: 44, height: 44, visibility: "hidden" },
+    ready: { x: 876, y: 8, width: 44, height: 44, visibility: "hidden" },
+  }, "UIKit owns the history close slot from loading until dismissal");
+  await page.evaluate(() => window.hidePanels());
+  const frames = await page.evaluate(async () => {
+    let ticks = 0;
+    const count = () => { if (++ticks < 2) requestAnimationFrame(count); };
+    requestAnimationFrame(count);
+    await window.openHistory({ nativeClose: true });
+    return ticks;
+  });
+  assert.equal(frames, 2, "Keep the native cover through two frames of the prepared page");
+  assert.deepEqual(await closeSlot(), ready);
+  // Exercise the WebKit-facing CSS contract with synthetic iPhone insets.
+  const cdp = await page.context().newCDPSession(page);
+  for (const [width, height, top, right, bottom, left] of [
+    [932, 430, 0, 59, 21, 59], [667, 320, 0, 0, 0, 0], [393, 852, 59, 0, 34, 0],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top, right, bottom, left } });
+    const x = width - Math.max(12, right) - 44;
+    const y = Math.max(8, top);
+    assert.deepEqual(await closeSlot(), { x, y, width: 44, height: 44, visibility: "hidden" });
+    assert.equal(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest("button"),
+      [x + 22, y + 22]), false);
+  }
+  await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+  await cdp.detach();
+  await page.setViewportSize({ width: 932, height: 430 });
+  await page.evaluate(() => window.hidePanels());
+  await page.evaluate(() => window.openHistory());
   await root.getByText("暂无本机对局").waitFor();
   await root.getByRole("button", { name: "关闭" }).click();
   assert.equal(await root.isVisible(), false);
@@ -100,10 +147,14 @@ try {
   await root.getByRole("button", { name: "清除记录" }).click();
   await root.getByRole("button", { name: "确认清除" }).click();
   await root.getByText("暂无本机对局").waitFor();
-  await page.evaluate(() => { window.failure = true; return window.openHistory(); });
+  await page.evaluate(() => { window.failure = true; });
+  await openUnderCover();
+  const smallSlot = await closeSlot();
+  assert.deepEqual(smallSlot, { ...ready, x: 611 });
   await page.evaluate(() => { window.failure = false; });
   await root.getByRole("button", { name: "重试" }).click();
   await root.getByText("暂无本机对局").waitFor();
+  assert.deepEqual(await closeSlot(), smallSlot);
   await page.evaluate(() => {
     window.hold = false;
     window.runs = [{ id: "1", time: 1783803000000, day: 5, hero: "Dooley", finished: true }];
@@ -115,10 +166,14 @@ try {
   await page.evaluate(() => window.openCatalog("Vanessa"));
   assert.equal(await root.isVisible(), false);
   await page.locator("#catalog-root .card").first().waitFor({ timeout: 15000 });
+  assert.equal(await page.locator("#catalog-root #close").textContent(), "返回");
   async function inspectSharedCatalog(expected = "毒素") {
-    await page.evaluate(() => window.openHistory());
+    await openUnderCover();
+    assert.equal(await page.locator("#catalog-root, #ten-win-root").filter({ visible: true }).count(), 0);
+    assert.deepEqual(await closeSlot(), smallSlot);
     await root.getByRole("button", { name: /杜利/ }).first().click();
     await root.getByText(/最后一次本方阵容/).waitFor();
+    assert.deepEqual(await closeSlot(), smallSlot);
     const card = root.locator(".history-board .history-card").nth(2);
     assert.equal(await card.textContent(), "灼烧梭鱼");
     await card.click();
@@ -128,6 +183,7 @@ try {
   await page.evaluate(() => window.trimMemory("lobby"));
   await page.evaluate(() => window.openTenWin({ hero: "Vanessa", board: [], stash: [], shop: [] }));
   assert.equal(await page.locator("#ten-win-root").isVisible(), true);
+  assert.equal(await page.locator("#ten-win-close").textContent(), "×");
   await inspectSharedCatalog(); // Slim ten-win catalog.
 
   // A newer catalog can rename an enchantment and lack an older template.
@@ -160,6 +216,17 @@ try {
   await root.locator(".history-board .history-card").nth(2).click();
   assert.equal(await root.locator(".history-inspect").textContent(),
     "8f18974c-eef9-4e82-a2d2-7f4e7c67daf8 · 青铜 · 剧毒"); // Catalog default when no data are available.
+  // Reload the actual host document, then dismiss during a pending history read.
+  await page.reload();
+  await page.evaluate(() => { window.holdList = true; });
+  const delayed = openUnderCover();
+  await root.getByText("正在读取本机记录…").waitFor();
+  assert.deepEqual(await closeSlot(), smallSlot);
+  await page.evaluate(() => { window.hidePanels(); window.holdList = false; window.resumeList(); });
+  await delayed;
+  assert.equal(await root.isVisible(), false);
+  await openUnderCover();
+  assert.deepEqual(await closeSlot(), smallSlot);
   assert.deepEqual(errors, []);
   console.log("History browser tests passed");
 } finally {

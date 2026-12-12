@@ -61,6 +61,11 @@
 }
 #history-confirm button { margin: 16px 4px 0; min-width: 96px; }
 #history-close { min-width: 44px; min-height: 44px; font-size: 20px; }
+/* Keep the UIKit close slot in the flex layout without a second hit target. */
+#history-root.native-close #history-close {
+  visibility: hidden; pointer-events: none; align-self: flex-start;
+  flex: 0 0 44px; width: 44px; height: 44px; padding: 0;
+}
 .history-pages button::after {
   display: inline-block; width: 9px; height: 9px; border: solid currentColor; border-width: 0 2px 2px 0;
   transform: rotate(135deg); content: "";
