@@ -470,11 +470,38 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     return ++generation;
   }
 
+  async function probe(select, action = "probeStatus") {
+    const token = switchSection("跨重启对照 · 仅本机");
+    const box = el("section", "history-services");
+    const top = el("div", "history-service-line");
+    top.append(el("h2", "", "只读取证"), button("返回更多", () => services(select)));
+    const message = el("p", "", "正在读取取证状态…");
+    box.append(top, message);
+    content.replaceChildren(box);
+    try {
+      const { active } = await request({action});
+      if (token !== generation) return;
+      message.textContent = active ? "取证中 · 最多 6 小时，重启后继续" : "取证已关闭 · 开始会覆盖旧日志";
+      if (active) message.className = "history-online";
+      const controls = el("div", "history-service-line");
+      controls.append(button(active ? "停止取证" : "开始取证",
+        () => probe(select, active ? "probeStop" : "probeStart")),
+        button("清除取证", () => dialog("停止取证并删除本次日志和密钥？普通历史会保留。",
+          "确认清除", {action:"probeClear"}, () => probe(select))));
+      box.append(el("p", "", "比较候选局标识、账号和英雄的临时代号。只记录时间、事件与代号，不上传，不合并历史。"),
+        controls, el("p", "", "开局后跨日、重启续局，再结算回大厅，使用同一英雄新开一局。"),
+        el("p", "", "停止后仅取出 Library/Caches/BPPHistoryProbe.log。停止会删除密钥，日志自开始起保留至多 24 小时，过期后下次运行清理。"));
+    } catch {
+      if (generation === token) message.replaceChildren(button("取证操作失败，刷新状态", () => probe(select)));
+    }
+  }
+
   async function services(select) {
     const token = switchSection("账号与数据共享");
     const box = el("section", "history-services");
     const top = el("div", "history-service-line");
-    top.append(el("h2", "", "更多"), button("返回对局", () => archive(select)));
+    top.append(el("h2", "", "更多"), button("只读取证", () => probe(select)),
+      button("返回对局", () => archive(select)));
     const health = el("p", "", "正在检查本地数据库…");
     box.append(top, health);
     content.replaceChildren(box);

@@ -34,6 +34,7 @@ OBJC_SOURCES = (
     "History.m",
     "HistoryArchive.m",
     "HistoryServices.m",
+    "HistoryProbe.m",
     "HistoryMenu.m",
     "ItemPreviewView.m",
     "CombatStatus.m",

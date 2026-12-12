@@ -207,3 +207,6 @@
   .history-ghost-empty { grid-column: 1; align-content: start; }
   .history-services { padding-inline: 12px; }
 }
+
+.history-services > .history-service-line:first-child { flex-wrap: wrap; }
+.history-services > .history-service-line:first-child button { min-width: 88px; }

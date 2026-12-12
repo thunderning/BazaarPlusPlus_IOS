@@ -590,6 +590,33 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
         return;
     }
     NSUInteger generation = self.historyGeneration;
+    NSString *action = message.body[@"action"];
+    if ([action isEqual:@"probeStart"]) {
+        UIViewController *host = self.webView.window.rootViewController;
+        if (!host || host.presentedViewController) {
+            reply(nil, @"暂时无法开启取证");
+            return;
+        }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"开启本机只读取证？"
+            message:@"最多 6 小时，重启后继续。以随机密钥对候选局标识、账号和英雄生成临时代号，仅记录时间、事件与代号。会覆盖旧取证日志，不上传。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
+            handler:^(__unused UIAlertAction *button) { reply(@{@"active":@NO},nil); }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"开启" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *button) {
+                if (generation != self.historyGeneration || self.activePanel != BPPHostPanelHistory) {
+                    reply(nil, @"历史面板已关闭");
+                    return;
+                }
+                BPPHistoryProbeRequest(@"probeStart", reply);
+            }]];
+        [host presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    if ([@[@"probeStatus",@"probeStop",@"probeClear"] containsObject:action]) {
+        BPPHistoryProbeRequest(action, reply);
+        return;
+    }
     if ([message.body[@"action"] isEqual:@"accountSite"]) {
         UIViewController *host = self.webView.window.rootViewController;
         if (!host || host.presentedViewController) {

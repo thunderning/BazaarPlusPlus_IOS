@@ -6,6 +6,7 @@
 #import "HistoryStore.h"
 #import "HistoryArchive.h"
 #import "HistoryServices.h"
+#import "HistoryProbe.h"
 
 // Only immutable values cross this serial boundary. Unity objects stay on the frame thread.
 static dispatch_queue_t HistoryQueue(void) {
@@ -166,7 +167,8 @@ static NSDictionary *BattleFrame(GameFrameSnapshot *frame, NSNumber *time, NSDic
 
 // A handle proves continuity only for the lifetime of this managed Run.
 // No lookup by hero, score, board, account or most recent unfinished row.
-void BPPHistoryTick(GameFrameSnapshot *frame) {
+static BOOL objectChanged;
+static void RecordHistory(GameFrameSnapshot *frame) {
     replayBlock = BPPHistoryReplayBlock(frame.changing || !frame.activeScene.length || frame.endOfRun,
         frame.isReplay, frame.inGameScene && (frame.combat || frame.clockInRun || frame.role ||
                                                (frame.settingsAnchorAvailable && frame.settingsInRun)));
@@ -240,6 +242,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         losses ? losses.intValue : -1};
     if (state.active && !BPPHistoryContinues(same, previous, current)) {
         if (end) return;
+        if (!same) objectChanged = YES;
         unity.gchandle_free(handle);
         handle = 0;
         currentRunID = nil;
@@ -322,4 +325,149 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         latest = nil;
         battles = nil;
     }
+}
+
+// Diagnostic state never enters history.sqlite. All disk operations run on
+// the serial history queue. Managed objects and raw scalar values stay on main.
+static BPPHistoryProbe *probe; // history queue only
+static NSData *samplingKey; // main thread only
+static BOOL samplingBusy;
+static NSTimeInterval lastSample, nextMaintenance;
+static int64_t expiresAt;
+
+static BPPHistoryProbe *OpenProbe(int64_t now) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *support = [files URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
+                         appropriateForURL:nil create:YES error:nil];
+    NSURL *folder = [support URLByAppendingPathComponent:@"BazaarPlusPlus" isDirectory:YES];
+    NSURL *caches = [files URLForDirectory:NSCachesDirectory inDomain:NSUserDomainMask
+                        appropriateForURL:nil create:YES error:nil];
+    if (!folder || !caches || ![files createDirectoryAtURL:folder withIntermediateDirectories:YES
+                                         attributes:nil error:nil] ||
+        ![folder setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil]) return nil;
+    return [[BPPHistoryProbe alloc] initWithKeyPath:[folder URLByAppendingPathComponent:@"probe.key"].path
+        logPath:[caches URLByAppendingPathComponent:@"BPPHistoryProbe.log"].path now:now];
+}
+
+void BPPHistoryProbeRequest(NSString *action, void (^reply)(id, NSString *)) {
+    dispatch_async(HistoryQueue(), ^{
+        int64_t now = (int64_t)NSDate.date.timeIntervalSince1970;
+        if (!probe) probe = OpenProbe(now);
+        BOOL ok = [probe expire:now];
+        if (ok && [action isEqual:@"probeStart"]) ok = [probe start:now];
+        else if (ok && [action isEqual:@"probeStop"]) ok = [probe stop:now];
+        else if (ok && [action isEqual:@"probeClear"]) ok = [probe clear];
+        NSData *key = probe.key;
+        int64_t deadline = probe.deadline;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (key != samplingKey) {
+                samplingKey = key;
+                objectChanged = NO;
+                lastSample = 0;
+            }
+            expiresAt = deadline;
+            if (reply) reply(ok ? @{@"active":@(key != nil)} : nil, ok ? nil : @"诊断文件不可用，请重试");
+        });
+    });
+}
+
+// Only box a declared Guid or String field. No object description, fallback
+// traversal, deserialization or calls to the message's methods.
+static BPPProbeCode ScalarCode(NSData *key, Object *owner, const char *name, char domain) {
+    if (!owner) return 0;
+    FieldInfo *field = unity.class_get_field_from_name(unity.object_get_class(owner),name);
+    if (!field || (unity.field_get_flags(field) & 0x50)) return 0;
+    const Type *type = unity.field_get_type(field);
+    ClassInfo *declared = type ? unity.class_from_type(type) : NULL;
+    if (!declared || (declared != FindClass("System","Guid") && declared != FindClass("System","String")))
+        return 0;
+    Object *value = unity.field_get_value_object(field,owner);
+    if (!value || unity.object_get_class(value) != declared) return 0;
+    if (UnityIsClass(value,"Guid")) {
+        uint32_t alignment = 0;
+        if (unity.class_value_size(declared,&alignment) != 16) return 0;
+        const void *bytes = unity.object_unbox(value);
+        if (!bytes || !memcmp(bytes,(uint8_t[16]){0},16)) return 0;
+        return BPPProbeAlias(key,domain,bytes,16);
+    }
+    int32_t length = unity.string_length(value);
+    if (length < 1 || length > 128) return 0;
+    return BPPProbeAlias(key,domain,unity.string_chars(value),length * sizeof(uint16_t));
+}
+
+static BPPProbeCode CachedCandidate(NSData *key, ClassInfo *app) {
+    if (!app || !unity.class_is_inited(app)) return 0;
+    ClassInfo *expected = FindClass("BazaarGameShared.Infra.Messages","NetMessageRunInitialized");
+    FieldInfo *field = unity.class_get_field_from_name(app,"_cachedRunInitialized");
+    if (!expected || !field || !(unity.field_get_flags(field) & 0x10) || unity.class_is_valuetype(expected)) return 0;
+    const Type *type = unity.field_get_type(field);
+    if (!type || unity.class_from_type(type) != expected) return 0;
+    Object *cached = NULL;
+    unity.field_static_get_value(field,&cached);
+    if (!cached || unity.object_get_class(cached) != expected) return 0;
+    return ScalarCode(key,cached,"<RunId>k__BackingField",'r');
+}
+
+static BPPProbeCode ProfileCandidate(NSData *key) {
+    ClassInfo *cache = FindClass("TheBazaar","ClientCache");
+    if (!cache || !unity.class_is_inited(cache)) return 0;
+    Object *profile = UnityStaticFieldObject(cache,"Profile");
+    BOOL present = NO, dirty = YES;
+    if (!UnityFieldBool(profile,"<HasData>k__BackingField",&present) || !present ||
+        !UnityFieldBool(profile,"<IsDirty>k__BackingField",&dirty) || dirty) return 0;
+    Object *value = UnityFieldObject(profile,"_value");
+    if (UnityIsKind(value,FindClass("BazaarGameShared.TempoNet.Models","PlayerProfileResponse")))
+        return ScalarCode(key,value,"<AccountId>k__BackingField",'a');
+    if (UnityIsKind(value,FindClass("TheBazaar","PlayerProfile")))
+        return ScalarCode(key,value,"AccountId",'a');
+    return 0;
+}
+
+void BPPHistoryTick(GameFrameSnapshot *frame) {
+    RecordHistory(frame);
+    if (!frame.isLowFreq || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (frame.now >= nextMaintenance) {
+        nextMaintenance = frame.now + 60;
+        BPPHistoryProbeRequest(@"probeStatus",nil);
+    }
+    if (!samplingKey || samplingBusy || frame.now - lastSample < 1) return;
+    int64_t now = (int64_t)NSDate.date.timeIntervalSince1970;
+    if (now >= expiresAt || now < expiresAt - 21600) {
+        samplingKey = nil;
+        BPPHistoryProbeRequest(@"probeStatus",nil);
+        return;
+    }
+    NSData *key = samplingKey;
+    BPPProbeSample sample = {.anchor=frame.settingsAnchorAvailable, .rebuilt=objectChanged,
+                             .gap=lastSample > 0 && frame.now - lastSample > 3};
+    objectChanged = NO;
+    lastSample = frame.now;
+    if (frame.changing || frame.isReplay || !frame.appState) sample.phase = BPPProbeTransition;
+    else {
+        ClassInfo *app = FindClass("TheBazaar","AppState");
+        BOOL syncing = UnityUnboxBool(UnityStaticGetter(app,"get_IsSyncingRun"));
+        BOOL lobby = sample.anchor && !frame.settingsInRun && !frame.clockInRun && !frame.role;
+        BOOL end = frame.endOfRun || UnityIsKind(frame.appState,FindClass("TheBazaar","EndRunVictoryState")) ||
+                   UnityIsKind(frame.appState,FindClass("TheBazaar","EndRunDefeatState"));
+        sample.phase = end ? BPPProbeEnd : syncing ? BPPProbeSync : lobby ? BPPProbeLobby :
+            !frame.run || !frame.inGameScene ? BPPProbeGap : currentRunID ? BPPProbeRun : BPPProbeUnknown;
+        sample.cached = CachedCandidate(key,app);
+        sample.profile = ProfileCandidate(key);
+        // Build 13334 has no Data.Run.RunId. The local segment is a separate lane.
+        if (currentRunID) sample.segment = BPPProbeAlias(key,'s',currentRunID.UTF8String,currentRunID.length);
+        if (!syncing && !lobby && UnityIsKind(frame.run,FindClass("BazaarGameClient.Domain.Models","Run"))) {
+            sample.day = Counter(frame.run,"get_Day").intValue;
+            NSString *hero = UnityEnumName(Get(frame.player,"get_Hero"));
+            sample.hero = BPPProbeAlias(key,'h',hero.UTF8String,[hero lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+        }
+    }
+    samplingBusy = YES;
+    dispatch_async(HistoryQueue(), ^{
+        if (key == probe.key && ![probe record:sample now:now]) [probe stop:now];
+        NSData *active = probe.key;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            samplingBusy = NO;
+            if (samplingKey == key && key != active) samplingKey = nil;
+        });
+    });
 }

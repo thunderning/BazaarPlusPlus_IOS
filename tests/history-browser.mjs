@@ -16,6 +16,9 @@ try {
       catalog: { postMessage(msg) { if (msg.action === "close") window.hidePanels(); } },
       history: { async postMessage({ action, id, offset, limit, hero, index, note, enabled }) {
         if (window.failure) throw Error("read failed");
+        if (action === "probeStart") window.testing = true;
+        if (action === "probeStop" || action === "probeClear") window.testing = false;
+        if (action.startsWith("probe")) return {active:!!window.testing};
         if (action === "uploadChoice") window.choice = enabled;
         if (action === "services" || action === "uploadChoice") return { enabled: !!window.choice, available:false, queue:{pending:0,failed:0,done:0,sending:false} };
         if (action === "ghosts") {
@@ -554,6 +557,17 @@ try {
   assert.equal(await root.locator("input, textarea").count(), 0);
   await page.setViewportSize({width:932,height:430});
   await page.screenshot({path:join(output,"services.png")});
+  await action("只读取证").click();
+  await root.getByText(/跨重启/).first().waitFor();
+  await action("开始取证").click();
+  await action("停止取证").waitFor();
+  await page.screenshot({path:join(output,"probe.png")});
+  await action("停止取证").click();
+  await action("清除取证").click();
+  await action("取消").click();
+  await action("清除取证").click();
+  await action("确认清除").click();
+  await action("返回更多").click();
   await action("上传偏好 · 关").click();
   await action("取消").click();
   await action("上传偏好 · 关").click();
