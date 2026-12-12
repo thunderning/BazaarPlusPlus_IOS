@@ -9,20 +9,31 @@ HistoryMenuAction HistoryMenuStep(HistoryMenuState *state, double now, bool open
         *state = (HistoryMenuState){0};
         return HistoryMenuDiscard;
     }
-    if (!open) {
-        *state = (HistoryMenuState){0};
+    // The game's pool animates only its own entries. Fade our sibling independently.
+    float step = now > state->lastTick ? (float)((now - state->lastTick) / .25) : 0;
+    if (!open || state->consumed) {
+        *state = (HistoryMenuState){
+            .lastTick = now,
+            .alpha = mounted && state->alpha > step ? state->alpha - step : 0,
+            .consumed = open && state->consumed,
+        };
         return HistoryMenuHide;
     }
-    if (state->consumed) return HistoryMenuHide;
     if (mounted) {
-        if (state->shown && tapped) {
+        bool accepting = state->shown;
+        state->lastTick = now;
+        if (accepting) state->alpha += step;
+        if (state->alpha > 1) state->alpha = 1;
+        state->shown = true;
+        if (state->releaseAt > 0 && now >= state->releaseAt) {
             state->consumed = true;
             return HistoryMenuOpen;
         }
-        if (!state->shown) state->shownAt = now;
-        double progress = (now - state->shownAt) / .25;
-        state->alpha = progress >= 1 ? 1 : progress <= 0 ? 0 : (float)progress;
-        state->shown = true;
+        if (accepting && tapped && !state->releaseAt) {
+            // A quick down/up can fit in one frame. Let the pressed graphic render first.
+            state->releaseAt = now + .075;
+            return HistoryMenuPress;
+        }
         return HistoryMenuShow;
     }
     state->shown = false;

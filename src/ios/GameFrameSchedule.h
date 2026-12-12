@@ -38,13 +38,13 @@ typedef struct {
 } GameFrameScheduler;
 
 typedef struct {
-    double retryAt, shownAt;
+    double retryAt, lastTick, releaseAt;
     float alpha;
     bool shown, consumed;
 } HistoryMenuState;
 
 typedef enum {
-    HistoryMenuHide, HistoryMenuMount, HistoryMenuShow, HistoryMenuOpen, HistoryMenuDiscard
+    HistoryMenuHide, HistoryMenuMount, HistoryMenuShow, HistoryMenuPress, HistoryMenuOpen, HistoryMenuDiscard
 } HistoryMenuAction;
 
 HistoryMenuAction HistoryMenuStep(HistoryMenuState *state, double now, bool open,

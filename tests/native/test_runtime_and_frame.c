@@ -317,11 +317,19 @@ static void TestHistoryMenuLifecycle(void) {
     assert(HistoryMenuStep(&state, 1.76, true, true, true, false) == HistoryMenuShow);
     assert(state.alpha > .63 && state.alpha < .65);
     assert(HistoryMenuStep(&state, 1.8, false, true, true, true) == HistoryMenuHide);
-    assert(state.alpha == 0);
+    // Closing cuts input at once but fades at the same speed as opening.
+    assert(!state.shown && state.alpha > .47 && state.alpha < .49);
+    assert(HistoryMenuStep(&state, 1.85, false, true, true, true) == HistoryMenuHide);
+    assert(state.alpha > .27 && state.alpha < .29);
     assert(HistoryMenuStep(&state, 1.9, true, true, true, false) == HistoryMenuShow);
+    assert(state.alpha > .27 && state.alpha < .29);
     assert(HistoryMenuStep(&state, 2.4, true, true, true, false) == HistoryMenuShow);
     assert(state.alpha == 1);
     // Controller, pool or parent has changed. Never dispatch a click from the old tile.
+    assert(HistoryMenuStep(&state, 2.5, false, true, true, false) == HistoryMenuHide);
+    assert(state.alpha > .59 && state.alpha < .61);
+    assert(HistoryMenuStep(&state, 2.7, false, true, true, false) == HistoryMenuHide);
+    assert(state.alpha == 0);
     assert(HistoryMenuStep(&state, 3, true, true, false, true) == HistoryMenuDiscard);
     assert(HistoryMenuStep(&state, 3.1, true, false, false, false) == HistoryMenuMount);
 }
@@ -330,11 +338,19 @@ static void TestHistoryMenuTap(void) {
     HistoryMenuState state = {0};
     // A selected donor or a click during close must never open a panel.
     assert(HistoryMenuStep(&state, 0, true, true, true, true) == HistoryMenuShow);
-    assert(HistoryMenuStep(&state, .1, true, true, true, true) == HistoryMenuOpen);
+    // Keep a quick release visible, including when the next frame no longer reports isOn.
+    assert(HistoryMenuStep(&state, .1, true, true, true, true) == HistoryMenuPress);
+    assert(HistoryMenuStep(&state, .13, true, true, true, true) == HistoryMenuShow);
+    assert(HistoryMenuStep(&state, .18, true, true, true, false) == HistoryMenuOpen);
     assert(HistoryMenuStep(&state, .2, true, true, true, true) == HistoryMenuHide);
     assert(HistoryMenuStep(&state, .3, false, true, true, true) == HistoryMenuHide);
     assert(HistoryMenuStep(&state, .4, true, true, true, false) == HistoryMenuShow);
-    assert(HistoryMenuStep(&state, .5, true, true, true, true) == HistoryMenuOpen);
+    assert(HistoryMenuStep(&state, .5, true, true, true, true) == HistoryMenuPress);
+    assert(HistoryMenuStep(&state, .52, false, true, true, false) == HistoryMenuHide);
+    assert(HistoryMenuStep(&state, .7, true, true, true, false) == HistoryMenuShow);
+    assert(HistoryMenuStep(&state, .8, true, true, true, true) == HistoryMenuPress);
+    assert(HistoryMenuStep(&state, .82, true, true, false, false) == HistoryMenuDiscard);
+    assert(HistoryMenuStep(&state, 1, true, false, false, false) == HistoryMenuMount);
 }
 
 static void TestHistoryMenuRebuild(void) {
@@ -356,10 +372,12 @@ static void TestHistoryMenuRebuild(void) {
             assert(owner && owner != instance);
             owner = 0;
             discards++;
-        } else if (action == HistoryMenuOpen) {
+        } else if (action == HistoryMenuPress) {
             assert(frame == 90);
+        } else if (action == HistoryMenuOpen) {
+            assert(frame == 95);
             opens++;
-        } else if (!expanded || frame > 90) {
+        } else if (!expanded || frame > 95) {
             assert(action == HistoryMenuHide);
         }
     }

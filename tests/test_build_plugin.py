@@ -36,11 +36,11 @@ class HistoryBundleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             panel = Path(tmp)
             for source in (ROOT / "src/panel").iterdir():
-                if source.name not in {"history-panel.mjs", "history.css"}:
+                if source.name not in {"history-panel.mjs", "history.css", "history-menu.png", "BazaarPlusPlus-LICENSE.txt"}:
                     (panel / source.name).touch()
             for asset in ("catalog.json", "catalog-shortcut.png"):
                 (panel / asset).touch()
-            for name in ("history-panel.mjs", "history.css"):
+            for name in ("history-panel.mjs", "history.css", "history-menu.png", "BazaarPlusPlus-LICENSE.txt"):
                 with self.assertRaises(FileNotFoundError) as missing:
                     build_plugin.validate_panel(panel, "source")
                 self.assertEqual(missing.exception.args[0], panel / name)
