@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { projectTemplates } from "../src/panel/catalog-data.mjs";
+import { enchantmentLabel, projectTemplates } from "../src/panel/catalog-data.mjs";
+
+test("history resolves saved enchantment names without treating unrelated tags as enchants", () => {
+  const labels = { Icy: "寒冰", Toxic: "毒素", Freeze: "冻结" };
+  assert.equal(enchantmentLabel("Icy", labels), "寒冰");
+  assert.equal(enchantmentLabel(" toxic ", labels), "毒素");
+  assert.equal(enchantmentLabel("Icy", { Icy: "Glacé" }), "Glacé");
+  assert.equal(enchantmentLabel("Tiny", labels), "微型");
+  assert.equal(enchantmentLabel("Mystical"), "神秘");
+  assert.equal(enchantmentLabel("Ethereal"), "空灵");
+  for (const raw of ["Freeze", "寒冰", "New_Enchant", "Heavy-Fiery", "toString"]) {
+    assert.equal(enchantmentLabel(raw, labels), raw);
+  }
+  for (const absent of [null, undefined, "", "None"]) assert.equal(enchantmentLabel(absent, labels), "");
+});
 
 function makeCard(overrides = {}) {
   return {

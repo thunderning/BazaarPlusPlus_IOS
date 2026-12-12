@@ -1,6 +1,7 @@
 import { cardArt, createArtCache } from "./card-art.mjs";
 import {
   catalogRevision,
+  defaultEnchantmentLabels,
   extractSeedMeta,
   liveCatalog,
   readCurrentCatalog,
@@ -12,9 +13,7 @@ const defaultLabels = {
   Mak: "麦克", Stelle: "斯黛尔", Jules: "朱尔斯", Karnok: "卡诺克", TheDragons: "双龙",
   Small: "小型", Medium: "中型", Large: "大型", Bronze: "青铜", Silver: "白银", Gold: "黄金",
   Diamond: "钻石", Legendary: "传说", Multicast: "多重施放", Destroy: "摧毁",
-  Golden: "黄金", Heavy: "沉重", Icy: "冰霜", Turbo: "加速", Shielded: "护盾", Restorative: "回复",
-  Toxic: "剧毒", Fiery: "炽焰", Shiny: "闪亮", Deadly: "致命", Radiant: "辉耀", Obsidian: "黑曜",
-  Mossy: "长青", Ethereal: "空灵", Mystical: "神秘", Tiny: "微型",
+  ...defaultEnchantmentLabels,
 };
 const heroGlyph = {
   All: "✥", Common: "✧", Vanessa: "⚓", Pygmalien: "◈", Dooley: "⚙", Mak: "✣",

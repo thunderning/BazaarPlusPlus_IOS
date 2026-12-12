@@ -1,4 +1,5 @@
 import { cardArt, createArtCache } from "./card-art.mjs";
+import { enchantmentLabel } from "./catalog-data.mjs";
 import { heroes } from "./ten-win-panel.mjs";
 
 function el(tag, cls, text) {
@@ -56,11 +57,14 @@ export function createHistoryPanel(root, native, sharedCatalog) {
   const art = createArtCache();
 
   async function definitions() {
-    const source = sharedCatalog.getAny() ?? await fetch("catalog.json").then(response => response.json());
-    return new Map(source.cards.map(({ id, name, art, currentArt }) => [id, { name, art, currentArt }]));
+    const shared = sharedCatalog.getAny();
+    if (shared?.rows instanceof Map) return shared;
+    const source = await fetch("catalog.json").then(response => response.json());
+    const rows = new Map(source.cards.map(({ id, name, art, currentArt }) => [id, { name, art, currentArt }]));
+    return { rows, labels: source.labels };
   }
 
-  function renderBattle(target, battle, cardsById, fallback) {
+  function renderBattle(target, battle, { rows, labels }, fallback) {
     const info = el("div", "history-info", fallback
       ? "没有逐场记录 · 最后一次本方阵容" : "本方阵容");
     const time = battle.time ? stamp(battle.time) : "时间未知";
@@ -78,12 +82,13 @@ export function createHistoryPanel(root, native, sharedCatalog) {
       const skill = key === "skills";
       let cursor = 0;
       for (const card of [...cards].sort((a, b) => (a.slot ?? 99) - (b.slot ?? 99))) {
-        const def = cardsById.get(card.id);
+        const def = rows.get(card.id);
         const name = def?.name ?? "未知卡牌";
         const tier = { Bronze: "青铜", Silver: "白银", Gold: "黄金", Diamond: "钻石",
           Legendary: "传说" }[card.tier] ?? "品阶未知";
         const item = button("", () => {
-          inspect.textContent = [def?.name ?? card.id, tier, card.enchantment].filter(Boolean).join(" · ");
+          const enchantment = enchantmentLabel(card.enchantment, labels);
+          inspect.textContent = [def?.name ?? card.id, tier, enchantment].filter(Boolean).join(" · ");
         }, "history-card");
         if (!skill) {
           const width = { Small: 1, Medium: 2, Large: 3 }[card.size] ?? 1;
@@ -109,7 +114,7 @@ export function createHistoryPanel(root, native, sharedCatalog) {
     const token = ++selection;
     detail.textContent = "正在读取阵容…";
     try {
-      catalog ??= definitions().catch(() => new Map());
+      catalog ??= definitions().catch(() => ({ rows: new Map() }));
       const [{ battles, latest }, defs] = await Promise.all([request({ action: "detail", id: row.id }), catalog]);
       if (selection !== token) return;
       const timeline = el("div", "history-timeline");

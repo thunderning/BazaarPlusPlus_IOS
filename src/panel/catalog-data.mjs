@@ -1,3 +1,19 @@
+export const defaultEnchantmentLabels = {
+  Golden: "黄金", Heavy: "沉重", Icy: "冰霜", Turbo: "加速", Shielded: "护盾", Restorative: "回复",
+  Toxic: "剧毒", Fiery: "炽焰", Shiny: "闪亮", Deadly: "致命", Radiant: "辉耀", Obsidian: "黑曜",
+  Mossy: "长青", Ethereal: "空灵", Mystical: "神秘", Tiny: "微型",
+};
+
+// Snapshots store EEnchantmentType names. The catalog also labels unrelated tags.
+const enchantmentKeys = new Map(Object.keys(defaultEnchantmentLabels).map(key => [key.toLowerCase(), key]));
+
+export function enchantmentLabel(value, labels) {
+  const name = String(value ?? "").trim();
+  if (!name || name === "None") return "";
+  const key = enchantmentKeys.get(name.toLowerCase());
+  return key ? labels?.[key] || defaultEnchantmentLabels[key] : name;
+}
+
 const tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
 const timeAttributes = new Set(["FreezeAmount", "HasteAmount", "SlowAmount", "ChargeAmount", "CooldownMax"]);
 const actionAttributes = {

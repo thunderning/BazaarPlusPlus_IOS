@@ -25,7 +25,8 @@ try {
           if (window.hold && id === "0") await new Promise(resolve => { window.resume = resolve; });
           const small = { id: "0022c409-c839-41e8-8022-65a407457dfe", size: "Small", tier: "Gold" };
           const cards = {
-            board: [{ ...small, slot: 0 }, { ...small, slot: 1 },
+            board: [{ ...small, slot: 0 }, { ...small, slot: 1, enchantment: "Icy" },
+              { id: "8f18974c-eef9-4e82-a2d2-7f4e7c67daf8", size: "Small", tier: "Bronze", slot: 2, enchantment: "Toxic" },
               { id: "012658f4-b289-4f10-917c-a9a1f3f9ca03", size: "Large", tier: "Diamond", slot: 4 },
               { id: "021639c0-4a9c-49d8-8254-6376994823e2", size: "Medium", tier: "Bronze", slot: 7 }],
             skills: [{ id: "0012231c-bc8a-4367-a652-378440652e11", tier: "Gold" }],
@@ -63,6 +64,10 @@ try {
   await root.getByText("对手数据未采集").waitFor();
   await root.getByText("枯萎之怒").waitFor();
   assert.equal(await root.getByText("鹰之护符").count(), 2);
+  await root.getByText("灼烧梭鱼").click();
+  assert.equal(await root.locator(".history-inspect").textContent(), "灼烧梭鱼 · 青铜 · 毒素");
+  await root.getByText("鹰之护符").nth(1).click();
+  assert.equal(await root.locator(".history-inspect").textContent(), "鹰之护符 · 黄金 · 寒冰");
   await page.screenshot({ path: join(output, "history.png") });
   await root.getByRole("button", { name: /第 11 天.*未确认/ }).last().click();
   await root.getByText("棋盘未采集").waitFor();
@@ -110,12 +115,51 @@ try {
   await page.evaluate(() => window.openCatalog("Vanessa"));
   assert.equal(await root.isVisible(), false);
   await page.locator("#catalog-root .card").first().waitFor({ timeout: 15000 });
+  async function inspectSharedCatalog(expected = "毒素") {
+    await page.evaluate(() => window.openHistory());
+    await root.getByRole("button", { name: /杜利/ }).first().click();
+    await root.getByText(/最后一次本方阵容/).waitFor();
+    const card = root.locator(".history-board .history-card").nth(2);
+    assert.equal(await card.textContent(), "灼烧梭鱼");
+    await card.click();
+    assert.equal(await root.locator(".history-inspect").textContent(), `灼烧梭鱼 · 青铜 · ${expected}`);
+  }
+  await inspectSharedCatalog(); // Full catalog, latest snapshot without battles.
+  await page.evaluate(() => window.trimMemory("lobby"));
   await page.evaluate(() => window.openTenWin({ hero: "Vanessa", board: [], stash: [], shop: [] }));
   assert.equal(await page.locator("#ten-win-root").isVisible(), true);
+  await inspectSharedCatalog(); // Slim ten-win catalog.
+
+  // A newer catalog can rename an enchantment and lack an older template.
+  await page.evaluate(() => window.trimMemory("lobby"));
+  const live = await page.evaluate(async () => {
+    const seed = await (await fetch("catalog.json")).json();
+    const row = seed.cards.find(card => card.name === "灼烧梭鱼");
+    return {
+      templates: [{ $type: "TCardItem", Id: row.id.toUpperCase(), InternalName: row.name, Type: row.type,
+        Size: row.size, ArtKey: row.artKey, StartingTier: row.tier, Tiers: { Bronze: {} } }],
+      translations: { [seed.labelKeys.Toxic]: "Venimeux" },
+    };
+  });
+  await page.route("**/current-catalog.json", route => route.fulfill({
+    headers: { ETag: '"history-live"' }, json: live,
+  }));
+  await page.evaluate(() => window.openTenWin({ hero: "Vanessa", board: [], stash: [], shop: [] }));
+  await inspectSharedCatalog("Venimeux");
+  await root.locator(".history-board .history-card").nth(1).click();
+  assert.equal(await root.locator(".history-inspect").textContent(),
+    "0022c409-c839-41e8-8022-65a407457dfe · 黄金 · 寒冰");
   await page.evaluate(() => window.trimMemory("lobby"));
   await page.evaluate(() => window.openHistory());
   assert.equal(await page.locator("#ten-win-root").isVisible(), false);
   await root.getByText("胜负未知").waitFor();
+  await page.route("**/catalog.json", route => route.abort());
+  await page.evaluate(() => window.trimMemory("lobby"));
+  await page.evaluate(() => window.openHistory());
+  await root.getByRole("button", { name: /杜利/ }).first().click();
+  await root.locator(".history-board .history-card").nth(2).click();
+  assert.equal(await root.locator(".history-inspect").textContent(),
+    "8f18974c-eef9-4e82-a2d2-7f4e7c67daf8 · 青铜 · 剧毒"); // Catalog default when no data are available.
   assert.deepEqual(errors, []);
   console.log("History browser tests passed");
 } finally {
