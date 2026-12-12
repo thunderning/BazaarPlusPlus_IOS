@@ -67,17 +67,12 @@ static void listing_orders_ties_and_preserves_unconfirmed_records(void) {
     sqlite3 *db = BPPHistoryOpen(":memory:");
     assert(db);
     assert(BPPHistorySave(db, "open", 1, false, "0", "未确认"));
-    for (int i = 1; i <= 101; ++i) {
-        char id[8];
-        snprintf(id, sizeof(id), "%03d", i);
-        assert(BPPHistorySave(db, id, 3, true, i == 101 ? "2" : "1", "detail"));
-    }
+    assert(BPPHistorySave(db, "b", 3, true, "2", "{}"));
+    assert(BPPHistorySave(db, "a", 3, true, "1", "{}"));
+    assert(BPPHistorySave(db, "A", 4, false, "3", "{}"));
     char *rows = BPPHistoryList(db);
-    assert(rows && !strncmp(rows, "[2,1,", 5) && strlen(rows) == 205 && !strcmp(rows + 202, ",0]"));
+    assert(rows && !strcmp(rows, "[3,2,1,0]"));
     sqlite3_free(rows);
-    char *old = BPPHistoryDetail(db, "001");
-    assert(old);
-    sqlite3_free(old);
     assert(BPPHistoryClear(db));
     rows = BPPHistoryList(db);
     assert(rows && !strcmp(rows, "[]"));
@@ -156,7 +151,7 @@ static void list_exceeds_the_sqlite_single_value_limit(void) {
     for (int i = 0; i < 3000; i++) {
         char key[16];
         snprintf(key, sizeof(key), "%d", i);
-        assert(BPPHistorySave(db, key, i, true, "{\"day\":1}", "{}"));
+        assert(BPPHistorySave(db, key, i, false, "{\"day\":1}", "{}"));
     }
     sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 1024);
     char *rows = BPPHistoryList(db);
@@ -262,7 +257,73 @@ static void interrupted_list_returns_no_partial_json(void) {
     sqlite3_close(db);
 }
 
+static void inserting_settlements_trims_only_older_finished_runs(void) {
+    sqlite3 *db = BPPHistoryOpen(":memory:");
+    assert(db && BPPHistorySave(db, "open", 1, false, "0", "{}"));
+    for (int i = 1; i <= 101; ++i) {
+        char id[8];
+        snprintf(id, sizeof(id), "%03d", i);
+        assert(BPPHistorySave(db, id, 3, true, i == 101 ? "2" : "1", "{}"));
+    }
+    assert(!BPPHistoryDetail(db, "001"));
+    char *rows = BPPHistoryList(db);
+    assert(rows && !strncmp(rows, "[2,1,", 5) && strlen(rows) == 203 && !strcmp(rows + 200, ",0]"));
+    sqlite3_free(rows);
+    sqlite3_close(db);
+}
+
+static void migration_keeps_excess_until_an_update_settles(void) {
+    char path[] = "/tmp/bpp-retention-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    sqlite3 *db = NULL;
+    assert(sqlite3_open(path, &db) == SQLITE_OK);
+    // Seed an over-limit backup before attaching the 0.5.7 triggers.
+    assert(sqlite3_exec(db,
+        "CREATE TABLE runs_v1(id TEXT PRIMARY KEY, seen INTEGER NOT NULL, finished INTEGER NOT NULL,"
+        "summary TEXT NOT NULL, detail TEXT NOT NULL);"
+        "CREATE INDEX recent_v1 ON runs_v1(seen DESC,id DESC);"
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<102) "
+        "INSERT INTO runs_v1 SELECT printf('%03d',i),i,1,'{\"finished\":true}',"
+        "'{ \"extra\": \"旧-'||i||'\" }' FROM n;"
+        "CREATE TRIGGER trim_v1 AFTER INSERT ON runs_v1 WHEN NEW.finished=1 "
+        "BEGIN DELETE FROM runs_v1 WHERE id IN (SELECT id FROM runs_v1 WHERE finished=1 "
+        "ORDER BY seen DESC,id DESC LIMIT -1 OFFSET 100); END;"
+        "CREATE TRIGGER trim_updated_v1 AFTER UPDATE ON runs_v1 WHEN NEW.finished=1 "
+        "BEGIN DELETE FROM runs_v1 WHERE id IN (SELECT id FROM runs_v1 WHERE finished=1 "
+        "ORDER BY seen DESC,id DESC LIMIT -1 OFFSET 100); END;",
+        NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    for (int pass = 0; pass < 2; pass++) {
+        db = BPPHistoryOpen(path);
+        assert(db);
+        assert(BPPHistorySave(db, "open", 0, false, "{}", "{}"));
+        assert(BPPHistorySave(db, "next", pass, false, "{}", "{}"));
+        for (int i = 1; i <= 102; i++) {
+            char key[8], expected[48];
+            snprintf(key, sizeof(key), "%03d", i);
+            snprintf(expected, sizeof(expected), "{ \"extra\": \"旧-%d\" }", i);
+            char *body = BPPHistoryDetail(db, key);
+            assert(body && !strcmp(body, expected));
+            sqlite3_free(body);
+        }
+        sqlite3_close(db);
+    }
+    db = BPPHistoryOpen(path);
+    assert(db && BPPHistorySave(db, "next", 103, true, "{}", "{}"));
+    assert(!BPPHistoryDetail(db, "001") && !BPPHistoryDetail(db, "002") && !BPPHistoryDetail(db, "003"));
+    char *oldest = BPPHistoryDetail(db, "004"), *pending = BPPHistoryDetail(db, "open");
+    assert(oldest && pending);
+    sqlite3_free(oldest);
+    sqlite3_free(pending);
+    sqlite3_close(db);
+    assert(remove(path) == 0);
+}
+
 int main(void) {
+    migration_keeps_excess_until_an_update_settles();
+    inserting_settlements_trims_only_older_finished_runs();
     interrupted_list_returns_no_partial_json();
     interruptions_require_identity_and_forward_progress();
     delayed_rank_refresh_is_conditional();

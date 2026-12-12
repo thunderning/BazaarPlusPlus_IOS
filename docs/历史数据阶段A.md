@@ -22,15 +22,21 @@
 |卡牌 id、instanceId、order、slot、size、tier、enchantment、type、section、state、tags、hiddenTags|P 的 FromCard、FromOpening|BazaarGameClient.Domain.Models.Cards.Card 22512 的 TemplateId、InstanceId.Value (10137)、LeftSocketId、Size、Tier、Type、Section、State、Tags、HiddenTags，ItemCard 22523 的 Enchantment，SkillCard 22525。order 为物品容器顺序。实例串保留大小写，标签不合成|D 覆盖本方物品模板、实例、格位、尺寸、品阶、附魔。其余为 M。无临时内存地址和推算标签|
 |卡牌 attributes、duringCombat|P 快照 Attributes，Android 开场还可合并更新事件|Card.Attributes 逐键取 ECardAttributeType 10142 的有符号或无符号整数。首个有效战斗帧与约 1 秒后仍在同场时的第二帧独立保存双方。含实际读到的 DamageAmount、CooldownMax、Haste、Slow、Freeze、FlatCooldownReduction、Heated 等|D 有本方伤害 15、冷却 7000 样本。临时状态为 M，仅能保留采样点，无法分解光环、来源、持续时间或补齐两帧间变化。只在第二帧出现的资料仅在 duringCombat 内|
 
+### 稳定 ID 复核
+
+Android 的 BazaarPlusPlus.Android/Patches/NetMessageReceivePatch.cs 第 82–87 行把 runInitialized.RunId 传给 RunInitializedObserved，L 以同一服务器 ID 恢复中断。iOS 仅静态找到了 AppState 1401 的 _cachedRunInitialized 和 OnRunInitializedMessage，未找到它与当前 Data.Run 同步更新、清空、重连后复用的时序证据。既有 v10/v12/v13 共 26 份设备文本日志中未找到相应 ID 键。不能用可能残留的初始化缓存认定当前局，也未读取其值。
+
+SystemLoader 3137 的 get_RunToken 返回类型与 CancellationToken 相同，属于异步任务取消令牌。BazaarMatchHistory.MatchId 14080 是历史场次字段，CurrentBoardId、CurrentEncounterId、GameModeId 和 SeedManager 都缺乏稳定且唯一指向整局的证据。不使用账号、棋盘或历史列表拼接身份。
+
 ## 数据边界
 
-Application Support/BazaarPlusPlus/history.sqlite 由串行队列独占。user_version 从 0 原子升级到 2。BEGIN IMMEDIATE 内按原列复制 runs_v1 到 runs_v2，再移除旧表、关联索引和两条自动裁剪触发器，建立 seen DESC、id DESC 索引后提交。失败回滚，下一次打开重试，未知版本拒绝写入。未解析或重写旧 JSON，无法找回升级前已自动删除的数据。降级旧插件不会读新表。
+Application Support/BazaarPlusPlus/history.sqlite 由串行队列独占。user_version 从 0 原子升级到 2。BEGIN IMMEDIATE 内按原列复制 runs_v1 到 runs_v2，再移除旧表、关联索引和两条自动裁剪触发器，建立 seen DESC、id DESC 索引，最后安装 trim_v2 和 trim_updated_v2 再提交。失败回滚，下一次打开重试，未知版本拒绝写入。未解析或重写旧 JSON，无法找回升级前已自动删除的数据。降级旧插件不会读新表。
 
-id 是单局主键，seen 为排序毫秒，finished 为完成标记。summary 保留旧面板字段及 count，detail 保留 latest、battles，新增 schema=2。latest 为最近可用本方采样，战斗 cards 仍表示本方，opponent.cards 独立，duringCombat 结构同当次采样。未来可按 (seen,id) 分页，以局 ID、战斗 ID 关联扩展信息。旧战斗没有 ID，保持原样。未创建附件表、回放、收藏、备注、幽灵或上传逻辑。列表逐行构造，分配或查询失败返回错误，不返回局部结果。当前未分页，超长列表仍有内存开销。原版面板仍提示保留最近 100 局，存储已取消自动清理，提示待界面阶段更正。
+id 是单局主键，seen 为排序毫秒，finished 为完成标记。summary 保留旧面板字段及 count，detail 保留 latest、battles，新增 schema=2。latest 为最近可用本方采样，战斗 cards 仍表示本方，opponent.cards 独立，duringCombat 结构同当次采样。未来可按 (seen,id) 分页，以局 ID、战斗 ID 关联扩展信息。旧战斗没有 ID，保持原样。未创建附件表、回放、收藏、备注、幽灵或上传逻辑。列表逐行构造，分配或查询失败返回错误，不返回局部结果。当前未分页，超长列表仍有内存开销。保留 0.5.7 的最近 100 局已结算记录策略。迁移、重开及写入未完成记录不裁剪。新插入或更新后 finished=1 时（包括更新已完成摘要），按 seen DESC、id DESC 保留最近 100 条已完成记录，未完成记录不受影响。已有候选版 v2 库重开时补装缺失的触发器，不立即删行。
 
 ## 真机验收路径（待授权另行执行）
 
-1. 备份旧库及伴随文件，记录未完成与已完成局的摘要、详情字节。升级后连续启动两次，核对 user_version、行数、逐 ID 原文、排序与旧面板卡牌详情。
+1. 备份旧库及伴随文件，记录未完成与已完成局的摘要、详情字节。升级后连续启动两次，核对 user_version、行数、逐 ID 原文、排序与旧面板卡牌详情。再用超限旧库副本验证未结算写入不裁剪，下一次结算保留最近 100 条已结算及全部未结算记录。
 2. 普通和排位各打一局。记录首帧、进商店、出战前与结算截图时间。离线核对 summary 的日时、模式、英雄、计数、firstRank 和 observedDurationMs。确认结算不重复，比较进入结算及 15 秒后分数，缓存未变时应缺差值。
 3. 连战不同及同英雄对手，含双方技能、同模板不同实例、负数或临时增减益。比对双方格位、附魔、等级、名次与两个时间点的属性。遇到对手迟到或不可见场景核对未串边，缺数据不填默认值。
 4. 覆盖新日过渡、短后台、重连、奖励回放、结算前退出、重启及相同英雄新局。查 UUID 与 battles 数，确保无回放重复和假结算。分离冷启动样本，后续只有得到可归属的只读局 ID 和真机正反例才启用跨进程自动合并。

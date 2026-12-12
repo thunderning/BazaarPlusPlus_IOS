@@ -27,11 +27,23 @@ static bool migrate(sqlite3 *db) {
         "PRAGMA user_version=2;");
 }
 
+// Install only after the copy, including when opening a pre-release v2 database.
+// Creating the triggers never trims existing rows.
+static bool installRetention(sqlite3 *db) {
+    return execute(db,
+        "CREATE TRIGGER IF NOT EXISTS trim_v2 AFTER INSERT ON runs_v2 WHEN NEW.finished=1 "
+        "BEGIN DELETE FROM runs_v2 WHERE id IN (SELECT id FROM runs_v2 WHERE finished=1 "
+        "ORDER BY seen DESC,id DESC LIMIT -1 OFFSET 100); END;"
+        "CREATE TRIGGER IF NOT EXISTS trim_updated_v2 AFTER UPDATE ON runs_v2 WHEN NEW.finished=1 "
+        "BEGIN DELETE FROM runs_v2 WHERE id IN (SELECT id FROM runs_v2 WHERE finished=1 "
+        "ORDER BY seen DESC,id DESC LIMIT -1 OFFSET 100); END;");
+}
+
 sqlite3 *BPPHistoryOpen(const char *path) {
     sqlite3 *db = NULL;
     if (sqlite3_open(path, &db) == SQLITE_OK && sqlite3_busy_timeout(db, 750) == SQLITE_OK &&
         execute(db, "BEGIN IMMEDIATE")) {
-        if (migrate(db) && execute(db, "COMMIT")) return db;
+        if (migrate(db) && installRetention(db) && execute(db, "COMMIT")) return db;
         execute(db, "ROLLBACK");
     }
     sqlite3_close(db);
