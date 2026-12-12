@@ -32,6 +32,7 @@ OBJC_SOURCES = (
     "GameFrameCoordinator.m",
     "GameEncounters.m",
     "History.m",
+    "HistoryArchive.m",
     "HistoryMenu.m",
     "ItemPreviewView.m",
     "CombatStatus.m",

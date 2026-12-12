@@ -9,9 +9,11 @@ bool BPPHistorySave(sqlite3 *db, const char *id, int64_t time, bool finished,
                     const char *summary, const char *detail);
 char *BPPHistoryList(sqlite3 *db);
 // One visible archive per serial connection. Refresh on open, preserve order through writes.
-bool BPPHistoryStartArchive(sqlite3 *db);
-char *BPPHistoryPage(sqlite3 *db, const char *hero, int offset, int limit, int64_t *total);
-char *BPPHistoryHeroes(sqlite3 *db);
+// Return a positive, stable key for a hero, 0 for missing hero, -1 to skip a bad row.
+// The UTF-8 bytes are valid only during this call.
+typedef int (*BPPHistoryHeroKey)(void *context, const char *runID, const char *summary, int bytes);
+bool BPPHistoryStartArchive(sqlite3 *db, BPPHistoryHeroKey key, void *context);
+char *BPPHistoryPage(sqlite3 *db, int hero, int offset, int limit, int64_t *total);
 bool BPPHistoryClear(sqlite3 *db);
 char *BPPHistoryDetail(sqlite3 *db, const char *id);
 // Caller must already have verified identity. Never choose the most recent open row.

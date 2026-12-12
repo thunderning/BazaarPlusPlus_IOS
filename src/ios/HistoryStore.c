@@ -148,36 +148,56 @@ char *BPPHistoryList(sqlite3 *db) {
     return readRows(s);
 }
 
-// Freeze only keys and filter values. Never copy detail blobs or hold a read
-// transaction across taps. CREATE TABLE AS assigns rowids in SELECT order.
-bool BPPHistoryStartArchive(sqlite3 *db) {
-    return execute(db, "DROP TABLE IF EXISTS temp.archive_keys;"
-        "CREATE TEMP TABLE archive_keys AS SELECT id,json_extract(summary,'$.hero') AS hero "
-        "FROM runs_v2 ORDER BY seen DESC,id DESC;");
+// The caller decodes one borrowed summary at a time. Keep just its filter
+// key and run ID in capture order. Never copy detail blobs into the index.
+bool BPPHistoryStartArchive(sqlite3 *db, BPPHistoryHeroKey key, void *context) {
+    if (!key || !execute(db, "SAVEPOINT archive_refresh")) return false;
+    sqlite3_stmt *read = NULL, *insert = NULL;
+    bool ok = execute(db, "DROP TABLE IF EXISTS temp.archive_keys;"
+                          "CREATE TEMP TABLE archive_keys(id TEXT NOT NULL,hero INTEGER NOT NULL)") &&
+        sqlite3_prepare_v2(db, "SELECT id,summary FROM runs_v2 ORDER BY seen DESC,id DESC",
+                           -1, &read, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "INSERT INTO temp.archive_keys VALUES(?,?)", -1, &insert, NULL) == SQLITE_OK;
+    int rc = SQLITE_ERROR;
+    while (ok && (rc = sqlite3_step(read)) == SQLITE_ROW) {
+        const char *runID = (const char *)sqlite3_column_text(read, 0);
+        const char *summary = (const char *)sqlite3_column_text(read, 1);
+        int bytes = sqlite3_column_bytes(read, 1);
+        if (!runID || !summary) {
+            ok = false;
+            break;
+        }
+        if (!*runID || memchr(runID, 0, sqlite3_column_bytes(read, 0))) continue;
+        if (!bytes || memchr(summary, 0, bytes)) continue;
+        int hero = key(context, runID, summary, bytes);
+        if (hero < 0) continue;
+        ok = sqlite3_bind_value(insert, 1, sqlite3_column_value(read, 0)) == SQLITE_OK &&
+             sqlite3_bind_int(insert, 2, hero) == SQLITE_OK &&
+             sqlite3_step(insert) == SQLITE_DONE && sqlite3_reset(insert) == SQLITE_OK;
+    }
+    int readStatus = sqlite3_finalize(read);
+    int writeStatus = sqlite3_finalize(insert);
+    if (ok && rc == SQLITE_DONE && readStatus == SQLITE_OK && writeStatus == SQLITE_OK &&
+        execute(db, "RELEASE archive_refresh")) return true;
+    execute(db, "ROLLBACK TO archive_refresh; RELEASE archive_refresh");
+    return false;
 }
 
-char *BPPHistoryHeroes(sqlite3 *db) {
-    sqlite3_stmt *s = NULL;
-    const char *sql = "SELECT DISTINCT json_quote(hero) FROM temp.archive_keys ORDER BY 1";
-    if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) != SQLITE_OK) return NULL;
-    return readRows(s);
-}
-
-// HistoryQueue serializes writes across both statements. Empty hero selects all runs.
-char *BPPHistoryPage(sqlite3 *db, const char *hero, int offset, int limit, int64_t *total) {
-    if (!hero || !total || offset < 0 || limit < 1 || limit > 100) return NULL;
+// HistoryQueue serializes writes across both statements. Hero 0 selects all runs.
+char *BPPHistoryPage(sqlite3 *db, int hero, int offset, int limit, int64_t *total) {
+    if (hero < 0 || !total || offset < 0 || limit < 1 || limit > 100) return NULL;
     sqlite3_stmt *s = NULL;
     const char *count = "SELECT count(*) FROM temp.archive_keys a JOIN runs_v2 USING(id) "
-                        "WHERE ?1='' OR a.hero=?1";
+                        "WHERE ?1=0 OR a.hero=?1";
     if (sqlite3_prepare_v2(db, count, -1, &s, NULL) != SQLITE_OK ||
-        sqlite3_bind_text(s, 1, hero, -1, SQLITE_STATIC) != SQLITE_OK ||
+        sqlite3_bind_int(s, 1, hero) != SQLITE_OK ||
         sqlite3_step(s) != SQLITE_ROW) goto fail;
     *total = sqlite3_column_int64(s, 0);
     if (sqlite3_finalize(s) != SQLITE_OK) return NULL;
     const char *sql = "SELECT summary FROM temp.archive_keys a JOIN runs_v2 USING(id) "
-                      "WHERE ?1='' OR a.hero=?1 ORDER BY a.rowid LIMIT ?2 OFFSET ?3";
+                      "WHERE ?1=0 OR a.hero=?1 ORDER BY a.rowid LIMIT ?2 OFFSET ?3";
     if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) != SQLITE_OK ||
-        sqlite3_bind_text(s, 1, hero, -1, SQLITE_STATIC) != SQLITE_OK ||
+        sqlite3_bind_int(s, 1, hero) != SQLITE_OK ||
         sqlite3_bind_int(s, 2, limit) != SQLITE_OK ||
         sqlite3_bind_int(s, 3, offset) != SQLITE_OK) goto fail;
     return readRows(s);

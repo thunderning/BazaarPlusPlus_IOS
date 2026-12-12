@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "HistoryState.h"
 #include "HistoryStore.h"
+#include "history_no_json.h"
 #include <unistd.h>
 #include <assert.h>
 #include <stdio.h>
@@ -103,6 +104,16 @@ static void a_reset_score_cannot_settle_the_previous_run(void) {
     assert(BPPHistoryObserve(&state, BPPHistoryEnd, 7, 2) == (BPPHistoryLost | BPPHistoryFinish));
 }
 
+// Fixture decoder for the C store. Production uses NSJSONSerialization.
+static int fixture_hero(void *context, const char *runID, const char *summary, int bytes) {
+    (void)context;
+    assert(runID && bytes > 0);
+    if (summary[0] != '{' || summary[bytes - 1] != '}') return -1;
+    if (strstr(summary, "\"hero\":\"Vanessa\"")) return 1;
+    if (strstr(summary, "\"hero\":\"Dooley\"")) return 2;
+    return 0;
+}
+
 static void migrate_057_and_retry(void) {
     char path[] = "/tmp/bpp-old-XXXXXX";
     int fd = mkstemp(path);
@@ -136,8 +147,8 @@ static void migrate_057_and_retry(void) {
         assert(db);
         char *list = BPPHistoryList(db), *expected = sqlite3_mprintf("[%s]", summary);
         int64_t total;
-        assert(BPPHistoryStartArchive(db));
-        char *page = BPPHistoryPage(db, "Vanessa", 0, 6, &total);
+        assert(BPPHistoryStartArchive(db, fixture_hero, NULL));
+        char *page = BPPHistoryPage(db, 1, 0, 6, &total);
         assert(total == 1 && page && !strcmp(page, expected));
         sqlite3_free(page);
         char *body = BPPHistoryDetail(db, "43038b47-ca68-440a-aec8-b32f7da96cf4");
@@ -333,31 +344,29 @@ static void paged_archive(void) {
     assert(BPPHistorySave(db,"b",7,false,"{\"hero\":\"Dooley\",\"day\":2}","{}"));
     assert(BPPHistorySave(db,"c",8,false,"{\"hero\":\"Vanessa\"}","{}"));
     int64_t total;
-    assert(BPPHistoryStartArchive(db));
-    char *heroes = BPPHistoryHeroes(db);
-    assert(heroes && !strcmp(heroes, "[\"Dooley\",\"Vanessa\"]"));
-    sqlite3_free(heroes);
-    char *page = BPPHistoryPage(db,"Dooley",0,1,&total);
+    assert(BPPHistoryStartArchive(db, fixture_hero, NULL));
+    char *page = BPPHistoryPage(db,2,0,1,&total);
     assert(total == 2 && page && !strcmp(page,"[{\"hero\":\"Dooley\",\"day\":2}]"));
     sqlite3_free(page);
     // A new run and a newer checkpoint should not reorder an open archive.
     assert(BPPHistorySave(db,"d",9,false,"{\"hero\":\"Vanessa\"}","{}"));
     assert(BPPHistorySave(db,"a",10,false,"{\"hero\":\"Dooley\",\"day\":1}","{}"));
-    page = BPPHistoryPage(db,"",2,1,&total);
+    page = BPPHistoryPage(db,0,2,1,&total);
     assert(total == 3 && page && !strcmp(page,"[{\"hero\":\"Dooley\",\"day\":1}]"));
     sqlite3_free(page);
-    page = BPPHistoryPage(db,"' OR 1",0,6,&total);
+    page = BPPHistoryPage(db,3,0,6,&total);
     assert(!total && page && !strcmp(page,"[]"));
     sqlite3_free(page);
-    assert(BPPHistoryStartArchive(db));
-    page = BPPHistoryPage(db,"",0,1,&total);
+    assert(BPPHistoryStartArchive(db, fixture_hero, NULL));
+    page = BPPHistoryPage(db,0,0,1,&total);
     assert(total == 4 && page && !strcmp(page,"[{\"hero\":\"Dooley\",\"day\":1}]"));
     sqlite3_free(page);
-    assert(!BPPHistoryPage(db,"",-1,1,&total));
+    assert(!BPPHistoryPage(db,0,-1,1,&total));
     sqlite3_close(db);
 }
 
 int main(void) {
+    disable_sqlite_json();
     paged_archive();
     migration_keeps_excess_until_an_update_settles();
     inserting_settlements_trims_only_older_finished_runs();
