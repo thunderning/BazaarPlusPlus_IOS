@@ -37,6 +37,19 @@ typedef struct {
     double lastInvRefreshAt;
 } GameFrameScheduler;
 
+typedef struct {
+    double retryAt, shownAt;
+    float alpha;
+    bool shown, consumed;
+} HistoryMenuState;
+
+typedef enum {
+    HistoryMenuHide, HistoryMenuMount, HistoryMenuShow, HistoryMenuOpen, HistoryMenuDiscard
+} HistoryMenuAction;
+
+HistoryMenuAction HistoryMenuStep(HistoryMenuState *state, double now, bool open,
+                                  bool mounted, bool current, bool tapped);
+
 void GameFrameSchedulerInit(GameFrameScheduler *s);
 
 GameFrameTickPlan GameFrameScheduleTick(GameFrameScheduler *s, double now, bool fromCanvas, bool canvasHooked);

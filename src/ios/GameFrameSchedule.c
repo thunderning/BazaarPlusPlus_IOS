@@ -3,6 +3,34 @@
 #include <math.h>
 #include <string.h>
 
+HistoryMenuAction HistoryMenuStep(HistoryMenuState *state, double now, bool open,
+                                  bool mounted, bool current, bool tapped) {
+    if (mounted && !current) {
+        *state = (HistoryMenuState){0};
+        return HistoryMenuDiscard;
+    }
+    if (!open) {
+        *state = (HistoryMenuState){0};
+        return HistoryMenuHide;
+    }
+    if (state->consumed) return HistoryMenuHide;
+    if (mounted) {
+        if (state->shown && tapped) {
+            state->consumed = true;
+            return HistoryMenuOpen;
+        }
+        if (!state->shown) state->shownAt = now;
+        double progress = (now - state->shownAt) / .25;
+        state->alpha = progress >= 1 ? 1 : progress <= 0 ? 0 : (float)progress;
+        state->shown = true;
+        return HistoryMenuShow;
+    }
+    state->shown = false;
+    if (now < state->retryAt) return HistoryMenuHide;
+    state->retryAt = now + .25;
+    return HistoryMenuMount;
+}
+
 void GameFrameSchedulerInit(GameFrameScheduler *s) {
     if (!s) return;
     memset(s, 0, sizeof(*s));

@@ -994,45 +994,6 @@ static NSString *PreviewLanguage(void) {
     return ManagedString(Get(preferences, "get_LanguageCode")) ?: @"";
 }
 
-static NSArray<NSValue *> *SettingsComponents(Object *component, ClassInfo *type) {
-    if (!component || !type) return @[];
-    Object *root = Get(component, "get_gameObject");
-    if (!root) return @[];
-    bool includeInactive = true;
-    void *args[] = {unity.type_get_object(unity.class_get_type(type)), &includeInactive};
-    return CardsIn(Call(Overload(unity.object_get_class(root), "GetComponentsInChildren", 2, 0,
-        FindClass("System", "Type")), root, args, NULL), FindClass("UnityEngine", "Component")) ?: @[];
-}
-
-static Object *SettingsClone(Object *transform, Object *parent) {
-    Object *source = Get(transform, "get_gameObject");
-    if (!source || !parent) return NULL;
-    bool keepWorld = false;
-    void *args[] = {source, parent, &keepWorld};
-    ClassInfo *objectType = FindClass("UnityEngine", "Object");
-    ClassInfo *transformType = FindClass("UnityEngine", "Transform");
-    if (!objectType || !transformType) return NULL;
-    const MethodInfo *instantiate;
-    void *iterator = NULL;
-    while ((instantiate = unity.class_get_methods(objectType, &iterator))) {
-        if (unity.method_get_param_count(instantiate) == 3 &&
-            !strcmp(unity.method_get_name(instantiate), "Instantiate") &&
-            unity.class_from_type(unity.method_get_param(instantiate, 0)) == objectType &&
-            unity.class_from_type(unity.method_get_param(instantiate, 1)) == transformType) break;
-    }
-    Object *clone = Call(instantiate, NULL, args, NULL);
-    bool active = false;
-    SetProperty(clone, "SetActive", &active);
-    return Get(clone, "get_transform");
-}
-
-static void SettingsDestroy(Object *object) {
-    if (!object) return;
-    void *args[] = {object};
-    Call(Overload(FindClass("UnityEngine", "Object"), "DestroyImmediate", 1, 0,
-        FindClass("UnityEngine", "Object")), NULL, args, NULL);
-}
-
 static Object *SettingsChildOf(Object *parent, Object *child) {
     if (!parent) return NULL;
     for (Object *next; child && child != parent; child = next) {
@@ -1155,8 +1116,8 @@ static float SettingsScrollTarget(Object *scroll, Object *section) {
 static void SettingsLabels(Object *root, NSString *text) {
     ClassInfo *localizable = FindClass("TheBazaar.UIScripts", "LocalizableTextComponent") ?:
         FindClass("TheBazaar.Utilities", "LocalizableTextComponent") ?: FindClass("", "LocalizableTextComponent");
-    for (NSValue *entry in SettingsComponents(root, localizable)) SettingsDestroy(entry.pointerValue);
-    for (NSValue *entry in SettingsComponents(root, FindClass("TMPro", "TextMeshProUGUI"))) {
+    for (NSValue *entry in UnityComponentsInChildren(root, localizable)) UnityDestroyImmediate(entry.pointerValue);
+    for (NSValue *entry in UnityComponentsInChildren(root, FindClass("TMPro", "TextMeshProUGUI"))) {
         Object *label = entry.pointerValue;
         SetProperty(label, "set_text", unity.string_new(text.UTF8String));
         Object *fontStyle = Get(label, "get_fontStyle");
@@ -1206,8 +1167,8 @@ static void SettingsLabels(Object *root, NSString *text) {
 }
 
 - (void)prepareManualNavigation:(Object *)nav toggle:(Object *)toggle {
-    Object *background = [SettingsComponents(SettingsFindTransform(nav, "Btn_Bg"), FindClass("UnityEngine.UI", "Image")) firstObject].pointerValue;
-    Object *label = [SettingsComponents(SettingsFindTransform(nav, "Btn_Label"), FindClass("TMPro", "TextMeshProUGUI")) firstObject].pointerValue;
+    Object *background = [UnityComponentsInChildren(SettingsFindTransform(nav, "Btn_Bg"), FindClass("UnityEngine.UI", "Image")) firstObject].pointerValue;
+    Object *label = [UnityComponentsInChildren(SettingsFindTransform(nav, "Btn_Label"), FindClass("TMPro", "TextMeshProUGUI")) firstObject].pointerValue;
     if (background) _navigationBackground = unity.gchandle_new(background, false);
     if (!label) return;
     int32_t colorTint = 1;
@@ -1227,7 +1188,7 @@ static void SettingsLabels(Object *root, NSString *text) {
 - (void)installInDialog:(Object *)dialog {
     ClassInfo *toggleType = FindClass("UnityEngine.UI", "Toggle");
     ClassInfo *spyType = FindClass("TheBazaar.UI.Components", "ScrollSpyController");
-    Object *spy = [SettingsComponents(dialog, spyType) firstObject].pointerValue;
+    Object *spy = [UnityComponentsInChildren(dialog, spyType) firstObject].pointerValue;
     Object *scroll = Field(spy, "_scrollRect");
     Object *content = Get(scroll, "get_content");
     if (!content) {
@@ -1256,27 +1217,27 @@ static void SettingsLabels(Object *root, NSString *text) {
     }
     while (Get(donorRoot, "get_parent") != donorSection) {
         Object *parent = Get(donorRoot, "get_parent");
-        if (SettingsComponents(parent, FindClass("UnityEngine.UI", "Selectable")).count != 1) break;
+        if (UnityComponentsInChildren(parent, FindClass("UnityEngine.UI", "Selectable")).count != 1) break;
         donorRoot = parent;
     }
-    Object *section = SettingsClone(supportSection, content);
-    Object *nav = SettingsClone(navigation, Get(navigation, "get_parent"));
-    Object *navToggle = [SettingsComponents(nav, toggleType) firstObject].pointerValue;
+    Object *section = UnityCloneInactiveTransform(supportSection, content);
+    Object *nav = UnityCloneInactiveTransform(navigation, Get(navigation, "get_parent"));
+    Object *navToggle = [UnityComponentsInChildren(nav, toggleType) firstObject].pointerValue;
     Object *header = SettingsFindTransform(section, "Label_Support");
     if (section && header) {
         int32_t count = BoxedInteger(Get(section, "get_childCount")).intValue;
         for (int32_t i = count - 1; i >= 0; i--) {
             void *args[] = {&i};
             Object *child = Call(Method(unity.object_get_class(section), "GetChild", 1), section, args, NULL);
-            if (child != header) SettingsDestroy(Get(child, "get_gameObject"));
+            if (child != header) UnityDestroyImmediate(Get(child, "get_gameObject"));
         }
     }
-    Object *row = header && navToggle ? SettingsClone(donorRoot, section) : NULL;
-    Object *toggle = [SettingsComponents(row, toggleType) firstObject].pointerValue;
-    Object *combatRow = row ? SettingsClone(donorRoot, section) : NULL;
-    Object *combatToggle = [SettingsComponents(combatRow, toggleType) firstObject].pointerValue;
-    Object *perfHudRow = combatRow ? SettingsClone(donorRoot, section) : NULL;
-    Object *perfHudToggle = [SettingsComponents(perfHudRow, toggleType) firstObject].pointerValue;
+    Object *row = header && navToggle ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
+    Object *toggle = [UnityComponentsInChildren(row, toggleType) firstObject].pointerValue;
+    Object *combatRow = row ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
+    Object *combatToggle = [UnityComponentsInChildren(combatRow, toggleType) firstObject].pointerValue;
+    Object *perfHudRow = combatRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
+    Object *perfHudToggle = [UnityComponentsInChildren(perfHudRow, toggleType) firstObject].pointerValue;
     _previousSetting = EnchantAlways();
     _previousCombatSetting = BPPCombatStatusIsEnabled();
     _previousPerfHudSetting = BPPDebugPerfHUDIsEnabled();
@@ -1287,8 +1248,8 @@ static void SettingsLabels(Object *root, NSString *text) {
     if (navigationFailure || settingFailure || combatFailure || perfHudFailure) {
         [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@ perf=%@",
             navigationFailure ?: @"ready", settingFailure ?: @"ready", combatFailure ?: @"ready", perfHudFailure ?: @"ready"]];
-        SettingsDestroy(Get(nav, "get_gameObject"));
-        SettingsDestroy(Get(section, "get_gameObject"));
+        UnityDestroyImmediate(Get(nav, "get_gameObject"));
+        UnityDestroyImmediate(Get(section, "get_gameObject"));
         return;
     }
     SettingsLabels(header, @"BazaarPlusPlus");
@@ -1311,7 +1272,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     SettingsMoveBefore(nav, mobileNavigation);
     SettingsMoveBefore(section, mobileSection);
     bool active = true;
-    Object *divider = SettingsClone(SettingsFindTransform(content, "Divider_3"), content);
+    Object *divider = UnityCloneInactiveTransform(SettingsFindTransform(content, "Divider_3"), content);
     if (divider) {
         SettingsMoveBefore(divider, mobileSection);
         SetProperty(Get(divider, "get_gameObject"), "SetActive", &active);
@@ -2125,7 +2086,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
     [self showWithAlpha:1];
     for (NSNumber *stored in _masks) {
         GCHandle handle = stored.unsignedLongLongValue;
-        SettingsDestroy(unity.gchandle_get_target(handle));
+        UnityDestroyImmediate(unity.gchandle_get_target(handle));
         unity.gchandle_free(handle);
     }
     if (_controller) unity.gchandle_free(_controller);
@@ -2349,14 +2310,14 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *hider = Get(controller, "get_CanvasHiderComponent");
     NSMutableOrderedSet<NSValue *> *roots = [NSMutableOrderedSet orderedSet];
     [roots addObjectsFromArray:CardsIn(Field(hider, "_canvasReferences"), canvas) ?: @[]];
-    [roots addObjectsFromArray:SettingsComponents(controller, canvas)];
+    [roots addObjectsFromArray:UnityComponentsInChildren(controller, canvas)];
     Object *positioning = Get(controller, "get_PositioningCanvasGroup");
     Object *locked = Get(controller, "get_LockModeCanvasGroup");
     Object *mobileScroll = Get(controller, "get_MobileSecondaryTooltipScrollRect");
     if (positioning) [roots addObject:[NSValue valueWithPointer:positioning]];
     if (locked) [roots addObject:[NSValue valueWithPointer:locked]];
     if (mobileScroll) [roots addObject:[NSValue valueWithPointer:mobileScroll]];
-    for (NSValue *entry in SettingsComponents(controller, groupType)) {
+    for (NSValue *entry in UnityComponentsInChildren(controller, groupType)) {
         if (BoxedTrue(Get(entry.pointerValue, "get_ignoreParentGroups"))) [roots addObject:entry];
     }
     if (!roots.count) [roots addObject:[NSValue valueWithPointer:controller]];
@@ -2373,7 +2334,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         Object *mask = Call(add, gameObject, args, NULL);
         GCHandle handle = mask ? unity.gchandle_new(mask, false) : 0;
         if (handle) [masks addObject:@(handle)];
-        else SettingsDestroy(mask);
+        else UnityDestroyImmediate(mask);
     }
     return masks;
 }

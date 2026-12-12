@@ -103,6 +103,10 @@ NSString *UnityEnumName(Object *value);
 Object *UnityNamedEnum(ClassInfo *enumType, const char *name);
 NSArray<NSValue *> *UnityObjectsInList(Object *list, ClassInfo *elementType);
 
+NSArray<NSValue *> *UnityComponentsInChildren(Object *component, ClassInfo *type);
+Object *UnityCloneInactiveTransform(Object *transform, Object *parent);
+void UnityDestroyImmediate(Object *object);
+
 BOOL UnitySetObjectField(Object *target, const char *name, Object *value);
 BOOL UnityHasGCWriteBarrier(void);
 void UnityGCWriteBarrierSet(Object *object, void **slot, void *value);

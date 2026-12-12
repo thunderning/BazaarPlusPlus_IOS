@@ -303,7 +303,73 @@ static void TestSettingsVaultSpeedAndPreviewGates(void) {
     assert(GameFrameSelectSceneObject(NULL, 0) == NULL);
 }
 
+static void TestHistoryMenuLifecycle(void) {
+    HistoryMenuState state = {0};
+    assert(HistoryMenuStep(&state, 0, false, false, false, false) == HistoryMenuHide);
+    assert(HistoryMenuStep(&state, 1, true, false, false, false) == HistoryMenuMount);
+    // The donor has not been populated yet. Retry with a bounded cadence.
+    assert(HistoryMenuStep(&state, 1.01, true, false, false, false) == HistoryMenuHide);
+    assert(HistoryMenuStep(&state, 1.5, true, false, false, false) == HistoryMenuMount);
+    assert(HistoryMenuStep(&state, 1.6, true, true, true, false) == HistoryMenuShow);
+    assert(state.alpha == 0);
+    assert(HistoryMenuStep(&state, 1.7, true, true, true, false) == HistoryMenuShow);
+    assert(state.alpha > .39 && state.alpha < .41);
+    assert(HistoryMenuStep(&state, 1.76, true, true, true, false) == HistoryMenuShow);
+    assert(state.alpha > .63 && state.alpha < .65);
+    assert(HistoryMenuStep(&state, 1.8, false, true, true, true) == HistoryMenuHide);
+    assert(state.alpha == 0);
+    assert(HistoryMenuStep(&state, 1.9, true, true, true, false) == HistoryMenuShow);
+    assert(HistoryMenuStep(&state, 2.4, true, true, true, false) == HistoryMenuShow);
+    assert(state.alpha == 1);
+    // Controller, pool or parent has changed. Never dispatch a click from the old tile.
+    assert(HistoryMenuStep(&state, 3, true, true, false, true) == HistoryMenuDiscard);
+    assert(HistoryMenuStep(&state, 3.1, true, false, false, false) == HistoryMenuMount);
+}
+
+static void TestHistoryMenuTap(void) {
+    HistoryMenuState state = {0};
+    // A selected donor or a click during close must never open a panel.
+    assert(HistoryMenuStep(&state, 0, true, true, true, true) == HistoryMenuShow);
+    assert(HistoryMenuStep(&state, .1, true, true, true, true) == HistoryMenuOpen);
+    assert(HistoryMenuStep(&state, .2, true, true, true, true) == HistoryMenuHide);
+    assert(HistoryMenuStep(&state, .3, false, true, true, true) == HistoryMenuHide);
+    assert(HistoryMenuStep(&state, .4, true, true, true, false) == HistoryMenuShow);
+    assert(HistoryMenuStep(&state, .5, true, true, true, true) == HistoryMenuOpen);
+}
+
+static void TestHistoryMenuRebuild(void) {
+    HistoryMenuState state = {0};
+    unsigned mounts = 0, opens = 0, discards = 0;
+    unsigned owner = 0;
+    for (unsigned frame = 0; frame < 180; frame++) {
+        unsigned instance = frame < 60 ? 1 : frame < 120 ? 2 : 0;
+        // First controller cycles closed/open. The second replaces it on a tap.
+        bool expanded = instance && (frame < 40 || frame >= 50);
+        bool selected = frame == 60 || frame >= 90;
+        HistoryMenuAction action = HistoryMenuStep(&state, frame / 60., expanded, owner != 0,
+                                                   owner == instance, selected);
+        if (action == HistoryMenuMount) {
+            assert(!owner);
+            owner = instance;
+            mounts++;
+        } else if (action == HistoryMenuDiscard) {
+            assert(owner && owner != instance);
+            owner = 0;
+            discards++;
+        } else if (action == HistoryMenuOpen) {
+            assert(frame == 90);
+            opens++;
+        } else if (!expanded || frame > 90) {
+            assert(action == HistoryMenuHide);
+        }
+    }
+    assert(mounts == 2 && discards == 2 && opens == 1 && !owner);
+}
+
 int main(void) {
+    TestHistoryMenuRebuild();
+    TestHistoryMenuTap();
+    TestHistoryMenuLifecycle();
     TestUnityRuntimeCacheClasses();
     TestUnityRuntimeCacheMethodsAndOverloads();
     TestUnityRuntimeCacheFieldsStaticPropsEnums();

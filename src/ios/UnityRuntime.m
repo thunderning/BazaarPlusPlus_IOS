@@ -479,6 +479,45 @@ NSArray<NSValue *> *UnityObjectsInList(Object *list, ClassInfo *elementType) {
     return objects;
 }
 
+NSArray<NSValue *> *UnityComponentsInChildren(Object *component, ClassInfo *type) {
+    if (!component || !type) return @[];
+    Object *root = Get(component, "get_gameObject");
+    if (!root) return @[];
+    bool includeInactive = true;
+    void *args[] = {unity.type_get_object(unity.class_get_type(type)), &includeInactive};
+    return UnityObjectsInList(Call(Overload(unity.object_get_class(root), "GetComponentsInChildren", 2, 0,
+        FindClass("System", "Type")), root, args, NULL), FindClass("UnityEngine", "Component")) ?: @[];
+}
+
+Object *UnityCloneInactiveTransform(Object *transform, Object *parent) {
+    Object *source = Get(transform, "get_gameObject");
+    if (!source || !parent) return NULL;
+    bool keepWorld = false;
+    void *args[] = {source, parent, &keepWorld};
+    ClassInfo *objectType = FindClass("UnityEngine", "Object");
+    ClassInfo *transformType = FindClass("UnityEngine", "Transform");
+    if (!objectType || !transformType) return NULL;
+    const MethodInfo *instantiate;
+    void *iterator = NULL;
+    while ((instantiate = unity.class_get_methods(objectType, &iterator))) {
+        if (unity.method_get_param_count(instantiate) == 3 &&
+            !strcmp(unity.method_get_name(instantiate), "Instantiate") &&
+            unity.class_from_type(unity.method_get_param(instantiate, 0)) == objectType &&
+            unity.class_from_type(unity.method_get_param(instantiate, 1)) == transformType) break;
+    }
+    Object *clone = Call(instantiate, NULL, args, NULL);
+    bool active = false;
+    UnitySetProperty(clone, "SetActive", &active);
+    return Get(clone, "get_transform");
+}
+
+void UnityDestroyImmediate(Object *object) {
+    if (!object) return;
+    void *args[] = {object};
+    Call(Overload(FindClass("UnityEngine", "Object"), "DestroyImmediate", 1, 0,
+        FindClass("UnityEngine", "Object")), NULL, args, NULL);
+}
+
 BOOL UnitySetObjectField(Object *target, const char *name, Object *value) {
     if (!fnFieldSetValueObject || !target || !name) return NO;
     UnityCachedField info;
