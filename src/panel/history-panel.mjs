@@ -1,5 +1,8 @@
 import { cardArt, createArtCache } from "./card-art.mjs";
-import { enchantmentLabel } from "./catalog-data.mjs";
+import {
+  catalogRevision, enchantmentLabel, projectTemplates, readCurrentCatalog, stripCoreOnlyFields,
+} from "./catalog-data.mjs";
+import { effectLine, showEffects } from "./catalog-panel.mjs";
 import { heroes } from "./ten-win-panel.mjs";
 
 function el(tag, cls, text) {
@@ -16,11 +19,14 @@ function button(text, click, cls = "plate") {
 }
 
 const pageSize = 6;
+const tiers = new Map(Object.entries({
+  Bronze: "青铜", Silver: "白银", Gold: "黄金", Diamond: "钻石", Legendary: "传说",
+}));
 const stamp = value => new Date(value).toLocaleString("zh-CN", {
   month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
 });
 
-export function createHistoryPanel(root, native, sharedCatalog) {
+export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   const content = root.querySelector("#history-content");
   const request = data => globalThis.webkit.messageHandlers.history.postMessage(data);
   let generation = 0;
@@ -50,27 +56,119 @@ export function createHistoryPanel(root, native, sharedCatalog) {
     title.textContent = "历史对局";
     root.classList.remove("show-detail");
   }
-  back.onclick = returnToList;
   const detail = el("section", "history-detail");
   let selection = 0;
   let catalog;
   const art = createArtCache();
 
-  async function definitions() {
-    const shared = sharedCatalog.getAny();
-    if (shared?.rows instanceof Map) return shared;
-    const source = await fetch("catalog.json").then(response => response.json());
-    const rows = new Map(source.cards.map(({ id, name, art, currentArt }) => [id, { name, art, currentArt }]));
+  function snapshotArt(card, def, skill, lazy) {
+    const size = card.size || def.size;
+    const framed = tiers.has(card.tier) && ["Small", "Medium", "Large"].includes(size);
+    // Neither the catalog's starting tier nor its initial damage badge is a recorded value.
+    return cardArt({
+      name: def.name, art: def.art, currentArt: def.currentArt,
+      type: skill ? "Skill" : framed ? "Item" : "Unframed", size, tier: card.tier,
+    }, lazy, art);
+  }
+
+  function dismissCard() {
+    root.classList.remove("inspecting");
+    if (!matchMedia("(max-width: 760px)").matches) returnToList();
+    back.textContent = "返回列表";
+    content.querySelector(".history-inspection")?.remove();
+  }
+  back.onclick = () => root.classList.contains("inspecting") ? dismissCard() : returnToList();
+
+  async function inspectCard(card, def, { labels, previews }, skill) {
+    const view = el("section", "history-inspection");
+    view.setAttribute("aria-label", "卡牌详情");
+    const picture = el("div", "history-picture");
+    const info = el("div", "panel detail-body");
+    const name = def?.name || "未知卡牌";
+    const badges = el("div", "badges");
+    const enchantment = enchantmentLabel(card.enchantment, labels);
+    badges.append(el("span", "", tiers.get(card.tier) ?? "品阶未知"));
+    const tag = el("span", "enchantment-name", enchantment);
+    if (enchantment) badges.append(tag);
+    picture.append(def ? snapshotArt(card, def, skill, false) : el("span", "history-placeholder", "暂无卡图"));
+    picture.append(badges);
+    info.append(el("h2", "", name));
+    if (!def) info.append(el("p", "history-placeholder", card.id));
+    const effects = el("div", "item-effects", "正在读取图鉴…");
+    info.append(el("p", "history-reference", "图鉴参考 · 实战数值可能不同"), effects);
+    view.append(picture, info);
+    view.onclick = event => { if (!info.contains(event.target)) dismissCard(); };
+    back.textContent = "返回阵容";
+    root.classList.add("show-detail", "inspecting");
+    content.append(view);
+
+    if (def && previews) {
+      def = (await previews()).get(card.id);
+      if (!view.isConnected) return;
+    }
+    const base = def?.preview?.find(row => row.tier === card.tier);
+    if (!base) {
+      effects.textContent = "暂无对应品阶的图鉴资料";
+      return;
+    }
+    const recorded = String(card.enchantment ?? "").trim().toLowerCase();
+    const key = Object.keys(def.enchantments ?? {}).find(name => name.toLowerCase() === recorded);
+    const variants = def.enchantments?.[key]?.preview ?? [];
+    // catalog-data.preview collapses identical enchantment effects across all available tiers.
+    const variant = variants.length === 1 ? variants[0] : variants.find(row => row.tier === card.tier);
+    try {
+      const { core } = await getCore();
+      if (!view.isConnected) return;
+      const data = JSON.parse(core.Detail(JSON.stringify({
+        preview: [base], enchantments: variant ? { [key]: [variant] } : {},
+      })));
+      showEffects(effects, data);
+      if (enchantment) {
+        const entry = data.enchantments[0];
+        const heading = el("h3", "enchantment-name", "附魔效果");
+        if (entry) heading.style.color = tag.style.color = entry.color;
+        info.append(heading);
+        if (entry) info.append(...entry.effects.map(text => effectLine(text)));
+        else info.append(el("p", "effect", "暂无对应附魔说明"));
+      }
+    } catch {
+      effects.textContent = "图鉴效果暂不可用";
+    }
+  }
+
+  async function readDefinitions(revision) {
+    let source;
+    if (revision) {
+      const response = await readCurrentCatalog();
+      if (!response.ok || catalogRevision(response) !== revision) return { rows: new Map() };
+      const { templates, translations } = await response.json();
+      source = projectTemplates(templates, translations);
+    } else {
+      source = await fetch("catalog.json").then(response => response.json());
+    }
+    const rows = new Map(source.cards.map(card => [card.id, stripCoreOnlyFields(card)]));
     return { rows, labels: source.labels };
   }
 
-  function renderBattle(target, battle, { rows, labels }, fallback) {
+  function definitions() {
+    const shared = sharedCatalog.getFull();
+    if (shared) return shared;
+    const slim = sharedCatalog.getAny();
+    if (!slim) return readDefinitions().catch(() => ({ rows: new Map() }));
+    // Keep ten-win's slim rows even if their matching local previews cannot be read.
+    let pending;
+    return {
+      ...slim,
+      previews: () => pending ??= readDefinitions(slim.revision).then(data => data.rows).catch(() => new Map()),
+    };
+  }
+
+  function renderBattle(target, battle, defs, fallback) {
     const info = el("div", "history-info", fallback
       ? "没有逐场记录 · 最后一次本方阵容" : "本方阵容");
     const time = battle.time ? stamp(battle.time) : "时间未知";
     info.append(el("small", "", time));
     target.replaceChildren(info);
-    const inspect = el("div", "history-inspect", "点按卡牌查看品阶与附魔");
     for (const [key, label] of [["board", "棋盘"], ["skills", "技能"]]) {
       const cards = battle.cards?.[key];
       target.append(el("h3", "", label));
@@ -82,31 +180,22 @@ export function createHistoryPanel(root, native, sharedCatalog) {
       const skill = key === "skills";
       let cursor = 0;
       for (const card of [...cards].sort((a, b) => (a.slot ?? 99) - (b.slot ?? 99))) {
-        const def = rows.get(card.id);
+        const def = defs.rows.get(card.id);
         const name = def?.name ?? "未知卡牌";
-        const tier = { Bronze: "青铜", Silver: "白银", Gold: "黄金", Diamond: "钻石",
-          Legendary: "传说" }[card.tier] ?? "品阶未知";
-        const item = button("", () => {
-          const enchantment = enchantmentLabel(card.enchantment, labels);
-          inspect.textContent = [def?.name ?? card.id, tier, enchantment].filter(Boolean).join(" · ");
-        }, "history-card");
+        const item = button("", () => inspectCard(card, def, defs, skill), "history-card");
         if (!skill) {
-          const width = { Small: 1, Medium: 2, Large: 3 }[card.size] ?? 1;
+          const width = { Small: 1, Medium: 2, Large: 3 }[card.size || def?.size] ?? 1;
           const start = Number.isInteger(card.slot) && card.slot >= cursor && card.slot < 10 ? card.slot : cursor;
           item.style.gridColumn = (start + 1) + " / span " + width;
           cursor = start + width;
         }
-        if (def && (skill || (card.tier && card.size))) {
-          item.append(cardArt({ ...def, type: skill ? "Skill" : "Item", size: card.size, tier: card.tier }, true, art));
-        } else {
-          item.append(el("span", "history-missing", "?"));
-        }
+        item.append(def ? snapshotArt(card, def, skill, true) : el("span", "history-missing", "?"));
         item.append(el("span", "history-name", name));
         tray.append(item);
       }
       target.append(tray);
     }
-    target.append(inspect, el("p", "history-opponent", "对手数据未采集"));
+    target.append(el("p", "history-opponent", "点按卡牌查看详情 · 对手数据未采集"));
     target.scrollTop = 0;
   }
 
@@ -114,7 +203,7 @@ export function createHistoryPanel(root, native, sharedCatalog) {
     const token = ++selection;
     detail.textContent = "正在读取阵容…";
     try {
-      catalog ??= definitions().catch(() => ({ rows: new Map() }));
+      catalog ??= definitions();
       const [{ battles, latest }, defs] = await Promise.all([request({ action: "detail", id: row.id }), catalog]);
       if (selection !== token) return;
       const timeline = el("div", "history-timeline");
@@ -185,6 +274,7 @@ export function createHistoryPanel(root, native, sharedCatalog) {
 
   async function open() {
     const token = ++generation;
+    dismissCard();
     returnToList();
     root.hidden = false;
     clear.hidden = confirm.hidden = true;
@@ -210,6 +300,7 @@ export function createHistoryPanel(root, native, sharedCatalog) {
   }
 
   function hide() {
+    dismissCard();
     generation++;
     selection++;
     catalog = null;

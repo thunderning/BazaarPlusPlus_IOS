@@ -110,7 +110,7 @@ function rich(text) {
   return fragment;
 }
 
-function effectLine(text, className = "effect") {
+export function effectLine(text, className = "effect") {
   const line = element("p", className);
   line.append(rich(text));
   return line;
@@ -127,7 +127,7 @@ function detailSwitch(title, className, onChange) {
   return toggle;
 }
 
-function showEffects(container, detail) {
+export function showEffects(container, detail) {
   container.replaceChildren();
   if (detail.cooldown) container.append(effectLine(`冷却 ${detail.cooldown} 秒`, "stats"));
   if (detail.ammo) container.append(effectLine(`弹药 ${detail.ammo}`, "stats"));
