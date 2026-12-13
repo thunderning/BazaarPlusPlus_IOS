@@ -32,6 +32,8 @@ OBJC_SOURCES = (
     "GameFrameCoordinator.m",
     "GameEncounters.m",
     "History.m",
+    "ReplayTrace.m",
+    "ReplayCapture.m",
     "HistoryArchive.m",
     "HistoryServices.m",
     "HistoryProbe.m",

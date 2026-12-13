@@ -30,6 +30,9 @@ try {
           await new Promise(resolve => { window.resumeProbe = resolve; });
           return { active: true };
         }
+        if (action === "traceStart") window.tracing = true;
+        if (action === "traceStop") window.tracing = false;
+        if (action.startsWith("trace")) return {active:!!window.tracing, supported:true, log:["已保存"]};
         if (action === "probeStart") window.testing = true;
         if (action === "probeStop" || action === "probeClear") window.testing = false;
         if (action.startsWith("probe")) return {active:!!window.testing};
@@ -94,7 +97,7 @@ try {
             opponent.cards.board[1].instanceId = "x1"; // Other frame has X1. Same slot and template.
             opponent.cards.board[1].attributes = { DamageAmount: -7, AmmoMax: 0 };
             opponent.cards.board[1].state = "<img src=bad>";
-            if (window.late) return { replayBlock: window.block, total: 1, battles: [{ index: 0, favorite: !!window.favorites[id + ":0"], note: window.favorites[id + ":0"]?.note, day, hour: 3, time, result: "win",
+            if (window.late) return { replayBlock: window.block, total: 1, battles: [{ trace:window.traceSample, index: 0, favorite: !!window.favorites[id + ":0"], note: window.favorites[id + ":0"]?.note, day, hour: 3, time, result: "win",
               opponent: { hero: "Mak" }, cards, duringCombat: { time: time + 1000, opponent, cards } }] };
             return { total: 1, battles: [{ id:"battle", index:0, day, hour: 3, time, result: "win", opponent, cards: pair(21,13),
               duringCombat: { time: time + 1500, cards: pair(34,15,{ BuyPrice: 19 }),
@@ -694,7 +697,15 @@ try {
     assert.ok(await action("回放 · 缺少素材" + suffix).isDisabled(), entry);
     assert.ok(await action("收藏本场").isVisible());
   }
-  await page.evaluate(() => { window.block = "missing"; });
+  await page.evaluate(() => {
+    window.hidePanels();
+    window.block = "missing";
+    window.traceSample = {frames:123,events:321};
+    return window.openHistory({ nativeClose:true });
+  });
+  await dooley.click();
+  assert.ok(await action("仅采录 · 123 帧 321 条 · 不可播放").isDisabled());
+  await page.evaluate(() => { window.traceSample = undefined; });
   await action("收藏本场").click();
   await action("备注").click();
   const editor = root.getByRole("textbox");
@@ -788,6 +799,14 @@ try {
   assert.equal(await root.locator("input, textarea").count(), 0);
   await page.setViewportSize({width:932,height:430});
   await page.screenshot({path:join(output,"services.png")});
+  await action("回放采录").click();
+  await action("开始采录").click();
+  await action("停止采录").waitFor();
+  await root.getByText("已保存", {exact:true}).waitFor();
+  await page.screenshot({path:join(output,"trace.png")});
+  await action("停止采录").click();
+  await action("开始采录").waitFor();
+  await action("返回更多").click();
   await action("只读取证").click();
   await root.getByText(/跨重启/).first().waitFor();
   await action("开始取证").click();

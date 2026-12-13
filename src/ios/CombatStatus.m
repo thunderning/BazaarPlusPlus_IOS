@@ -912,3 +912,7 @@ void BPPCombatStatusTick(BOOL background, BOOL hasPopup, BOOL inspecting, BOOL c
                               changing:changing endOfRun:endOfRun inRun:inRun
                               isReplay:isReplay isInCombat:isInCombat now:now];
 }
+
+Object *BPPCombatBoard(NSTimeInterval now) {
+    return [SharedController() resolveBoardManager:now];
+}

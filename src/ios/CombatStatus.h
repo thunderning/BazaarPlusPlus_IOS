@@ -1,5 +1,8 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import "UnityRuntime.h"
+
+Object *BPPCombatBoard(NSTimeInterval now);
 
 extern NSNotificationName const BPPCombatClockChanged;
 

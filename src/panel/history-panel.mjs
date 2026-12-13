@@ -134,7 +134,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     if (note != null) input.focus();
     else cancel.focus();
   }
-  clear.onclick = () => dialog("清除本机所有账号的历史对局？收藏和备注会保留。此操作无法撤销。",
+  clear.onclick = () => dialog("清除本机所有账号的历史对局和采录事件？收藏和备注会保留。此操作无法撤销。",
     "确认清除", { action: "clear" }, open);
 
   function actions(row, battle, entry, info, fallback) {
@@ -145,7 +145,10 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     if (!fallback) {
       const key = { id: row.id, index: battle.index };
       const reason = { active: "对局中", transition: "场景未就绪", postcombat: "战后界面", replaying: "战后回放中" }[row.replayBlock];
-      const replay = button("回放 · 缺少素材" + (reason ? " · " + reason : ""));
+      const trace = !favorites && battle.trace;
+      const replay = button(trace
+        ? `仅采录 · ${trace.frames} 帧 ${trace.events} 条 · 不可播放`
+        : "回放 · 缺少素材" + (reason ? " · " + reason : ""));
       replay.disabled = true;
       const label = entry.querySelector("span");
       const mark = () => {
@@ -198,7 +201,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     function deleteButton() {
       const remove = button(row.current ? "当前局不可删" : "删除本局", () =>
         dialog("删除 " + (heroes[row.hero] ?? row.hero ?? "") + " " + stamp(row.time) +
-          " 的整局和所有场次？收藏会保留，删除无法撤销。", "确认删除", { action: "delete", id: row.id }, refresh));
+          " 的整局、所有场次和采录事件？收藏会保留，删除无法撤销。", "确认删除", { action: "delete", id: row.id }, refresh));
       remove.disabled = !!row.current;
       return remove;
     }
@@ -586,11 +589,39 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     }
   }
 
+  async function traceTest(select, action = "traceStatus") {
+    const token = switchSection("回放采录 · 仅本机");
+    const box = el("section", "history-services");
+    const top = el("div", "history-service-line");
+    top.append(el("h2", "", "回放采录测试"), button("返回更多", () => services(select)));
+    const status = el("p", "", "正在读取状态…");
+    box.append(top, status);
+    content.replaceChildren(box);
+    try {
+      const { active, supported, log } = await request({action});
+      if (token !== generation) return;
+      status.textContent = !supported ? "仅支持游戏 1.0.10 (13334)" :
+        active ? "采录中 · 最多 6 小时，重启停止" : "采录已关闭";
+      if (!supported) return;
+      const controls = el("div", "history-service-line");
+      controls.append(button(active ? "停止采录" : "开始采录",
+        () => traceTest(select, active ? "traceStop" : "traceStart")),
+        button("刷新", () => traceTest(select)));
+      box.append(controls,
+        el("p", "", "在开局前开启，连续完成两场 PvP 后回大厅查看原对局。仅保存帧序、事件类型和生命变化，暂不能播放。"),
+        el("p", "", "事件随原对局删除，收藏不另存。下方仅显示本次测试最近 12 条状态，重启清空。"));
+      if (log.length) box.append(el("p", "", log.join(" → ")));
+    } catch {
+      if (generation === token) status.textContent = "无法读取采录状态，请返回重试";
+    }
+  }
+
   async function services(select) {
     const token = switchSection("账号与数据共享");
     const box = el("section", "history-services");
     const top = el("div", "history-service-line");
-    top.append(el("h2", "", "更多"), button("只读取证", () => probe(select)),
+    top.append(el("h2", "", "更多"), button("回放采录", () => traceTest(select)),
+      button("只读取证", () => probe(select)),
       button("返回对局", () => archive(select)));
     const health = el("p", "", "正在检查本地数据库…");
     box.append(top, health);
