@@ -30,6 +30,7 @@ try {
           await new Promise(resolve => { window.resumeProbe = resolve; });
           return { active: true };
         }
+        if (action === "traceRecent") return [{time:1783803000000,frames:89,events:45},{time:1783801000000,frames:57,events:22}];
         if (action === "traceStart") window.tracing = true;
         if (action === "traceStop") window.tracing = false;
         if (action.startsWith("trace")) return {active:!!window.tracing, supported:true, log:["已保存"]};
@@ -79,6 +80,14 @@ try {
             skills: [{ id: "0012231c-bc8a-4367-a652-378440652e11", tier: "Gold" }],
           };
           const { day, time } = window.runs.find(run => run.id === id);
+          if (window.turret) {
+            const board = [{ id:"c984adcc-6a42-4b0b-a964-fd64fd2fdaa7", tier:"Bronze", size:"Medium",
+              instanceId:"turret", attributes:{CooldownMax:7000} }];
+            return { total:1, battles:[{id:"sample", index:0, day, hour:2, time, result:"loss",
+              cards:{board,skills:[]}, trace:{frames:89,events:45},
+              opponent:{hero:"Common",rank:"Silver",division:2,rating:1234,cards:{board:[],skills:[]}},
+              duringCombat:{time:time+1000,cards:{board,skills:[]},opponent:window.noPlayer ? undefined : {hero:"Mak",cards:{board}}} }] };
+          }
           if (window.duel) {
             const pair = (damage, poison, attributes) => ({
               board: cards.board.map((c, index) => ({ ...c, instanceId: "X" + index,
@@ -86,7 +95,7 @@ try {
               skills: [{ ...cards.skills[0], instanceId: "S" + poison, attributes: { PoisonApplyAmount: poison } }],
             });
             // Dense small item on a 932x430 phone. Synthetic stats, including zeroes and raw fields.
-            const opponent = { name: "夜航", hero: "Mak", rank: "Silver", division: 1, cards: pair(81,17) };
+            const opponent = { name: "夜航", hero: "Mak", rankSource:"simOpponent", rank: "Silver", division: 1, rating:1200, cards: pair(81,17) };
             opponent.cards.board[3] = {
               id: "d5110378-323c-4af3-93e5-dca3451b3ea8", size: "Small", tier: "Silver", slot: 4,
               state: "Alive", instanceId: "different",
@@ -189,6 +198,34 @@ try {
   await root.getByText("未确认结束 · 独立分段").waitFor();
   await page.screenshot({ path: join(output, "segments.png") });
 
+  await page.evaluate(() => {
+    window.turret = true;
+    Object.assign(window.runs[0], {mode:"Unranked", firstRank:{rank:"123456789",division:123456,rating:42}});
+    Object.assign(window.runs[1], {mode:"Ranked", firstRank:{rank:"Silver",division:4,rating:100}});
+    Object.assign(window.runs[2], {mode:"Ranked", firstRank:{source:"rankResponse",rank:"Gold",division:999999,rating:999999}});
+    return window.openHistory({nativeClose:true});
+  });
+  const turret = root.locator(".history-inspection");
+  await root.locator(".history-side").first().getByText("空中炮塔").waitFor();
+  assert.doesNotMatch(await root.innerText(), /Common|帧|不可播放|123456|999999|白银|黄金|积分变化|评分/);
+  await root.getByRole("button",{name:"开场",exact:true}).click();
+  await root.getByText("对手阵容未确认").waitFor();
+  await root.getByText("技能为空").waitFor();
+  assert.ok(await root.locator(".history-info").evaluate(n => n.scrollWidth <= n.clientWidth));
+  await page.screenshot({path:join(output,"history-clean.png")});
+  await root.getByText("空中炮塔").click();
+  await turret.getByText("此物品的冷却时间缩短1秒").waitFor();
+  await turret.getByText("冷却 7 秒",{exact:true}).waitFor();
+  assert.equal(await turret.getByText("造成15伤害").count(),1);
+  assert.doesNotMatch(await turret.innerText(), /1000秒|实录 ·|按实录生成/);
+  await page.evaluate(() => Promise.all([...document.querySelectorAll(".history-inspection img")].map(img => img.decode())));
+  await page.screenshot({path:join(output,"turret.png")});
+  await dismissInspection();
+  await page.evaluate(() => { window.noPlayer = true; return window.openHistory({nativeClose:true}); });
+  await root.getByText("未识别玩家英雄").waitFor();
+  assert.doesNotMatch(await root.innerText(), /Common|白银|1234|帧|不可播放/);
+  await page.evaluate(() => { delete window.turret; delete window.noPlayer; });
+
   // IMG_2554/2555: portable stove, Bronze, 4 s, no ammo. Only UIKit owns ×.
   await page.evaluate(() => {
     window.testCards = { board: [{ id: "92f76490-4845-4d72-a610-7b676821fca9", tier: "Bronze",
@@ -202,7 +239,7 @@ try {
   await stove.getByText("减速一件物品1秒").waitFor();
   assert.deepEqual(await stove.locator("button").allTextContents(), []);
   assert.doesNotMatch(await stove.textContent(), /实录属性|未标单位|Alive|弹药|Heated|Chilled/);
-  await stove.getByText("实录 · 冷却 4 秒", { exact: true }).waitFor();
+  await stove.getByText("冷却 4 秒", { exact: true }).waitFor();
   const phone = await page.context().newCDPSession(page);
   await phone.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59, bottom: 21 } });
   assert.deepEqual(await closeSlot(), { ...ready, x: 829 });
@@ -241,7 +278,7 @@ try {
     delete window.testCards;
     window.runs = Array.from({ length: 8 }, (_, i) => ({
       id: String(i), time: 1783803000000 - i * 3600000, hero: i % 2 ? "Dooley" : "Vanessa",
-      mode: "Ranked", firstRank: { rank: "Gold", division: 2 }, ratingDelta: 12, observedDurationMs: 125000,
+      mode: "Ranked", firstRank: { source:"rankResponse", rank: "Gold", division: 2, rating:1200,season:1 }, endRank:{source:"rankResponse",rank:"Gold",division:2,rating:1212,season:1}, ratingDelta: 12, observedDurationMs: 125000,
       day: 12 - i, finished: i !== 1, wins: 10 - i, losses: 2, count: i === 1 ? 0 : 2,
     }));
     return window.openHistory();
@@ -520,7 +557,7 @@ try {
   await page.evaluate(() => {
     window.trimMemory("lobby");
     Object.assign(window.runs[0], { id: "2", mode: "Ranked", observedDurationMs: 1337000,
-      firstRank: { rank: "Gold", division: 2 }, ratingDelta: 12, wins: 4, losses: 1 });
+      firstRank: { source:"rankResponse", rank: "Gold", division: 2, rating:1200,season:1 }, endRank:{source:"rankResponse",rank:"Gold",division:2,rating:1212,season:1}, ratingDelta: 12, wins: 4, losses: 1 });
     window.duel = true;
     return window.openHistory({ nativeClose: true });
   });
@@ -554,6 +591,7 @@ try {
     time:1783803000000, side:"opponent", zone:"board", position:3, instance:"different",
     template:"d5110378-323c-4af3-93e5-dca3451b3ea8",
   });
+  assert.match(await inspection.locator(".history-reference").innerText(), /根据本场记录生成/);
   await page.screenshot({ path: join(output, "tooltip-mock.png") });
   await dismissInspection();
   await page.evaluate(() => { window.holdTooltip = true; });
@@ -610,7 +648,7 @@ try {
   const mainEffect = await inspection.getByText(/触发减速时/).boundingBox();
   assert.ok(mainEffect.y + mainEffect.height <= 430, "Main description below the fold");
   assert.doesNotMatch(await inspection.textContent(), /Alive|伤害 32|实录属性|BuyPrice|未标单位/);
-  await inspection.getByText(/实录.*冷却 9 秒.*弹药上限 2/).waitFor();
+  await inspection.getByText(/冷却 9 秒.*弹药上限 2/).waitFor();
   await dismissInspection();
   for (const side of [enemy, player]) {
     for (const area of ["skills", "board"]) {
@@ -662,10 +700,10 @@ try {
   await inspection.getByText("弹药 1").waitFor();
   await inspection.getByText("造成3灼烧").waitFor();
   assert.doesNotMatch(await inspection.innerText(), /冷却 3 秒|造成99灼烧/);
-  await inspection.getByText("实录 · 冷却 2.5 秒", { exact: true }).waitFor();
+  await inspection.locator(".detail-body:not([hidden])").getByText("冷却 2.5 秒", { exact: true }).waitFor();
   await inspection.getByRole("button", { name: /实录/ }).click();
   await inspection.getByText("加速 1700").waitFor();
-  await inspection.getByText("冷却 2.5 秒", { exact: true }).waitFor();
+  await inspection.locator(".detail-body:not([hidden])").getByText("冷却 2.5 秒", { exact: true }).waitFor();
   assert.doesNotMatch(await inspection.innerText(), /造成3灼烧/);
   await inspection.locator('.history-stats img[src$="tooltip-Haste.webp"]').waitFor();
   await page.screenshot({ path: join(output, "recorded.png") });
@@ -694,7 +732,7 @@ try {
       return window.openHistory({ nativeClose: true });
     }, block);
     await dooley.click();
-    assert.ok(await action("回放 · 缺少素材" + suffix).isDisabled(), entry);
+    assert.equal(await root.locator(".history-actions").getByRole("button",{name:/回放|采录/}).count(),0,entry+suffix);
     assert.ok(await action("收藏本场").isVisible());
   }
   await page.evaluate(() => {
@@ -704,7 +742,8 @@ try {
     return window.openHistory({ nativeClose:true });
   });
   await dooley.click();
-  assert.ok(await action("仅采录 · 123 帧 321 条 · 不可播放").isDisabled());
+  await action("收藏本场").waitFor();
+  assert.doesNotMatch(await root.innerText(), /123 帧|321 条|不可播放/);
   await page.evaluate(() => { window.traceSample = undefined; });
   await action("收藏本场").click();
   await action("备注").click();
@@ -800,6 +839,8 @@ try {
   await page.setViewportSize({width:932,height:430});
   await page.screenshot({path:join(output,"services.png")});
   await action("回放采录").click();
+  await root.getByText(/89 帧.*45 条/).waitFor();
+  await root.getByText(/57 帧.*22 条/).waitFor();
   await action("开始采录").click();
   await action("停止采录").waitFor();
   await root.getByText("已保存", {exact:true}).waitFor();

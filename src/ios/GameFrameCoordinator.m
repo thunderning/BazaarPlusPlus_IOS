@@ -640,7 +640,6 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         .blocked = !snapshot.appState || snapshot.changing || snapshot.endOfRun ||
             snapshot.inspecting || [CoreWebHost sharedHost].isAnyPanelVisible,
     };
-    snapshot.historySettingsEnabled = HistoryPath(access) == HistorySettings;
     if (!access.inRun && _fightHistoryDialog) {
         unity.gchandle_free(_fightHistoryDialog);
         _fightHistoryDialog = 0;

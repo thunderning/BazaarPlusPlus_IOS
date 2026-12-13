@@ -5,7 +5,7 @@
 
 HistoryEntry HistoryPath(HistoryAccess access) {
     if (access.blocked || access.playing) return HistoryUnavailable;
-    if (access.settingsOpen) return HistorySettings;
+    if (access.settingsOpen) return HistoryUnavailable;
     return access.inRun && access.fightMenuOpen ? HistoryFightMenu : HistoryUnavailable;
 }
 

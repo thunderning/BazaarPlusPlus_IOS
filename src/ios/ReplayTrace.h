@@ -14,3 +14,5 @@ BOOL BPPTraceSave(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
                   unsigned frames, BOOL won, NSData *events);
 NSData *BPPTraceLoad(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
                      BOOL won, unsigned *frames);
+// Explicit diagnostics only. No event payload or identifiers cross the bridge.
+NSArray *BPPTraceRecent(sqlite3 *db);

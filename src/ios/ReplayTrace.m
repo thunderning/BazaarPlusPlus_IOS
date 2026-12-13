@@ -93,3 +93,47 @@ NSData *BPPTraceLoad(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
     if (frames) *frames = h.frames;
     return events;
 }
+
+// Read the most recent inserts on demand, even after a restart. Recheck the
+// original battle before reporting anything from a trace. One serial reader.
+NSArray *BPPTraceRecent(sqlite3 *db) {
+    sqlite3_stmt *s = NULL;
+    if (!db || sqlite3_prepare_v2(db,
+        "SELECT t.run,t.battle,r.detail FROM replay_trace t JOIN runs_v2 r ON r.id=t.run "
+        "WHERE length(t.run)=36 AND length(t.battle)=36 ORDER BY t.rowid DESC LIMIT 6",
+        -1,&s,NULL)!=SQLITE_OK) return nil;
+    NSMutableArray *rows = [NSMutableArray array];
+    int step;
+    while ((step=sqlite3_step(s))==SQLITE_ROW) {
+        @autoreleasepool {
+            const char *owner = (const char *)sqlite3_column_text(s,0);
+            const char *key = (const char *)sqlite3_column_text(s,1);
+            const void *raw = sqlite3_column_blob(s,2);
+            int bytes = sqlite3_column_bytes(s,2);
+            if (!owner || !key || !raw || bytes<=0 || bytes>16*1024*1024) continue;
+            NSString *run = [NSString stringWithUTF8String:owner];
+            NSString *battle = [NSString stringWithUTF8String:key];
+            NSData *json = [NSData dataWithBytes:raw length:bytes];
+            id body = [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL];
+            if (![body isKindOfClass:NSDictionary.class]) continue;
+            NSArray *all = [body objectForKey:@"battles"];
+            if (![all isKindOfClass:NSArray.class]) continue;
+            NSDictionary *match = nil;
+            for (id row in all) {
+                if (![row isKindOfClass:NSDictionary.class] || ![battle isEqual:[row objectForKey:@"id"]]) continue;
+                if (match) { match = nil; break; }
+                match = row;
+            }
+            NSNumber *time = [match objectForKey:@"time"];
+            NSString *result = [match objectForKey:@"result"];
+            BOOL won = [result isEqual:@"win"];
+            if ((!won && ![result isEqual:@"loss"]) || ![time isKindOfClass:NSNumber.class] ||
+                ![time isEqual:@(time.longLongValue)] || time.longLongValue>8640000000000000LL) continue;
+            unsigned count = 0;
+            NSData *events = BPPTraceLoad(db,run,battle,time.longLongValue,won,&count);
+            if (events) [rows addObject:@{@"time":time,@"frames":@(count),
+                                         @"events":@(events.length/sizeof(BPPTraceEvent))}];
+        }
+    }
+    return sqlite3_finalize(s)==SQLITE_OK && step==SQLITE_DONE ? [rows copy] : nil;
+}

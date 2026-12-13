@@ -19,6 +19,10 @@ function button(text, click, cls = "plate") {
 }
 
 const pageSize = 6;
+const heroName = key => typeof key === "string" && Object.prototype.hasOwnProperty.call(heroes, key) ? heroes[key] : null;
+const hasCards = sample => [sample?.cards?.board, sample?.cards?.skills].some(cards => Array.isArray(cards) && cards.length);
+const opponentName = sample => heroName(sample?.hero) && typeof sample.name === "string" ? sample.name.trim() : "";
+const bounded = (number, min, max) => Number.isInteger(number) && number >= min && number <= max;
 const tiers = new Map(Object.entries({
   Bronze: "青铜", Silver: "白银", Gold: "黄金", Diamond: "钻石", Legendary: "传说",
 }));
@@ -40,7 +44,7 @@ function recordedStats(info, card, source) {
   for (const [key, label] of statNames) {
     const value = values[key];
     if (!Number.isSafeInteger(value)) continue;
-    const display = key === "CooldownMax" ? value / 1000 + " 秒" : value;
+    const display = key === "CooldownMax" || key === "FlatCooldownReduction" ? value / 1000 + " 秒" : value;
     stats.append(effectLine(label + " " + display, "history-value"));
   }
   if (card.state) stats.append(el("p", "history-value", "状态 " + card.state));
@@ -144,12 +148,6 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     info.append(group);
     if (!fallback) {
       const key = { id: row.id, index: battle.index };
-      const reason = { active: "对局中", transition: "场景未就绪", postcombat: "战后界面", replaying: "战后回放中" }[row.replayBlock];
-      const trace = !favorites && battle.trace;
-      const replay = button(trace
-        ? `仅采录 · ${trace.frames} 帧 ${trace.events} 条 · 不可播放`
-        : "回放 · 缺少素材" + (reason ? " · " + reason : ""));
-      replay.disabled = true;
       const label = entry.querySelector("span");
       const mark = () => {
         group.replaceChildren();
@@ -191,7 +189,6 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
           });
           group.append(add);
         }
-        group.append(replay);
         if (!favorites) group.append(remove);
       };
       const remove = deleteButton();
@@ -200,7 +197,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
 
     function deleteButton() {
       const remove = button(row.current ? "当前局不可删" : "删除本局", () =>
-        dialog("删除 " + (heroes[row.hero] ?? row.hero ?? "") + " " + stamp(row.time) +
+        dialog("删除 " + (heroName(row.hero) ?? "未知英雄") + " " + stamp(row.time) +
           " 的整局、所有场次和采录事件？收藏会保留，删除无法撤销。", "确认删除", { action: "delete", id: row.id }, refresh));
       remove.disabled = !!row.current;
       return remove;
@@ -288,7 +285,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const known = [];
     if (hasCooldown && cooldown) known.push("冷却 " + cooldown / 1000 + " 秒");
     if (hasAmmo && ammo) known.push("弹药上限 " + ammo);
-    if (known.length) info.append(effectLine("实录 · " + known.join(" · "), "history-maxima"));
+    if (known.length) info.append(effectLine(known.join(" · "), "history-maxima"));
     info.append(effects, extra, reference);
     const tag = el("h3", "enchantment-name", enchantment);
     if (enchantment) extra.append(tag);
@@ -316,7 +313,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
           const lines = text.trim().split(/\r?\n/).filter(Boolean).map(line => effectLine(line));
           if (lines.some(line => line.textContent.trim() || line.querySelector("img"))) {
             effects.replaceChildren(...lines);
-            reference.lastChild.textContent = "按实录生成 · 未采集的对局效果可能不同";
+            reference.lastChild.textContent = "根据本场记录生成";
             return;
           }
         }
@@ -415,19 +412,25 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       target.scrollTop = 0;
     }
     // Never join cards across frames by slot, template or array position.
-    if (!battle.opponent?.cards && later?.opponent?.cards && later.cards) render(later, "战斗中");
+    if (!hasCards(battle.opponent) && hasCards(later?.opponent) && later.cards) render(later, "战斗中");
     else render(battle, fallback ? "最后采样" : "开场");
   }
 
   function renderSide(target, sample, defs, side, phase, other, identity) {
     const section = el("section", "history-side");
     const header = el("div", "history-side-head");
-    const label = side + " · " + (sample.name || "阵容");
+    const opponent = identity.side === "opponent";
+    const label = side + " · " + (opponentName(sample) || "阵容");
     header.append(el("h3", "", label));
     const attrs = sample.attributes;
-    if (attrs?.HealthMax != null) header.append(el("small", "", "生命上限 " + attrs.HealthMax));
+    if ((!opponent || heroName(sample.hero)) && Number.isSafeInteger(attrs?.HealthMax) && attrs.HealthMax > 0)
+      header.append(el("small", "", "生命上限 " + attrs.HealthMax));
     section.append(header);
     target.append(section);
+    if (opponent && !heroName(sample.hero) && !hasCards(sample)) {
+      section.append(el("p", "history-placeholder", sample.cards ? "对手阵容未确认" : "对手阵容未采集"));
+      return;
+    }
     for (const [key, label] of [["board", "棋盘"], ["skills", "技能"]]) {
       const cards = sample.cards?.[key];
       const area = key === "skills" ? header : section;
@@ -490,12 +493,11 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     detail.textContent = "正在读取阵容…";
     try {
       catalog ??= definitions();
-      const [{ battles, latest, total, replayBlock }, defs] = await Promise.all([
+      const [{ battles, latest, total }, defs] = await Promise.all([
         view.favorites ? { battles: [{ ...row.battle, index: row.index, favorite: true, note: row.note }],
           total: 1 } : request({ action: "detail", id: row.id, offset, limit: pageSize }), catalog,
       ]);
       if (selection !== token) return;
-      if (!view.favorites) row.replayBlock = replayBlock;
       if (offset && !battles.length) return show(row);
       const column = el("div", "history-column");
       const timeline = el("div", "history-timeline");
@@ -512,12 +514,12 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         const opening = battle.opponent;
         const later = battle.duringCombat?.opponent;
         // The profile may arrive after the first frame. Keep rank and name from one sample.
-        const opponent = !opening || (!opening.name && later?.name && opening.hero === later.hero)
-          ? later : opening;
+        const opponent = !opening || (!heroName(opening.hero) && heroName(later?.hero)) ||
+          (!opponentName(opening) && opponentName(later) && opening.hero === later.hero) ? later : opening;
         entry.append(el("span", "", (battle.favorite ? "★ " : "") + "第 " + (battle.day ?? "?") + " 天 · " + (battle.hour ?? "?") + " 时"),
-          el("strong", battle.result, result), el("span", "", opponent?.name || "未知对手"),
-          el("small", "", heroes[opponent?.hero] ?? opponent?.hero ?? "英雄未知"),
-          el("small", "", rankText(opponent)));
+          el("strong", battle.result, result), el("span", "", opponentName(opponent) || "未知对手"),
+          el("small", "", heroName(opponent?.hero) ?? (opponent?.hero === "Common" ? "未识别玩家英雄" : "英雄未知")),
+          el("small", "", heroName(opponent?.hero) ? rankText(opponent, "simOpponent") : ""));
         timeline.append(entry);
       }
       if (battles.length) timeline.firstElementChild.click();
@@ -527,20 +529,30 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     }
   }
 
-  function rankText(value) {
-    return [tiers.get(value?.rank) ?? value?.rank ?? "段位未知", value?.division, value?.rating]
-      .filter(v => v != null).join(" ");
+  function rankText(value, source) {
+    if (!value || !source || (source === "rankResponse" ? value.source !== source ||
+        !bounded(value.season, 1, 9999) : value.rankSource !== source) ||
+        !tiers.has(value.rank) || !bounded(value.division, 0, 5) ||
+        !bounded(value.rating, 1, 9999)) return "";
+    return tiers.get(value.rank) + (value.division ? " " + value.division : "") + " · 评分 " + value.rating;
   }
 
   function runSummary(row) {
     const seconds = Math.floor(row.observedDurationMs / 1000);
     const duration = Number.isFinite(row.observedDurationMs) && seconds >= 0
       ? "观测 " + Math.floor(seconds / 60) + "分" + String(seconds % 60).padStart(2, "0") + "秒" : "时长未知";
-    const mode = { Ranked: "排位", Unranked: "普通" }[row.mode] ?? row.mode ?? "模式未知";
-    const delta = Number.isFinite(row.ratingDelta)
-      ? (row.ratingDelta > 0 ? "+" : "") + row.ratingDelta : "未知";
-    return [el("small", "history-meta", mode + " · " + duration),
-      el("small", "history-meta", rankText(row.endRank ?? row.firstRank) + " · 积分变化 " + delta)];
+    const mode = row.mode === "Ranked" ? "排位" : row.mode === "Unranked" ? "普通" : "模式未知";
+    const lines = [el("small", "history-meta", mode + " · " + duration)];
+    if (row.mode !== "Ranked") return lines;
+    const before = rankText(row.firstRank, "rankResponse");
+    const after = row.finished && rankText(row.endRank, "rankResponse");
+    let text = after || before || "段位未知";
+    if (before && after && row.ratingDelta !== 0 && row.firstRank.season === row.endRank.season &&
+        row.ratingDelta === row.endRank.rating - row.firstRank.rating) {
+      text += " (" + (row.ratingDelta > 0 ? "+" : "") + row.ratingDelta + ")";
+    }
+    lines.push(el("small", "history-meta", text));
+    return lines;
   }
 
   function tabs(select, section) {
@@ -608,9 +620,20 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         () => traceTest(select, active ? "traceStop" : "traceStart")),
         button("刷新", () => traceTest(select)));
       box.append(controls,
-        el("p", "", "在开局前开启，连续完成两场 PvP 后回大厅查看原对局。仅保存帧序、事件类型和生命变化，暂不能播放。"),
-        el("p", "", "事件随原对局删除，收藏不另存。下方仅显示本次测试最近 12 条状态，重启清空。"));
-      if (log.length) box.append(el("p", "", log.join(" → ")));
+        el("p", "", "开局前开启，战后在此刷新。仅记录部分事件，暂不支持历史播放。删除对局会同时删除采录，收藏不另存。"),
+        el("h3", "", "最近采录 · 从本机读取"));
+      let recent;
+      try { recent = await request({action:"traceRecent"}); }
+      catch {
+        if (token === generation) box.append(el("p", "", "本机记录读取失败，请刷新重试"));
+        return;
+      }
+      if (token !== generation) return;
+      if (!recent.length) box.append(el("p", "", "暂无通过校验的记录"));
+      for (const row of recent) {
+        box.append(el("p", "", stamp(row.time) + " · " + row.frames + " 帧 · " + row.events + " 条事件"));
+      }
+      if (log.length) box.append(el("h3", "", "本次测试 · 重启清空"), el("p", "", log.join(" → ")));
     } catch {
       if (generation === token) status.textContent = "无法读取采录状态，请返回重试";
     }
@@ -672,7 +695,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       }
       list.replaceChildren();
       for (const row of rows) {
-        const hero = heroes[row.hero] ?? row.hero ?? "未知英雄";
+        const hero = heroName(row.hero) ?? "未知英雄";
         const visitor = row.display_name || "未知挑战者";
         const result = {win:"胜利", loss:"失败"}[row.result] ?? "未确认";
         const item = button("", () => render(true), "history-run");
@@ -681,7 +704,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
           const report = el("article", "history-loadout history-ghost");
           report.append(el("div", "history-info", "幽灵战报 · " + stamp(row.time) + " · 本方" + result),
             el("h3", "", "挑战者 · " + visitor),
-            el("p", "", (heroes[row.hero_name] ?? row.hero_name ?? "未知英雄") + " · " + rankText(row)),
+            el("p", "", heroName(row.hero_name) ?? "未知英雄"),
             el("h3", "", "我的幽灵 · " + hero),
             el("p", "", "等级 " + (row.level ?? "—") + " · 声望 " + (row.prestige ?? "—") + " · 胜场 " + (row.victories ?? "—")),
             el("p", "history-placeholder", "仅有缓存摘要，无法查看阵容或回放。"));
@@ -717,7 +740,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     status.textContent = favorites ? "本机收藏 · 按收藏时间排序" : "本机共享 · 保留最近 100 局已结算记录";
     content.replaceChildren(sidebar, detail);
     try {
-      const { runs, total, heroes: names, writeFailed, replayBlock } = await request({
+      const { runs, total, heroes: names, writeFailed } = await request({
         action: favorites ? "favorites" : "list", refresh, hero: select.value, offset, limit: pageSize,
       });
       if (generation !== token) return;
@@ -727,7 +750,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       const hero = select.value;
       if (!favorites) select.replaceChildren(new Option("全部英雄", ""));
       for (const name of new Set(favorites ? [] : [...names, hero])) {
-        if (name) select.add(new Option(heroes[name] ?? name, name));
+        if (heroName(name)) select.add(new Option(heroName(name), name));
       }
       select.value = hero;
       if (!runs.length) {
@@ -742,19 +765,16 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       }
       list.replaceChildren();
       for (const row of runs) {
-        if (favorites) {
-          row.day = row.battle.day;
-          row.replayBlock = replayBlock;
-        }
+        if (favorites) row.day = row.battle.day;
         const item = button("", () => {
           if (matchMedia("(max-width: 760px)").matches) {
-            title.textContent = (heroes[row.hero] ?? row.hero) + " · 第 " + row.day + " 天";
+            title.textContent = (heroName(row.hero) ?? "未知英雄") + " · 第 " + row.day + " 天";
             root.classList.add("show-detail");
           }
           for (const other of list.children) other.setAttribute("aria-pressed", String(other === item));
           void show(row);
         }, "history-run");
-        const name = el("strong", "", heroes[row.hero] ?? row.hero ?? "未知英雄");
+        const name = el("strong", "", heroName(row.hero) ?? "未知英雄");
         row.marker = el("span", "history-star", row.favorite || favorites ? "★ " : "");
         name.prepend(row.marker);
         if (favorites) {

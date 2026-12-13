@@ -1,5 +1,6 @@
 #import "GameEncounters.h"
 #import "HistoryArchive.h"
+#import "HistoryValues.h"
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
 #import "GameFrameCoordinator.h"
@@ -183,7 +184,6 @@ NSString *ReadHistoryGameModeID(Object *run) {
     return TemplateID(Get(run, "get_GameModeId"));
 }
 
-static NSString *ItemInstanceID(Object *card);
 static NSDictionary *HistorySocketEffects(Object *player);
 
 static NSDictionary *HistoryAttributes(Object *dictionary, ClassInfo *type) {
@@ -232,7 +232,7 @@ NSDictionary *ReadHistoryLoadout(Object *player) {
             if (!row) break;
             NSMutableDictionary *snapshot = [row mutableCopy];
             if (effects.count) snapshot[@"socketEffects"] = BPPHistorySocketFlags(effects, row[@"slot"], row[@"size"]);
-            snapshot[@"instanceId"] = ItemInstanceID(card);
+            snapshot[@"instanceId"] = BPPHistoryInstance(Get(card, "get_InstanceId"));
             snapshot[@"type"] = EnumName(Get(card, "get_Type"));
             snapshot[@"state"] = EnumName(Get(card, "get_State"));
             snapshot[@"section"] = EnumName(Get(card, "get_Section"));
@@ -1355,7 +1355,6 @@ static void SettingsLabels(Object *root, NSString *text) {
     GCHandle _setting;
     GCHandle _combatSetting;
     GCHandle _perfHudSetting;
-    GCHandle _historyAction;
     GCHandle _scroll;
     GCHandle _navigationBackground;
     BOOL _selected;
@@ -1376,7 +1375,7 @@ static void SettingsLabels(Object *root, NSString *text) {
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_historyAction, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -1471,21 +1470,9 @@ static void SettingsLabels(Object *root, NSString *text) {
         UnityDestroyImmediate(Get(section, "get_gameObject"));
         return;
     }
-    // A momentary action in the existing BPP section. No preference or donor listeners.
-    Object *historyRow = UnityCloneInactiveTransform(donorRoot, section);
-    Object *history = [UnityComponentsInChildren(historyRow, toggleType) firstObject].pointerValue;
-    if (historyRow && !SettingsResetToggle(history, false)) {
-        _historyAction = unity.gchandle_new(history, false);
-    }
-    if (historyRow && !_historyAction) {
-        UnityDestroyImmediate(Get(historyRow, "get_gameObject"));
-        historyRow = NULL;
-    }
     SettingsLabels(header, @"BazaarPlusPlus");
     SettingsLabels(nav, @"BazaarPlusPlus");
     NSString *language = PreviewLanguage().lowercaseString;
-    if (historyRow) SettingsLabels(historyRow, [language hasPrefix:@"zh-t"] ? @"開啟歷史對局" :
-        !language.length || [language hasPrefix:@"zh"] ? @"打开历史对局" : @"Open match history");
     SettingsLabels(row, [language hasPrefix:@"zh-t"] ? @"預設開啟附魔預覽" :
         !language.length || [language hasPrefix:@"zh"] ? @"附魔预览默认开启" : @"Show enchant previews by default");
     SettingsLabels(combatRow, [language hasPrefix:@"zh-t"] ? @"戰鬥狀態" :
@@ -1513,7 +1500,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     SetProperty(Get(row, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(combatRow, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(perfHudRow, "get_gameObject"), "SetActive", &active);
-    if (historyRow) SetProperty(Get(historyRow, "get_gameObject"), "SetActive", &active);
+
     NSString *navigationIssue = SettingsInsertSection(spy, nav, section, mobileSection);
     _nativeNavigation = !navigationIssue;
     if (navigationIssue) [self prepareManualNavigation:nav toggle:navToggle];
@@ -1555,17 +1542,6 @@ static void SettingsLabels(Object *root, NSString *text) {
         return;
     }
     if (!BoxedTrue(Get(sectionObject, "get_activeInHierarchy"))) return;
-    Object *history = _historyAction ? unity.gchandle_get_target(_historyAction) : NULL;
-    if (history) {
-        bool enabled = snapshot.historySettingsEnabled;
-        if (BoxedTrue(Get(history, "get_interactable")) != enabled)
-            SetProperty(history, "set_interactable", &enabled);
-        if (BoxedTrue(Get(history, "get_isOn"))) {
-            bool off = false;
-            SetProperty(history, "SetIsOnWithoutNotify", &off);
-            if (enabled && UnityIsActiveInHierarchy(history)) [[CoreWebHost sharedHost] openHistory];
-        }
-    }
     Object *nav = unity.gchandle_get_target(_navigation);
     Object *toggle = unity.gchandle_get_target(_setting);
     Object *scroll = unity.gchandle_get_target(_scroll);

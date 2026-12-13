@@ -227,6 +227,8 @@ static void both_sides_need_independent_evidence(void) {
     assert(!BPPHistoryMetadata(NULL, "Vanessa"));
     assert(!BPPHistoryMetadata("Vanessa", "Pygmalien"));
     assert(BPPHistoryMetadata("Vanessa", "Vanessa"));
+    assert(!BPPHistoryMetadata("Common", "Common"));
+    assert(!BPPHistoryMetadata("Unknown", "Unknown"));
 }
 
 static void delayed_rank_refresh_is_conditional(void) {

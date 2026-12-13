@@ -182,10 +182,10 @@
 .history-filters button { flex: 1 0 auto; white-space: nowrap; }
 .history-star { color: #ffc560; }
 .history-note { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4em; overflow: hidden; }
-.history-info { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; gap: 4px; }
+.history-info { white-space: nowrap; gap: 4px; }
 .history-info button { padding: 0 2px; }
 .history-info small { order: 2; }
-.history-actions { margin-left: auto; }
+.history-actions { margin-left: auto; flex-wrap: wrap; }
 .history-dialog {
   position: fixed; inset: 0; z-index: 3; background: #000b; display: grid; place-items: center;
   padding: max(6px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))

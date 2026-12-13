@@ -28,7 +28,6 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) BOOL hasPopupManager;
 @property(nonatomic) BOOL hasPopup;
 @property(nonatomic) BOOL isSettingsOpen;
-@property(nonatomic) BOOL historySettingsEnabled;
 @property(nonatomic) BOOL inspecting;
 @property(nonatomic) BOOL changing;
 @property(nonatomic, copy, nullable) NSString *activeScene;

@@ -124,7 +124,10 @@ function resolveReference(reference, attributes, card, enchantment) {
   if (accessor) return undefined;
   const number = value ? staticValue(value, attributes) : attributes[attribute];
   if (number == null) return undefined;
-  return { value: timeAttributes.has(attribute) ? number / 1000 : number, unit };
+  // Add/subtract modifies a duration in milliseconds. Factors and percentages are scalars.
+  const flatDuration = attribute === "FlatCooldownReduction" && modifyAttributeActions.has(action?.$type) &&
+    (action.Operation === "Add" || action.Operation === "Subtract");
+  return { value: flatDuration || timeAttributes.has(attribute) ? number / 1000 : number, unit };
 }
 
 function hasExplicitUnit(text, offset, length, unit, isZh) {

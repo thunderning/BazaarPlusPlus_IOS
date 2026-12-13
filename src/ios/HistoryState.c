@@ -6,7 +6,13 @@ bool BPPHistoryOpponent(bool distinct, const char *combatant) {
 }
 
 bool BPPHistoryMetadata(const char *hero, const char *simHero) {
-    return hero && *hero && simHero && !strcmp(hero, simHero);
+    static const char *const players[] = {
+        "Pygmalien", "Vanessa", "Stelle", "Jules", "Dooley", "Mak", "Karnok", "Hero8", "TheDragons"
+    };
+    if (!hero || !simHero || strcmp(hero, simHero)) return false;
+    for (unsigned i=0; i<sizeof(players)/sizeof(*players); i++)
+        if (!strcmp(hero, players[i])) return true;
+    return false;
 }
 
 unsigned BPPHistoryObserve(BPPHistoryState *state, BPPHistoryPhase phase, int wins, int losses) {

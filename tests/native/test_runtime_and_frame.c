@@ -386,9 +386,10 @@ static void TestHistoryMenuRebuild(void) {
 
 static void TestHistoryPaths(void) {
     HistoryAccess access = {.settingsOpen = true};
-    assert(HistoryPath(access) == HistorySettings);
-    access.fightMenuOpen = true;
-    assert(HistoryPath(access) == HistorySettings);
+    assert(HistoryPath(access) == HistoryUnavailable);
+    access.fightMenuOpen = access.inRun = true;
+    assert(HistoryPath(access) == HistoryUnavailable);
+    access.inRun = false;
     access.settingsOpen = false;
     assert(HistoryPath(access) == HistoryUnavailable);
     access.inRun = true;

@@ -51,7 +51,7 @@ typedef struct {
     bool settingsOpen, fightMenuOpen, inRun, playing, blocked;
 } HistoryAccess;
 
-typedef enum { HistoryUnavailable, HistorySettings, HistoryFightMenu } HistoryEntry;
+typedef enum { HistoryUnavailable, HistoryFightMenu } HistoryEntry;
 HistoryEntry HistoryPath(HistoryAccess access);
 
 HistoryMenuAction HistoryMenuStep(HistoryMenuState *state, double now, bool open,

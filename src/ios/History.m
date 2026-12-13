@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "History.h"
+#import "HistoryValues.h"
 #import "GameFrameCoordinator.h"
 #import "GameEncounters.h"
 #import "HistoryState.h"
@@ -219,7 +220,7 @@ static const char *replayBlock = "transition";
 static NSString *currentRunID; // main thread only, never supplied by WebKit
 
 void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
-    BOOL inspectTrace = [request[@"action"] isEqual:@"detail"] && TraceBuild();
+    BOOL inspectTrace = [request[@"action"] isEqual:@"traceRecent"] && TraceBuild();
     NSString *current = currentRunID;
     NSString *blocked = [NSString stringWithUTF8String:replayBlock];
     dispatch_async(HistoryQueue(), ^{
@@ -235,6 +236,8 @@ void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
                 services = [[BPPHistoryServices alloc] initWithVault:nil path:path];
             }
             result = [services panel:request];
+        } else if (db && inspectTrace) {
+            result = BPPTraceRecent(db);
         } else if (db && [request[@"action"] isEqual:@"clear"]) {
             if (BPPHistoryClear(db)) {
                 archive = nil;
@@ -247,17 +250,6 @@ void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
             if ([request[@"action"] isEqual:@"list"]) page[@"writeFailed"] = @(writeFailed);
             if ([request[@"action"] isEqual:@"detail"] || [request[@"action"] isEqual:@"favorites"])
                 page[@"replayBlock"] = blocked;
-            if (inspectTrace) {
-                for (NSMutableDictionary *row in page[@"battles"]) {
-                    [row removeObjectForKey:@"trace"];
-                    BOOL won = [row[@"result"] isEqual:@"win"];
-                    if (!won && ![row[@"result"] isEqual:@"loss"]) continue;
-                    if (![row[@"time"] isKindOfClass:NSNumber.class]) continue;
-                    unsigned count = 0;
-                    NSData *events = BPPTraceLoad(db,request[@"id"],row[@"id"],[row[@"time"] longLongValue],won,&count);
-                    if (events) row[@"trace"] = @{@"frames":@(count),@"events":@(events.length/sizeof(BPPTraceEvent))};
-                }
-            }
             result = page;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -286,9 +278,8 @@ static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame) {
         BPPHistoryMetadata(hero.UTF8String, UnityEnumName(Get(sim, "get_Hero")).UTF8String)) {
         NSString *name = UnityManagedString(Get(sim, "get_Name"));
         if (name.length) row[@"name"] = name;
-        row[@"rank"] = UnityEnumName(Get(sim, "get_Rank"));
-        row[@"rating"] = UnityBoxedInt(Get(sim, "get_Rating"));
-        row[@"division"] = UnityBoxedInt(Get(sim, "get_Division"));
+        NSDictionary *rank = BPPHistoryOpponentRank(Get(sim,"get_Rank"),Get(sim,"get_Division"),Get(sim,"get_Rating"));
+        if (rank) [row addEntriesFromDictionary:rank];
         row[@"level"] = Counter(sim, "get_Level");
         row[@"prestige"] = Counter(sim, "get_Prestige");
         row[@"wins"] = Counter(sim, "get_Victories");
@@ -299,22 +290,16 @@ static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame) {
 static NSDictionary *RankSnapshot(void) {
     Object *cache = UnityStaticFieldObject(FindClass("TheBazaar", "ClientCache"), "Rank");
     if (!UnityUnboxBool(Get(cache, "get_HasData")) || UnityUnboxBool(Get(cache, "get_IsDirty"))) return nil;
-    Object *rank = Get(cache, "get_Value");
-    if (!UnityIsKind(rank, FindClass("BazaarGameShared.TempoNet.Models", "PlayerRankResponse"))) return nil;
-    NSMutableDictionary *snapshot = [NSMutableDictionary dictionary];
-    snapshot[@"rank"] = UnityEnumName(Get(rank, "get_Rank"));
-    snapshot[@"rating"] = UnityBoxedInt(Get(rank, "get_Rating"));
-    snapshot[@"points"] = UnityBoxedInt(Get(rank, "get_RankPoints"));
-    snapshot[@"division"] = UnityBoxedInt(Get(rank, "get_Division"));
-    snapshot[@"season"] = UnityBoxedInt(Get(rank, "get_SeasonID"));
-    return snapshot.count ? [snapshot copy] : nil;
+    return BPPHistoryRank(Get(cache, "get_Value"));
 }
 
 // Only a changed rating in the same season is evidence of a refresh. Never turn
 // an unchanged (possibly stale) cache into a zero delta.
 static NSDictionary *WithRefreshedRank(NSDictionary *summary) {
     NSDictionary *before = summary[@"firstRank"];
-    if (![summary[@"mode"] isEqual:@"Ranked"] || !before[@"rating"] || !before[@"season"]) return nil;
+    if (![summary[@"mode"] isEqual:@"Ranked"] || ![before isKindOfClass:NSDictionary.class] ||
+        ![before[@"source"] isEqual:@"rankResponse"] ||
+        !before[@"rating"] || !before[@"season"]) return nil;
     NSDictionary *after = RankSnapshot();
     if (![before[@"season"] isEqual:after[@"season"]] || !after[@"rating"] ||
         [before[@"rating"] isEqual:after[@"rating"]]) return nil;
@@ -555,7 +540,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
             row[@"id"] = NSUUID.UUID.UUIDString;
             row[@"day"] = day;
             row[@"hour"] = hour;
-            row[@"playerRank"] = RankSnapshot();
+            if ([summary[@"mode"] isEqual:@"Ranked"]) row[@"playerRank"] = RankSnapshot();
             row[@"result"] = @"unknown";
             row[@"wins"] = wins;
             row[@"losses"] = losses;
@@ -593,7 +578,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     if (losses) next[@"losses"] = losses;
     if (!next[@"mode"]) next[@"mode"] = UnityEnumName(Get(run, "get_PlayMode"));
     if (!next[@"gameModeId"]) next[@"gameModeId"] = ReadHistoryGameModeID(run);
-    if (!end && !next[@"firstRank"]) next[@"firstRank"] = RankSnapshot();
+    if (!end && [next[@"mode"] isEqual:@"Ranked"] && !next[@"firstRank"]) next[@"firstRank"] = RankSnapshot();
     next[@"finished"] = @(end);
     if (end) next[@"outcome"] = victory ? @"victory" : @"defeat";
     next[@"count"] = @(battles.count);

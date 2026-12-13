@@ -486,3 +486,29 @@ test("ModifyAttribute does not duplicate units already present before or after p
     "6": "Heal equal to 2 times your items' Value",
   });
 });
+
+test("Aerial Turret converts flat cooldown milliseconds before rendering each tier", () => {
+  const action = (AttributeType, Value, Operation = "Add") => ({
+    Action: { $type: "TActionCardModifyAttribute", AttributeType, Operation,
+      Value: { $type: "TFixedValue", Value } },
+  });
+  const card = makeCard({
+    Id: "c984adcc-6a42-4b0b-a964-fd64fd2fdaa7", InternalName: "Aerial Turret",
+    Localization: { Title: { Text: "Aerial Turret" }, Tooltips: [
+      { Content: { Key: "line", Text: "Reduce this item's Cooldown by {ability.1} second" } },
+      { Content: { Text: "{ability.2}% / {ability.3} / {ability.4} / {ability.5}" } },
+    ] },
+    Tiers: { Bronze: { Attributes: { CooldownMax: 7000 }, TooltipIds: [0, 1] },
+      Silver: { Attributes: {}, TooltipIds: [0, 1] } },
+    Abilities: { 1: action("FlatCooldownReduction", 1000), 2: action("PercentCooldownReduction", 25),
+      3: action("FlatCooldownReduction", 250), 4: action("FlatCooldownReduction", 2, "Multiply"),
+      5: action("Other", 1000) },
+  });
+  const [turret] = projectTemplates([card], { line: "此物品的冷却时间缩短{ability.1}秒" }).cards;
+  for (const row of turret.preview) {
+    assert.equal(row.cooldown, 7000);
+    assert.equal(row.effects[0], "此物品的冷却时间缩短1秒");
+    assert.equal(row.effects[1], "25% / 0.25 / 2 / 1000");
+  }
+  assert.ok(turret.searchDetails.includes("Reduce this item's Cooldown by 1 second"));
+});
