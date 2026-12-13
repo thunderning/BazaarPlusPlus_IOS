@@ -21,5 +21,6 @@ NSData *BPPTraceLoad(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
 // (low byte only), and the event code identifies the attribute.
 enum { BPPPlayerValue = 17, BPPPlayerFields = 7, BPPCardValue = 18, BPPCardFields = 5 };
 enum { BPPActionCount = 18, BPPPlayerTarget = 1025 };
-NSDictionary *BPPTraceInspect(sqlite3 *db, NSString *run, NSString *battle);
+// On failure issue distinguishes missing/expired selection, invalid data, version and read failure.
+NSDictionary *BPPTraceInspect(sqlite3 *db, NSString *run, NSString *battle, NSString **issue);
 NSArray *BPPTraceRecent(sqlite3 *db);

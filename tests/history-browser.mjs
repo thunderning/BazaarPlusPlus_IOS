@@ -33,8 +33,11 @@ try {
         const traces = [{run:"R",battle:"B",version:1,time:1783803000000,frames:89,events:45},
           {run:"R",battle:"A",version:2,time:1783801000000,frames:57,events:22}];
         if (action === "traceRecent") return traces;
-        if (action === "traceGate") return window.traceGate ?? 1;
+        // The archive can be opened with no recent Unity frame or known scene.
+        if (action === "traceGate") return 0;
         if (action === "traceInspect") {
+          if (window.traceIssue === "closed") throw Error("历史面板已关闭");
+          if (window.traceIssue) return {issue:window.traceIssue};
           if (window.holdEvents) await new Promise(resolve => { window.releaseEvents=resolve; });
           const row = traces.find(t => t.battle===arguments[0].battle && t.run===arguments[0].run);
           const bytes = new Uint8Array(row.events*8);
@@ -879,18 +882,24 @@ try {
   await root.getByText(/旧档缺少来源/).waitFor();
   await action("下帧").click();
   await root.getByText("对方 · 生命变化 -99 · 暴击").waitFor();
-  await page.evaluate(() => { window.traceGate=0; });
-  await root.getByText(/场次不可用/).waitFor();
-  assert.equal(await root.locator(".event-rows").count(),0);
+  // Remaining open past the old 500 ms frame timeout must not clear a valid archive.
+  await page.waitForTimeout(650);
+  assert.equal(await root.getByText("对方 · 生命变化 -99 · 暴击").isVisible(),true);
   await action("返回采录").click();
+  await page.evaluate(() => { window.wrongBattle="B"; });
   await inspect.last().click();
-  await root.getByText(/场次不可用/).waitFor();
+  await root.getByText(/采录与所选场次不符/).waitFor();
   await action("返回采录").click();
-  await page.evaluate(() => { window.traceGate=2; window.wrongBattle="B"; });
-  await inspect.last().click();
-  await root.getByText(/场次不可用/).waitFor();
-  await action("返回采录").click();
-  await page.evaluate(() => { window.wrongBattle=undefined; window.holdEvents=true; });
+  await page.evaluate(() => { window.wrongBattle=undefined; });
+  for (const [issue,text] of [["missing",/已不在最近采录/],["version",/不支持此采录版本/],
+      ["invalid",/采录校验失败/],["read",/无法读取本机采录/],["closed",/查看已中断/]]) {
+    await page.evaluate(issue => { window.traceIssue=issue; },issue);
+    await inspect.last().click();
+    await root.getByText(text).waitFor();
+    assert.equal(await root.locator(".event-rows").count(),0);
+    await action("返回采录").click();
+  }
+  await page.evaluate(() => { window.traceIssue=null; window.holdEvents=true; });
   await inspect.last().click();
   await page.waitForFunction(() => !!window.releaseEvents);
   await action("返回采录").click();
@@ -900,10 +909,30 @@ try {
   await page.evaluate(() => window.releaseEvents());
   await action("下帧").click();
   await root.getByText("对方 · 生命变化 -99 · 暴击").waitFor();
+  await action("自动浏览").click();
+  await page.evaluate(() => {
+    Object.defineProperty(document,"hidden",{configurable:true,value:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.hidden;
+  });
+  await root.getByText(/查看已中断/).waitFor();
+  assert.equal(await root.locator(".event-rows").count(),0);
   await action("返回采录").click();
+  for (const hide of [true,false]) {
+    await page.evaluate(() => { window.releaseEvents=null; window.holdEvents=true; });
+    await inspect.last().click();
+    await page.waitForFunction(() => !!window.releaseEvents);
+    if (hide) await page.evaluate(() => window.hidePanels());
+    await openUnderCover();
+    await page.evaluate(() => { window.holdEvents=false; window.releaseEvents(); });
+    assert.equal(await nativeBack(),false,"A late event read must not intercept the reopened panel close");
+    assert.equal(await root.locator(".event-rows").count(),0);
+    await action("更多").click();
+    await action("回放采录").click();
+  }
   await action("返回更多").click();
   assert.deepEqual(errors,[]);
-  console.log("Event viewer passed v2 A, v1 B, return selection, automatic advance, active run and mismatched battle");
+  console.log("Event viewer passed v2 A, v1 B, no Unity state, expiry, corruption, version, bridge and mismatched battle");
   await action("只读取证").click();
   await root.getByText(/跨重启/).first().waitFor();
   await action("开始取证").click();

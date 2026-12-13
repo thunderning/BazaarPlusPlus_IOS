@@ -24,6 +24,13 @@ static void RewriteVersion(sqlite3 *db, NSString *battle, uint32_t version) {
     sqlite3_finalize(stmt);
 }
 
+static int denyPayload(void *context, int operation, const char *table, const char *column,
+                       const char *database, const char *source) {
+    (void)context; (void)database; (void)source;
+    return operation==SQLITE_READ && !strcmp(table,"replay_trace") && !strcmp(column,"payload")
+        ? SQLITE_DENY : SQLITE_OK;
+}
+
 int main(void) {
     @autoreleasepool {
         char path[] = "/tmp/bpp-trace-XXXXXX";
@@ -46,10 +53,12 @@ int main(void) {
         assert(!BPPTraceSave(db,run,a,100,6,YES,[NSMutableData dataWithLength:600000]));
         assert(BPPTraceSave(db,run,a,100,6,YES,bytes));
         assert(!BPPTraceSave(db,run,a,100,6,YES,bytes));
+        NSString *issue = nil;
+        assert(!BPPTraceInspect(db,run,b,&issue) && [issue isEqual:@"missing"]);
         RewriteVersion(db,a,1);
-        assert(!BPPTraceInspect(db,run,a)); // v1 disallows v2-only fields, even with a valid checksum
+        assert(!BPPTraceInspect(db,run,a,&issue) && [issue isEqual:@"invalid"]); // v1 disallows v2-only fields, even with a valid checksum
         RewriteVersion(db,a,3);
-        assert(!BPPTraceInspect(db,run,a));
+        assert(!BPPTraceInspect(db,run,a,&issue) && [issue isEqual:@"version"]);
         RewriteVersion(db,a,2);
         events[0].amount=256;
         assert(!BPPTraceSave(db,run,b,200,7,YES,[NSData dataWithBytes:events length:sizeof events]));
@@ -66,17 +75,21 @@ int main(void) {
         NSArray *recent = BPPTraceRecent(db);
         assert(recent.count == 2 && [[[recent firstObject] objectForKey:@"frames"] intValue]==7);
         assert([[[recent lastObject] objectForKey:@"events"] intValue]==3);
-        NSDictionary *selected = BPPTraceInspect(db,run,a);
+        NSDictionary *selected = BPPTraceInspect(db,run,a,&issue);
+        assert(!issue);
+        assert(sqlite3_set_authorizer(db,denyPayload,NULL)==SQLITE_OK);
+        assert(!BPPTraceInspect(db,run,a,&issue) && [issue isEqual:@"read"]);
+        assert(sqlite3_set_authorizer(db,NULL,NULL)==SQLITE_OK);
         assert([[selected objectForKey:@"version"] intValue]==2);
         assert([[selected objectForKey:@"records"] isEqual:[bytes base64EncodedStringWithOptions:0]]);
-        assert([[BPPTraceInspect(db,run,b) objectForKey:@"version"] intValue]==1);
-        assert(!BPPTraceInspect(db,b,a) && !BPPTraceInspect(db,run,nil));
+        assert([[BPPTraceInspect(db,run,b,NULL) objectForKey:@"version"] intValue]==1);
+        assert(!BPPTraceInspect(db,b,a,NULL) && !BPPTraceInspect(db,run,nil,NULL));
         assert(![[recent firstObject] objectForKey:@"records"]);
         assert(BPPHistorySave(db,run.UTF8String,100,false,"{}",
             [[detail stringByReplacingOccurrencesOfString:b withString:a] UTF8String]));
-        assert(!BPPTraceInspect(db,run,a));
+        assert(!BPPTraceInspect(db,run,a,&issue) && [issue isEqual:@"invalid"]);
         assert(BPPHistorySave(db,run.UTF8String,100,true,"{}",detail.UTF8String));
-        assert(BPPTraceInspect(db,run,a));
+        assert(BPPTraceInspect(db,run,a,NULL));
         puts("Inspected selected v2 A after v1 B, refused duplicate, invalid alias, action and incompatible versions");
         unsigned frames = 0;
         assert([BPPTraceLoad(db,run,a,100,YES,&frames) isEqual:bytes] && frames == 6);
@@ -84,12 +97,27 @@ int main(void) {
         assert(!BPPTraceLoad(db,run,a,200,YES,&frames));
         assert(!BPPTraceLoad(db,run,a,100,NO,&frames));
         assert(!BPPTraceLoad(db,b,a,100,YES,&frames));
+        // If the list advances during an open panel, never substitute a newer row for A.
+        assert(!sqlite3_exec(db,"SAVEPOINT later",0,0,0));
+        for (int i=0;i<5;i++) {
+            NSString *other = NSUUID.UUID.UUIDString, *key = NSUUID.UUID.UUIDString;
+            NSString *body = [detail stringByReplacingOccurrencesOfString:a withString:key];
+            assert(BPPHistorySave(db,other.UTF8String,100,true,"{}",body.UTF8String));
+            assert(BPPTraceSave(db,other,key,100,6,YES,bytes));
+        }
+        assert(!BPPTraceInspect(db,run,a,&issue) && [issue isEqual:@"missing"]);
+        assert(BPPTraceInspect(db,run,b,&issue) && !issue);
+        assert(!sqlite3_exec(db,"ROLLBACK TO later; RELEASE later",0,0,0));
         assert(!sqlite3_exec(db,"UPDATE replay_trace SET payload=(SELECT payload FROM replay_trace ORDER BY rowid DESC LIMIT 1)",0,0,0));
         assert(!BPPTraceLoad(db,run,a,100,YES,&frames));
+        assert(!BPPTraceInspect(db,run,a,&issue) && [issue isEqual:@"invalid"]);
         assert(!sqlite3_exec(db,"UPDATE replay_trace SET payload=zeroblob(length(payload))",0,0,0));
         assert(!BPPTraceLoad(db,run,b,200,YES,&frames));
-        assert(BPPTraceRecent(db).count == 0 && !BPPTraceInspect(db,run,b));
+        assert(BPPTraceRecent(db).count == 0 && !BPPTraceInspect(db,run,b,&issue) && [issue isEqual:@"invalid"]);
         assert(BPPHistoryClear(db));
+        assert(!BPPTraceInspect(db,run,a,&issue) && [issue isEqual:@"missing"]);
+        assert(!BPPTraceInspect(NULL,run,a,&issue) && [issue isEqual:@"read"]);
+        puts("Missing, unsupported, corrupt, wrong owner, duplicate and read error outcomes passed");
         sqlite3_stmt *stmt = NULL;
         assert(!sqlite3_prepare_v2(db,"SELECT * FROM replay_trace",-1,&stmt,NULL));
         assert(sqlite3_step(stmt)==SQLITE_DONE);
