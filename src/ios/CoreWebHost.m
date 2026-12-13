@@ -744,6 +744,28 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 }
 
 - (void)cancelPendingPanel {
+    if (self.activePanel == BPPHostPanelHistory && self.loadingCover.contentVisible &&
+        !self.hasLoadError && self.webView) {
+        // Ask the current document synchronously within JS, including during a preview fetch.
+        // A late reply or timeout must never dismiss a reopened or rebuilt history panel.
+        NSUInteger generation = self.historyGeneration;
+        __block BOOL finished = NO;
+        void (^finish)(BOOL, BOOL) = ^(BOOL consumed, BOOL failed) {
+            if (finished || self.historyGeneration != generation || self.activePanel != BPPHostPanelHistory) return;
+            finished = YES;
+            if (consumed) return;
+            [self closeActivePanel];
+            if (failed) [self resetWebView];
+        };
+        [self.webView evaluateJavaScript:@"globalThis.dismissHistoryCard()" completionHandler:^(id result, NSError *error) {
+            BOOL valid = !error && [result isKindOfClass:NSNumber.class];
+            finish(valid && [result boolValue], !valid);
+        }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            finish(NO, YES);
+        });
+        return;
+    }
     BOOL hadLoadFailure = self.hasLoadError || (!self.hostLoaded && !self.inRun);
     [self closeActivePanel];
     if (hadLoadFailure) [self resetWebView];

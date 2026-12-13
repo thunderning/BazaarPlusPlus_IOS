@@ -60,7 +60,11 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   const content = root.querySelector("#history-content");
   const request = data => globalThis.webkit.messageHandlers.history.postMessage(data);
   let generation = 0;
-  root.querySelector("#history-close").onclick = () => native.postMessage({ action: "close", panel: "history" });
+  root.querySelector("#history-close").onclick = () => {
+    if (dismissCard()) return;
+    if (native) native.postMessage({ action: "close", panel: "history" });
+    else hide();
+  };
 
   const clear = root.querySelector("#history-clear");
   const status = root.querySelector("#history-status");
@@ -221,11 +225,35 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   }
 
   function dismissCard() {
+    const inspection = content.querySelector(".history-inspection");
     root.classList.remove("inspecting");
     if (!matchMedia("(max-width: 760px)").matches) returnToList();
-    content.querySelector(".history-inspection")?.remove();
+    inspection?.remove();
+    return !!inspection;
   }
   back.onclick = returnToList;
+
+  async function offerDiagnostics(view, info, card, source, counterpart) {
+    if (!card.state && !Object.values(card.attributes ?? {}).some(Number.isSafeInteger) && !counterpart) return;
+    try {
+      const status = await request({ action: "probeStatus" });
+      if (status?.active !== true || !view.isConnected) return;
+    } catch {
+      return; // Unavailable or expired diagnostics must never block reading the card.
+    }
+    const recordedBody = el("div", "detail-body");
+    recordedBody.hidden = true;
+    function select(showStats) {
+      info.hidden = showStats;
+      recordedBody.hidden = !showStats;
+      (showStats ? recordedBody : info).scrollTop = 0;
+    }
+    info.append(button(counterpart ? "取证 · 两帧实录" : "取证 · 实录属性", () => select(true)));
+    recordedBody.append(button("效果说明", () => select(false)));
+    recordedStats(recordedBody, card, source);
+    if (counterpart) recordedStats(recordedBody, counterpart.card, counterpart.source);
+    info.after(recordedBody);
+  }
 
   async function inspectCard(card, def, { labels, previews }, skill, source, counterpart) {
     const view = el("section", "history-inspection");
@@ -234,38 +262,34 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const panel = el("div", "panel description");
     const head = el("div", "history-card-head");
     const info = el("div", "detail-body");
-    const recordedBody = el("div", "detail-body");
-    recordedBody.hidden = true;
     const name = def?.name || "未知卡牌";
-    const enchantment = enchantmentLabel(card.enchantment, labels);
+    const recorded = String(card.enchantment ?? "").trim();
+    const label = enchantmentLabel(recorded, labels);
+    const enchantment = label && label === recorded ? "未知附魔" : label;
     picture.append(def ? snapshotArt(card, def, skill, false) : el("span", "history-placeholder", "暂无卡图"));
-    const closeCard = button("返回", dismissCard);
-    closeCard.setAttribute("aria-label", "返回阵容");
-    head.append(el("h2", "", name), closeCard);
+    head.append(el("h2", "", name));
     const effects = el("div", "item-effects", "正在读取图鉴…");
     const extra = el("div", "");
     const reference = el("div", "history-reference");
     reference.append(el("span", "", tiers.get(card.tier) ?? "品阶未知"), "图鉴参考 · 实战数值可能不同");
+    // The catalog has rendered sentences, not bindings from numbers back to attributes.
+    // Only these maxima have independent, known units. Never rewrite effect text.
+    const { CooldownMax: cooldown, AmmoMax: ammo } = card.attributes ?? {};
+    const hasCooldown = Number.isSafeInteger(cooldown) && cooldown >= 0;
+    const hasAmmo = Number.isSafeInteger(ammo) && ammo >= 0;
+    const known = [];
+    if (hasCooldown && cooldown) known.push("冷却 " + cooldown / 1000 + " 秒");
+    if (hasAmmo && ammo) known.push("弹药上限 " + ammo);
+    if (known.length) info.append(effectLine("实录 · " + known.join(" · "), "history-maxima"));
     info.append(effects, extra, reference);
-    if (!def) info.append(el("p", "history-placeholder", card.id));
-    function select(showStats) {
-      info.hidden = showStats;
-      recordedBody.hidden = !showStats;
-      (showStats ? recordedBody : info).scrollTop = 0;
-    }
-    if (card.state || Object.values(card.attributes ?? {}).some(Number.isSafeInteger) || counterpart) {
-      info.append(button(counterpart ? "两帧实录" : "实录属性", () => select(true)));
-      recordedBody.append(button("效果说明", () => select(false)));
-      recordedStats(recordedBody, card, source);
-      if (counterpart) recordedStats(recordedBody, counterpart.card, counterpart.source);
-    }
     const tag = el("h3", "enchantment-name", enchantment);
     if (enchantment) extra.append(tag);
-    panel.append(head, info, recordedBody);
+    panel.append(head, info);
     view.append(picture, panel);
     view.onclick = event => { if (!panel.contains(event.target)) dismissCard(); };
     root.classList.add("show-detail", "inspecting");
     content.append(view);
+    void offerDiagnostics(view, info, card, source, counterpart);
 
     if (def && previews) {
       def = (await previews()).get(card.id);
@@ -276,8 +300,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       effects.textContent = "暂无对应品阶的图鉴资料";
       return;
     }
-    const recorded = String(card.enchantment ?? "").trim().toLowerCase();
-    const key = Object.keys(def.enchantments ?? {}).find(name => name.toLowerCase() === recorded);
+    const key = Object.keys(def.enchantments ?? {}).find(name => name.toLowerCase() === recorded.toLowerCase());
     const variants = def.enchantments?.[key]?.preview ?? [];
     // catalog-data.preview collapses identical enchantment effects across all available tiers.
     const variant = variants.length === 1 ? variants[0] : variants.find(row => row.tier === card.tier);
@@ -288,8 +311,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         preview: [base], enchantments: variant ? { [key]: [variant] } : {},
       })));
       // Only suppress a catalog stat when its own recorded maximum is available.
-      if (Number.isSafeInteger(card.attributes?.CooldownMax)) data.cooldown = null;
-      if (Number.isSafeInteger(card.attributes?.AmmoMax)) data.ammo = null;
+      if (hasCooldown) data.cooldown = null;
+      if (hasAmmo) data.ammo = null;
       showEffects(effects, data);
       if (enchantment) {
         const entry = data.enchantments[0];
@@ -707,5 +730,5 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     root.hidden = true;
     content.replaceChildren();
   }
-  return { open, hide };
+  return { open, hide, dismissCard };
 }

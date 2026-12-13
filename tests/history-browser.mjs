@@ -1,6 +1,7 @@
 // Run against a prepared host.html with playwright-core on the Node module path.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const [url, executablePath, output] = process.argv.slice(2);
@@ -16,6 +17,11 @@ try {
       catalog: { postMessage(msg) { if (msg.action === "close") window.hidePanels(); } },
       history: { async postMessage({ action, id, offset, limit, hero, index, note, enabled }) {
         if (window.failure) throw Error("read failed");
+        if (action === "probeStatus" && window.probeError) throw Error("unavailable");
+        if (action === "probeStatus" && window.holdProbe) {
+          await new Promise(resolve => { window.resumeProbe = resolve; });
+          return { active: true };
+        }
         if (action === "probeStart") window.testing = true;
         if (action === "probeStop" || action === "probeClear") window.testing = false;
         if (action.startsWith("probe")) return {active:!!window.testing};
@@ -101,6 +107,19 @@ try {
   await page.goto(url);
   const root = page.locator("#history-root");
   const close = root.locator("#history-close");
+  // Run the actual UIKit bridge expression in the bundled host.
+  const host = readFileSync(new URL("../src/ios/CoreWebHost.m", import.meta.url), "utf8");
+  const nativeBack = async () => {
+    const script = host.match(/evaluateJavaScript:@"(globalThis\.dismissHistoryCard\(\))"/)?.[1];
+    assert.ok(script, "UIKit must let the live history document consume × first");
+    return page.evaluate(script);
+  };
+  async function dismissInspection() {
+    if (await close.isVisible()) await close.click();
+    else assert.equal(await nativeBack(), true);
+    assert.ok(await root.isVisible());
+    assert.equal(await root.locator(".history-inspection").count(), 0);
+  }
   const openUnderCover = () => page.evaluate(() => window.openHistory({ nativeClose: true }));
   await page.evaluate(() => { window.holdList = true; });
   const cold = openUnderCover();
@@ -158,7 +177,57 @@ try {
   await root.getByText("当前记录中").waitFor();
   await root.getByText("未确认结束 · 独立分段").waitFor();
   await page.screenshot({ path: join(output, "segments.png") });
+
+  // IMG_2554/2555: portable stove, Bronze, 4 s, no ammo. Only UIKit owns ×.
   await page.evaluate(() => {
+    window.testCards = { board: [{ id: "92f76490-4845-4d72-a610-7b676821fca9", tier: "Bronze",
+      state: "Alive", attributes: { CooldownMax: 4000, BurnApplyAmount: 3, Multicast: 1,
+        CritChance: 0, AmmoMax: 0, Ammo: 0, Slow: 0, Freeze: 0, Heated: 0, Chilled: 0 } }] };
+    return window.openHistory({ nativeClose: true });
+  });
+  const stove = root.locator(".history-inspection");
+  await root.getByText("便携炉灶").click();
+  await stove.getByText("造成3灼烧").waitFor();
+  await stove.getByText("减速一件物品1秒").waitFor();
+  assert.deepEqual(await stove.locator("button").allTextContents(), []);
+  assert.doesNotMatch(await stove.textContent(), /实录属性|未标单位|Alive|弹药|Heated|Chilled/);
+  await stove.getByText("实录 · 冷却 4 秒", { exact: true }).waitFor();
+  const phone = await page.context().newCDPSession(page);
+  await phone.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59, bottom: 21 } });
+  assert.deepEqual(await closeSlot(), { ...ready, x: 829 });
+  await page.evaluate(() => Promise.all([...document.querySelectorAll(".history-inspection img")].map(img => img.decode())));
+  // Chromium captures only web content. UIKit draws the single × in the reserved slot.
+  await page.screenshot({ path: join(output, "stove-native-slot.png") });
+  await phone.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+  assert.deepEqual(await closeSlot(), ready);
+  await dismissInspection();
+  await root.getByText("便携炉灶").waitFor();
+  assert.equal(await nativeBack(), false, "Next × exits history");
+  await page.evaluate(() => { window.holdProbe = true; });
+  await root.getByText("便携炉灶").click();
+  await page.waitForFunction(() => !!window.resumeProbe);
+  await page.evaluate(() => {
+    window.hidePanels();
+    window.holdProbe = false;
+    window.probeError = true;
+    return window.openHistory();
+  });
+  await root.getByText("便携炉灶").click();
+  await stove.getByText("造成3灼烧").waitFor();
+  await page.evaluate(() => { window.resumeProbe(); window.probeError = false; });
+  assert.equal(await root.locator("button:visible").count(), 1);
+  assert.equal(await stove.locator(".history-stats").count(), 0);
+  await page.evaluate(() => Promise.all([...document.querySelectorAll(".history-inspection img")].map(img => img.decode())));
+  await phone.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59, bottom: 21 } });
+  assert.deepEqual(await closeSlot(), { ...ready, x: 829, visibility: "visible" });
+  await page.screenshot({ path: join(output, "stove-web.png") });
+  await phone.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+  await phone.detach();
+  await dismissInspection();
+  await close.click();
+  assert.equal(await root.isVisible(), false);
+  await page.evaluate(() => {
+    delete window.testCards;
     window.runs = Array.from({ length: 8 }, (_, i) => ({
       id: String(i), time: 1783803000000 - i * 3600000, hero: i % 2 ? "Dooley" : "Vanessa",
       mode: "Ranked", firstRank: { rank: "Gold", division: 2 }, ratingDelta: 12, observedDurationMs: 125000,
@@ -189,13 +258,12 @@ try {
   await root.getByText("枯萎之怒").waitFor();
   assert.equal(await root.getByText("鹰之护符").count(), 2);
   const inspection = root.getByRole("region", { name: "卡牌详情" });
-  const returnToBattle = root.getByRole("button", { name: "返回阵容" });
   async function checkPreview(name, tier, enchantment = "") {
     await inspection.getByRole("heading", { name, exact: true }).waitFor();
     await inspection.getByText(tier, { exact: true }).waitFor();
     if (enchantment) await inspection.getByText(enchantment, { exact: true }).waitFor();
     assert.equal(await root.getByRole("button", { name: "清除记录" }).isVisible(), false);
-    await returnToBattle.click();
+    await dismissInspection();
     assert.equal(await inspection.isVisible(), false);
   }
   await root.getByText("灼烧梭鱼").click();
@@ -216,10 +284,7 @@ try {
   assert.equal(wide.area[2], 499);
   assert.ok(wide.art[3] >= 364 && wide.text[3] >= 330);
   assert.deepEqual(await closeSlot(), { ...ready, visibility: "visible" });
-  const dismiss = await returnToBattle.boundingBox();
-  assert.equal(dismiss.width, 64);
-  assert.equal(dismiss.height, 48);
-  assert.ok(dismiss.x + dismiss.width <= ready.x);
+  assert.equal(await root.locator("button:visible").count(), 1);
   await inspection.locator("h2").click();
   assert.ok(await inspection.isVisible());
   assert.match(await inspection.locator(".frame").getAttribute("src"), /frame-Bronze-Small.webp$/);
@@ -250,7 +315,7 @@ try {
   await root.getByText("耗尽装置").click();
   await inspection.getByText("暂无对应品阶的图鉴资料").waitFor();
   assert.doesNotMatch(await inspection.innerText(), /停止运转/);
-  await returnToBattle.click();
+  await dismissInspection();
   await page.screenshot({ path: join(output, "history.png") });
   await root.getByRole("button", { name: /第 11 天.*未确认/ }).last().click();
   await root.getByText("棋盘未采集").waitFor();
@@ -283,7 +348,7 @@ try {
   const text = await inspection.locator(".detail-body:visible").boundingBox();
   assert.ok(picture.y + picture.height < text.y && text.x + text.width <= 393);
   await page.screenshot({ path: join(output, "inspection-portrait.png") });
-  await returnToBattle.click();
+  await dismissInspection();
   await page.setViewportSize({ width: 667, height: 320 });
   await root.getByRole("button", { name: "返回列表" }).click();
   await page.evaluate(() => { window.hold = true; });
@@ -330,15 +395,15 @@ try {
   await inspection.getByText(/该物品获得32治疗/).waitFor();
   assert.doesNotMatch(await inspection.innerText(), /获得(8|16|24)治疗/);
   assert.equal(await inspection.locator('img[src$="frame-Diamond-Small.webp"]').count(), 1);
-  await returnToBattle.click();
+  await dismissInspection();
   await root.getByText("鹰之护符").click();
   await inspection.getByText("品阶未知").waitFor();
   assert.equal(await inspection.locator(".image").count(), 1);
   assert.equal(await inspection.locator(".frame, .stats, .effect").count(), 0);
-  await returnToBattle.click();
+  await dismissInspection();
   await root.getByText("灼烧梭鱼").click();
   await inspection.getByText("暂无对应附魔说明").waitFor();
-  await inspection.getByText("Unknown").waitFor();
+  assert.doesNotMatch(await inspection.innerText(), /Unknown/);
   await page.evaluate(() => { delete window.testCards; });
   await page.evaluate(() => window.openCatalog("Vanessa"));
   assert.equal(await root.isVisible(), false);
@@ -359,7 +424,7 @@ try {
     if (expected === "毒素") await inspection.getByText("造成3灼烧").waitFor();
     else {
       await inspection.getByText("正在读取图鉴…").waitFor();
-      await returnToBattle.click();
+      await dismissInspection();
       await root.locator(".history-board .history-card").nth(0).click();
       await inspection.getByText("未知卡牌").waitFor();
       resumeLive();
@@ -424,7 +489,7 @@ try {
   await inspectSharedCatalog("Venimeux");
   assert.equal(liveRequests, 2, "Use one local snapshot across multiple taps");
   await root.locator(".history-board .history-card").nth(1).click();
-  await inspection.getByText("0022c409-c839-41e8-8022-65a407457dfe").waitFor();
+  assert.doesNotMatch(await inspection.innerText(), /0022c409-c839-41e8-8022-65a407457dfe/);
   assert.equal(await inspection.locator(".detail-body:visible").evaluate(el => el.scrollTop), 0);
   await checkPreview("未知卡牌", "黄金", "寒冰");
   await page.evaluate(() => window.trimMemory("lobby"));
@@ -436,7 +501,7 @@ try {
   await page.evaluate(() => window.openHistory());
   await root.getByRole("button", { name: /杜利/ }).first().click();
   await root.locator(".history-board .history-card").nth(2).click();
-  await inspection.getByText("8f18974c-eef9-4e82-a2d2-7f4e7c67daf8").waitFor();
+  assert.doesNotMatch(await inspection.innerText(), /8f18974c-eef9-4e82-a2d2-7f4e7c67daf8/);
   await checkPreview("未知卡牌", "青铜", "剧毒"); // Catalog default when no data are available.
   await page.unroute("**/catalog.json");
   await page.unroute("**/current-catalog.json");
@@ -481,16 +546,11 @@ try {
     const label = "dense-" + width + (right ? "-safe" : "");
     const g = await measureInspection(label);
     const slot = await closeSlot();
-    const cardClose = await returnToBattle.boundingBox();
     const effect = await inspection.getByText(/触发减速时/).boundingBox();
-    assert.equal(await returnToBattle.evaluate(el => {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      return range.getClientRects().length;
-    }), 1, "Keep card return label on one line");
-    console.log(label, JSON.stringify({ slot, cardClose, effect }));
-    assert.equal(slot.visibility, "hidden");
-    assert.ok(cardClose.x + cardClose.width <= slot.x || cardClose.y >= slot.y + 44);
+    assert.equal(await root.locator("button:visible").count(), 0);
+    assert.deepEqual(slot, { x: width - Math.max(12, right) - 44, y: Math.max(8, top),
+      width: 44, height: 44, visibility: "hidden" });
+    assert.ok(g.title[0] + g.title[2] <= slot.x || g.title[1] >= slot.y + 44);
     assert.ok(g.area[0] >= left + 12 && g.area[1] >= top + 12);
     assert.ok(g.text[1] + g.text[3] <= height - bottom - 12);
     assert.ok(effect.y + effect.height <= g.text[1] + g.text[3]);
@@ -500,8 +560,20 @@ try {
   await insetsSession.detach();
   const mainEffect = await inspection.getByText(/触发减速时/).boundingBox();
   assert.ok(mainEffect.y + mainEffect.height <= 430, "Main description below the fold");
-  assert.doesNotMatch(await inspection.innerText(), /Alive|伤害 32/);
-  await inspection.getByRole("button", { name: "实录属性" }).click();
+  assert.doesNotMatch(await inspection.textContent(), /Alive|伤害 32|实录属性|BuyPrice|未标单位/);
+  await inspection.getByText(/实录.*冷却 9 秒.*弹药上限 2/).waitFor();
+  await dismissInspection();
+  for (const side of [enemy, player]) {
+    for (const area of ["skills", "board"]) {
+      await side.locator(".history-" + area + " button").first().click();
+      await inspection.locator(".effect").first().waitFor();
+      assert.equal(await inspection.locator("button, .history-stats, details").count(), 0);
+      await dismissInspection();
+    }
+  }
+  await page.evaluate(() => { window.testing = true; });
+  await enemy.getByText("皮皮虾").click();
+  await inspection.getByRole("button", { name: "取证 · 实录属性" }).click();
   await inspection.getByText("伤害 32").waitFor();
   await page.screenshot({ path: join(output, "dense-recorded.png") });
   await inspection.getByText("其他采样字段").click();
@@ -510,9 +582,9 @@ try {
   await inspection.getByText("造成20伤害").waitFor();
   await page.setViewportSize({ width: 393, height: 852 });
   assert.ok(await inspection.evaluate(el => el.scrollWidth === el.clientWidth));
-  await page.screenshot({ path: join(output, "dense-portrait.png") });
+  await page.screenshot({ path: join(output, "dense-portrait-probe.png") });
   await page.setViewportSize({ width: 932, height: 430 });
-  await returnToBattle.click();
+  await dismissInspection();
   for (const [side, area, expected] of [
     [enemy, "board", "伤害 81"], [player, "board", "伤害 21"],
     [enemy, "skills", "剧毒 17"], [player, "skills", "剧毒 13"],
@@ -520,7 +592,7 @@ try {
     await side.locator(".history-" + area + " button").first().click();
     const stats = inspection.getByRole("button", { name: /实录/ });
     assert.equal(await inspection.getByText(expected, { exact: true }).isVisible(), false);
-    assert.equal(await stats.innerText(), area === "board" ? "两帧实录" : "实录属性");
+    assert.equal(await stats.innerText(), area === "board" ? "取证 · 两帧实录" : "取证 · 实录属性");
     await stats.click();
     await inspection.getByText(expected, { exact: true }).waitFor();
     if (area === "board") {
@@ -528,31 +600,33 @@ try {
       if (side === enemy) await page.screenshot({ path: join(output, "both-frames.png") });
     }
     await inspection.getByText(/开场实录/).waitFor();
-    await returnToBattle.click();
+    await dismissInspection();
   }
   await enemy.getByText("鹰之护符").nth(1).click();
   await inspection.getByRole("button", { name: "实录属性" }).click();
   await inspection.getByText("伤害 -7").waitFor();
   await inspection.getByText("弹药上限 0").waitFor();
   assert.equal(await inspection.locator("img[src=bad]").count(), 0);
-  await returnToBattle.click();
+  await dismissInspection();
   await root.getByRole("button", { name: "战斗中" }).click();
   await enemy.getByText("灼烧梭鱼").click();
   await inspection.getByText("弹药 1").waitFor();
   await inspection.getByText("造成3灼烧").waitFor();
   assert.doesNotMatch(await inspection.innerText(), /冷却 3 秒|造成99灼烧/);
+  await inspection.getByText("实录 · 冷却 2.5 秒", { exact: true }).waitFor();
   await inspection.getByRole("button", { name: /实录/ }).click();
   await inspection.getByText("加速 1700").waitFor();
-  await inspection.getByText("冷却 2.5 秒").waitFor();
+  await inspection.getByText("冷却 2.5 秒", { exact: true }).waitFor();
   assert.doesNotMatch(await inspection.innerText(), /造成3灼烧/);
   await inspection.locator('.history-stats img[src$="tooltip-Haste.webp"]').waitFor();
   await page.screenshot({ path: join(output, "recorded.png") });
-  await returnToBattle.click();
+  await dismissInspection();
+  await page.evaluate(() => { window.testing = false; });
   await player.getByText("灼烧梭鱼").click();
   await inspection.getByText("冷却 3 秒").waitFor();
   await inspection.getByText("弹药 1").waitFor();
   assert.doesNotMatch(await inspection.innerText(), /加速 1700/);
-  await returnToBattle.click();
+  await dismissInspection();
   await page.setViewportSize({ width: 667, height: 320 });
   await page.evaluate(() => { window.late = true; return window.openHistory({ nativeClose: true }); });
   await dooley.click();
@@ -654,6 +728,7 @@ try {
   assert.equal(await root.isVisible(), false);
   await openUnderCover();
   assert.deepEqual(await closeSlot(), smallSlot);
+  assert.equal(await nativeBack(), false, "Rebuilt document must start without a card");
   assert.deepEqual(errors, []);
   await action("更多").click();
   await root.getByText("BPP 账号").waitFor();

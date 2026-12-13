@@ -52,6 +52,7 @@ const tenWinPanel = createTenWinPanel({
 
 const historyRoot = document.getElementById("history-root");
 const historyPanel = createHistoryPanel(historyRoot, native, sharedCatalog, getCore);
+globalThis.dismissHistoryCard = historyPanel.dismissCard;
 globalThis.openHistory = async ({ nativeClose = false } = {}) => {
   historyRoot.classList.toggle("native-close", nativeClose);
   catalogPanel.hide();
