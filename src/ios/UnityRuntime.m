@@ -459,8 +459,19 @@ NSArray<NSValue *> *UnityObjectsInList(Object *list, ClassInfo *elementType) {
         array = unity.array_new(elementType, count);
         BOOL copied = NO;
         if (array) {
-            void *args[] = {array};
-            Call(Overload(type, "CopyTo", 1, 0, unity.object_get_class(array)), list, args, &copied);
+            ClassInfo *arrayType = unity.object_get_class(array);
+            const MethodInfo *copy = Overload(type, "CopyTo", 1, 0, arrayType);
+            // Dictionary<TKey,TValue>.ValueCollection on 13334 only exposes
+            // CopyTo(TValue[], Int32). Never invoke a different two-arg overload.
+            if (!copy && !strcmp(unity.class_get_name(type) ?: "", "ValueCollection")) {
+                copy = Overload(type, "CopyTo", 2, 0, arrayType);
+                const Type *indexType = copy ? unity.method_get_param(copy, 1) : NULL;
+                ClassInfo *integer = FindClass("System", "Int32");
+                if (!indexType || !integer || unity.class_from_type(indexType) != integer) return nil;
+            }
+            int32_t index = 0;
+            void *args[] = {array, &index};
+            Call(copy, list, args, &copied);
         }
         if (!copied) return nil;
     }

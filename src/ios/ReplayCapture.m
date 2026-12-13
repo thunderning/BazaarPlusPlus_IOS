@@ -35,8 +35,9 @@ static BOOL ReadList(Object *list, ClassInfo *type, int limit, RefList *out) {
 }
 
 static int Side(Object *value) {
-    NSString *name = UnityEnumName(value);
-    return [name isEqual:@"Player"] ? 0 : [name isEqual:@"Opponent"] ? 1 : -1;
+    int32_t raw;
+    return value && unity.object_get_class(value)==FindClass("BazaarGameShared.Domain.Core.Types","ECombatantId") &&
+        UnityReadInt32(value,&raw) && (raw==0 || raw==1) ? raw : -1;
 }
 
 static BOOL Append(NSMutableData *data, BPPTraceEvent row) {
@@ -46,7 +47,17 @@ static BOOL Append(NSMutableData *data, BPPTraceEvent row) {
 }
 
 static NSString *CardID(Object *box) {
-    if (!box || unity.object_get_class(box)!=FindClass("BazaarGameShared.Domain.Core","InstanceId")) return nil;
+    if (!box) return nil;
+    // Source is optional. Accept a boxed T or a present Nullable<T> whose
+    // payload itself has the exact InstanceId class. Never call struct getters.
+    ClassInfo *type = unity.object_get_class(box);
+    if (unity.class_is_valuetype(type) && !strcmp(unity.class_get_name(type) ?: "", "Nullable`1")) {
+        BOOL present;
+        if (!UnityFieldBool(box,"hasValue",&present) || !present) return nil;
+        box = UnityFieldObject(box,"value");
+    }
+    if (!box || unity.object_get_class(box)!=FindClass("BazaarGameShared.Domain.Core","InstanceId") ||
+        !unity.class_is_valuetype(unity.object_get_class(box))) return nil;
     NSString *key = UnityManagedString(UnityFieldObject(box,"<Value>k__BackingField"));
     return key.length && key.length<=128 ? key : nil;
 }
@@ -57,13 +68,44 @@ static int DictionaryCount(Object *dict) {
     return UnityUnboxInt32(Get(dict,"get_Count"),&n) && n>=0 && n<=4096 ? n : -1;
 }
 
+// Exact, case-sensitive instance joins within one capture window. A collision
+// never resolves by slot, card order, hero, or the first observed side.
+static void Register(NSMutableDictionary *index, NSString *key, NSString *templateID, int side) {
+    if (!key.length || key.length>128 || side<0) return;
+    NSString *identifier = templateID.length==36 ?
+        [[NSUUID alloc] initWithUUIDString:templateID].UUIDString.lowercaseString : nil;
+    if ([identifier isEqual:@"00000000-0000-0000-0000-000000000000"]) identifier = nil;
+    id previous = [index objectForKey:key];
+    if (previous==NSNull.null) return;
+    NSNumber *offset = @((side+1)*256);
+    NSString *old = [previous objectForKey:@"id"];
+    if (previous && (![[previous objectForKey:@"side"] isEqual:offset] ||
+                     (old && identifier && ![old isEqual:identifier]))) {
+        [index setObject:NSNull.null forKey:key];
+        return;
+    }
+    identifier = identifier ?: old;
+    [index setObject:identifier ? @{@"side":offset,@"id":identifier} : @{@"side":offset} forKey:key];
+}
+
+static void AddSnapshot(NSMutableDictionary *index, NSDictionary *sample) {
+    for (int side=0;side<2;side++) {
+        NSDictionary *owner = side ? [sample objectForKey:@"opponent"] : sample;
+        NSDictionary *cards = [owner objectForKey:@"cards"];
+        for (NSString *zone in @[@"board",@"skills"]) {
+            for (NSDictionary *card in [cards objectForKey:zone])
+                Register(index,[card objectForKey:@"instanceId"],[card objectForKey:@"id"],side);
+        }
+    }
+}
+
 // One reward-state sample. Never look through _sequence. A partial or
 // ambiguous spawn index cannot establish ownership of a card.
-static NSDictionary *SpawnSides(Object *replay, NSString **status) {
+static void AddSpawns(NSMutableDictionary *index, Object *replay, NSString **status) {
     *status = @"回放集合未知";
-    if (!replay || unity.object_get_class(replay)!=FindClass("TheBazaar","ReplayState")) return nil;
+    if (!replay || unity.object_get_class(replay)!=FindClass("TheBazaar","ReplayState")) return;
     Object *collection = UnityFieldObject(replay,"_combatCollection");
-    if (!collection || unity.object_get_class(collection)!=FindClass("TheBazaar","ReplayCardCollection")) return nil;
+    if (!collection || unity.object_get_class(collection)!=FindClass("TheBazaar","ReplayCardCollection")) return;
     Object *spawn = UnityFieldObject(collection,"SpawnEvents");
     Object *player = UnityFieldObject(collection,"Player");
     const char *ns = "BazaarGameShared.Infra.Messages.GameSimEvents";
@@ -73,21 +115,20 @@ static NSDictionary *SpawnSides(Object *replay, NSString **status) {
     *status = [NSString stringWithFormat:@"生成 %d 移除 %d 卡更新 %d 玩家属性 %d",count,
         DictionaryCount(UnityFieldObject(collection,"DespawnEvents")),
         DictionaryCount(UnityFieldObject(collection,"CardUpdates")),attrs];
-    if (count<=0 || count>128) return nil;
+    if (count<=0 || count>128) return;
     ClassInfo *type = FindClass(ns,"GameSimEventCardSpawned");
-    if (!type || unity.class_is_valuetype(type)) return nil;
+    if (!type || unity.class_is_valuetype(type)) return;
     NSArray *values = UnityObjectsInList(Get(spawn,"get_Values"),type);
-    if (values.count!=(NSUInteger)count) return nil;
-    NSMutableDictionary *sides = [NSMutableDictionary dictionary];
+    if (values.count!=(NSUInteger)count) return;
+
     for (NSValue *entry in values) {
         Object *event = entry.pointerValue;
-        if (!event || unity.object_get_class(event)!=type) return nil;
+        if (!event || unity.object_get_class(event)!=type) return;
         NSString *key = UnityManagedString(UnityFieldObject(event,"<InstanceId>k__BackingField"));
         int side = Side(UnityFieldObject(event,"<CombatantId>k__BackingField"));
-        if (!key.length || key.length>128 || side<0 || [sides objectForKey:key]) return nil;
-        [sides setObject:@((side+1)*256) forKey:key];
+        NSString *templateID = UnityManagedString(UnityFieldObject(event,"<TemplateId>k__BackingField"));
+        Register(index,key,templateID,side);
     }
-    return sides;
 }
 
 static unsigned Alias(NSMutableDictionary *aliases, NSDictionary *sides, NSString *key) {
@@ -95,7 +136,9 @@ static unsigned Alias(NSMutableDictionary *aliases, NSDictionary *sides, NSStrin
     NSNumber *number = [aliases objectForKey:key];
     if (number) return number.unsignedIntValue;
     if (aliases.count>=255) return 0;
-    unsigned value = (unsigned)aliases.count+1 + [[sides objectForKey:key] unsignedIntValue];
+    id entry = [sides objectForKey:key];
+    unsigned offset = entry==NSNull.null ? 0 : [[entry objectForKey:@"side"] unsignedIntValue];
+    unsigned value = (unsigned)aliases.count+1 + offset;
     [aliases setObject:@(value) forKey:key];
     return value;
 }
@@ -104,13 +147,10 @@ static BPPTraceEvent Effect(Object *event, int frame, NSMutableDictionary *alias
     BPPTraceEvent row = {.frame=frame,.kind=BPPEffect};
     Object *action = UnityFieldObject(event,"<ActionType>k__BackingField");
     if (action && unity.object_get_class(action)==FindClass("BazaarGameShared.Domain.Effect","EActionCommandType")) {
-        NSArray *names = @[@"CardCharge",@"CardDestroy",@"CardFreeze",@"CardHaste",@"CardReload",@"CardSlow",
-            @"CardTransform",@"PlayerBurnApply",@"PlayerDamage",@"PlayerHeal",@"PlayerPoisonApply",
-            @"PlayerRegenApply",@"PlayerShieldApply",@"PlayerRageApply",@"CardForceUse",@"CardEnchant",
-            @"CardModifyAttribute",@"PlayerModifyAttribute"];
-        NSString *name = UnityEnumName(action);
-        NSUInteger index = name ? [names indexOfObject:name] : NSNotFound;
-        if (index<BPPActionCount) row.flags = index+1;
+        // T9898 on build 13334 is Int32. v3 uses the contiguous declared
+        // values 1 (CardAddTags) through 55 (CardTiny), 0 for absent/unknown.
+        int32_t raw;
+        if (UnityReadInt32(action,&raw) && raw>0 && raw<=BPPActionCountV3) row.flags = raw;
     }
     unsigned from = Alias(aliases,sides,CardID(UnityFieldObject(event,"<Source>k__BackingField")));
     Object *target = UnityFieldObject(event,"<Target>k__BackingField");
@@ -155,17 +195,22 @@ static void Attributes(NSMutableData *data, Object *owner, unsigned frame, BOOL 
     const char *name = card ? "CombatSimCardAttributeUpdate" : "CombatSimPlayerAttributeUpdate";
     NSArray *items = Updates(UnityFieldObject(owner,"Attributes"),name,budget);
     if (!items.count) return;
-    NSArray *fields = card ? @[@"Ammo",@"Freeze",@"Haste",@"Slow",@"DamageAmount"]
-                           : @[@"Health",@"HealthMax",@"Shield",@"Burn",@"Poison",@"HealthRegen",@"Rage"];
+    // T10142 and T10166 constants on 13334. Preserve v2 attribute indices.
+    static const int32_t cards[] = {0,15,9,12,27}; // Ammo, Freeze, Haste, Slow, DamageAmount
+    static const int32_t players[] = {10,11,19,0,16,12,34}; // HP, max, shield, burn, poison, regen, rage
+    const int32_t *fields = card ? cards : players;
+    unsigned count = card ? BPPCardFields : BPPPlayerFields;
     ClassInfo *type = FindClass("BazaarGameShared.Domain.Core.Types",card ? "ECardAttributeType" : "EPlayerAttributeType");
     for (NSValue *entry in items) {
         Object *change = entry.pointerValue;
         if (!change || unity.object_get_class(change)!=FindClass(space,name)) continue;
         Object *attribute = UnityFieldObject(change,"AttributeType");
         if (!attribute || unity.object_get_class(attribute)!=type) continue;
-        NSString *key = UnityEnumName(attribute);
-        NSUInteger index = key ? [fields indexOfObject:key] : NSNotFound;
-        if (index==NSNotFound) continue;
+        int32_t raw;
+        if (!UnityReadInt32(attribute,&raw)) continue;
+        unsigned index = 0;
+        while (index<count && fields[index]!=raw) index++;
+        if (index==count) continue;
         BPPTraceEvent row = {.frame=frame, .kind=card ? BPPCardValue+index : BPPPlayerValue,
                              .flags=card ? actor & 255 : 2*index+actor};
         if (!UnityFieldInt32(change,"CurrentValue",&row.amount) || !Append(data,row)) {
@@ -176,7 +221,8 @@ static void Attributes(NSMutableData *data, Object *owner, unsigned frame, BOOL 
     }
 }
 
-NSData *BPPProjectSim(Object *sim, Object *replay, unsigned *frames, BOOL *won, NSString **reason) {
+NSData *BPPProjectSim(Object *sim, Object *replay, NSDictionary *sample, NSDictionary **templates,
+                      unsigned *frames, BOOL *won, NSString **reason) {
     *reason = @"胜负字段";
     if (!sim || unity.object_get_class(sim)!=FindClass(space,"CombatSim")) return nil;
     int winner = Side(UnityFieldObject(sim,"Winner"));
@@ -204,7 +250,10 @@ NSData *BPPProjectSim(Object *sim, Object *replay, unsigned *frames, BOOL *won, 
     for (int k=1;k<BPPHealth;k++) kinds[k]=FindClass(space,names[k-1]);
     NSMutableData *data = [NSMutableData data];
     NSString *status;
-    NSDictionary *sides = SpawnSides(replay,&status);
+    NSMutableDictionary *sides = [NSMutableDictionary dictionary];
+    AddSpawns(sides,replay,&status);
+    AddSnapshot(sides,sample);
+    AddSnapshot(sides,[sample objectForKey:@"duringCombat"]);
     NSMutableDictionary *aliases = [NSMutableDictionary dictionary];
     UpdateBudget budget = {.remaining=2048, .deadline=NSProcessInfo.processInfo.systemUptime+0.020};
     NSMutableData *extra = [NSMutableData data];
@@ -231,6 +280,14 @@ NSData *BPPProjectSim(Object *sim, Object *replay, unsigned *frames, BOOL *won, 
                     actions += row.flags!=0;
                     sources += (row.amount & 65535)!=0;
                     targets += (row.amount >> 16)!=0;
+                }
+            }
+            if (kind==BPPCost || kind==BPPAura || kind==BPPTrigger) {
+                // T9634, T9640 and T9642 have distinct fields. Never substitute
+                // TriggerSource or infer a target from the next health change.
+                const char *field = kind==BPPCost ? "<ExecutingCard>k__BackingField" : "<Source>k__BackingField";
+                @autoreleasepool {
+                    row.amount = Alias(aliases,sides,CardID(UnityFieldObject(event,field)));
                 }
             }
             if (kind==BPPDeath) {
@@ -285,9 +342,31 @@ NSData *BPPProjectSim(Object *sim, Object *replay, unsigned *frames, BOOL *won, 
         budget.omitted++;
         budget.players = budget.cards = 0;
     }
+    // Ignore aliases observed only in unrecorded updates or discarded extras.
+    BOOL used[256] = {0};
+    const BPPTraceEvent *rows = data.bytes;
+    for (NSUInteger i=0;i<data.length/sizeof *rows;i++) {
+        if (rows[i].kind>=BPPCardValue) used[rows[i].flags] = YES;
+        if (rows[i].kind==BPPCost || rows[i].kind==BPPAura || rows[i].kind==BPPTrigger)
+            used[rows[i].amount & 255] = YES;
+        if (rows[i].kind!=BPPEffect) continue;
+        used[rows[i].amount & 255] = YES;
+        unsigned target = (uint32_t)rows[i].amount >> 16;
+        if (target<BPPPlayerTarget) used[target & 255] = YES;
+    }
+    NSMutableDictionary *cards = [NSMutableDictionary dictionary];
+    unsigned resolved = 0;
+    for (NSString *key in aliases) {
+        NSNumber *code = [aliases objectForKey:key];
+        if (code.unsignedIntValue<=255 || !used[code.unsignedIntValue & 255]) continue;
+        resolved++;
+        NSString *identifier = [[sides objectForKey:key] objectForKey:@"id"];
+        if (identifier) [cards setObject:identifier forKey:code];
+    }
+    if (templates) *templates = [cards copy];
     status = [status stringByAppendingFormat:@" · 属性实录 玩家 %d 卡 %d%@",budget.players,budget.cards,
         budget.omitted ? @"（部分跳过）" : @""];
-    *reason = deaths==1 ? [NSString stringWithFormat:@"%@ · 映射 %lu · 动作 %d 来源 %d 目标 %d",
-        status,(unsigned long)sides.count,actions,sources,targets] : @"死亡事件数";
+    *reason = deaths==1 ? [NSString stringWithFormat:@"%@ · 阵营 %u 模板 %lu · 动作 %d 来源 %d 目标 %d",
+        status,resolved,(unsigned long)cards.count,actions,sources,targets] : @"死亡事件数";
     return deaths==1 ? [data copy] : nil;
 }

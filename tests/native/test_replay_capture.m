@@ -25,7 +25,9 @@ static ClassInfo *ClassOf(Object *o) { return o->type; }
 static const char *Name(ClassInfo *c) { return c->name; }
 static uint32_t Rank(ClassInfo *c) { return c->element!=NULL; }
 static ClassInfo *Element(ClassInfo *c) { return c->element; }
-static bool Value(ClassInfo *c) { (void)c; return false; }
+static bool Value(ClassInfo *c) {
+    return !strcmp(c->name,"InstanceId") || !strcmp(c->name,"Nullable`1");
+}
 static uint32_t Length(Object *o) { return o->count; }
 static uint32_t Offset(void) { return offsetof(Object,items); }
 static FieldInfo *Field(ClassInfo *c,const char *key) {
@@ -40,26 +42,29 @@ UnityApi unity = {
     .class_is_valuetype=Value,.array_length=Length,.array_object_header_size=Offset,
     .class_get_field_from_name=Field,.field_get_flags=Flags,.field_get_type=FieldType,.class_from_type=Declared
 };
-NSString *UnityEnumName(Object *o) { if (o && !strcmp(o->type->name,"EActionCommandType")) return @"PlayerDamage";
-    if (o && !strcmp(o->type->name,"ECardAttributeType")) return @"Ammo";
-    if (o && !strcmp(o->type->name,"EPlayerAttributeType")) return @"Shield";
-    return o ? [NSString stringWithUTF8String:o->type->name] : nil; }
+BOOL UnityReadInt32(Object *o,int32_t *out) {
+    assert(o->type->name[0]=='E');
+    *out=o->count;
+    return YES;
+}
 BOOL UnityFieldInt32(Object *o,const char *key,int32_t *out) {
     assert(!strcmp(key,"CurrentValue") || !strcmp(key,"_size") || !strcmp(key,"Amount"));
     *out=o->count;
     return YES;
 }
 BOOL UnityFieldBool(Object *o,const char *key,BOOL *out) {
-    (void)o;
-    *out=!strcmp(key,"IsCrit");
+    *out=!strcmp(key,"hasValue") ? o->count : !strcmp(key,"IsCrit");
     return YES;
 }
 Object *UnityFieldObject(Object *o,const char *key) {
     const char *fields[][6] = {
         {"ReplayState","_combatCollection"},{"ReplayCardCollection","SpawnEvents","DespawnEvents","CardUpdates","Player"},
         {"SimUpdatePlayer","Attributes"},
-        {"GameSimEventCardSpawned","<InstanceId>k__BackingField","<CombatantId>k__BackingField"},
-        {"InstanceId","<Value>k__BackingField"},
+        {"GameSimEventCardSpawned","<InstanceId>k__BackingField","<CombatantId>k__BackingField","<TemplateId>k__BackingField"},
+        {"Nullable`1","value"},{"InstanceId","<Value>k__BackingField"},
+        {"CombatSimEventCardActionCostSpent","<ExecutingCard>k__BackingField"},
+        {"CombatSimEventEffectAuraExecuted","<Source>k__BackingField"},
+        {"CombatSimEventEffectTriggered","<Source>k__BackingField"},
         {"CombatSimEventEffectExecuted","<ActionType>k__BackingField","<Source>k__BackingField","<Target>k__BackingField"},
         {"EffectTargetPlayer","Target"},{"EffectTargetCard","Target"},
         {"BoardManager","_lastCombatSim"}, {"List`1","_items"}, {"CombatSim","Winner","Loser","Frames"},
@@ -80,7 +85,7 @@ Object *Get(Object *o,const char *key) {
     return o;
 }
 BOOL UnityUnboxInt32(Object *o,int32_t *value) { *value=o->count; return YES; }
-NSString *UnityManagedString(Object *o) { return o ? (o->count ? @"Foo" : @"foo") : nil; }
+NSString *UnityManagedString(Object *o) { return o ? (o->count==2 ? @"840b6bc5-4786-40bc-b864-cc5c2b78641a" : o->count ? @"Foo" : @"foo") : nil; }
 NSArray *UnityObjectsInList(Object *o,ClassInfo *type) {
     assert(o->count==1 && o->items[0]->type==type);
     return @[[NSValue valueWithPointer:o->items[0]]];
@@ -88,7 +93,7 @@ NSArray *UnityObjectsInList(Object *o,ClassInfo *type) {
 #define CLASS(n) FindClass("",n)
 int main(void) {
     @autoreleasepool {
-        Object p={.type=CLASS("Player")}, q={.type=CLASS("Opponent")};
+        Object p={.type=CLASS("ECombatantId")}, q={.type=p.type,.count=1};
         Object death={CLASS("CombatSimEventCombatantDied"),0,{&q}};
         Object effect={.type=CLASS("CombatSimEventEffectTriggered")};
         Object adjustment={.type=CLASS("CombatSimPlayerHealthAdjustment"),.count=-81};
@@ -103,70 +108,114 @@ int main(void) {
         BOOL known=NO, won=NO;
         unsigned count=0;
         NSString *why=nil;
-        NSData *data=BPPProjectSim(BPPBoardSim(&board,&known),NULL,&count,&won,&why);
+        NSData *data=BPPProjectSim(BPPBoardSim(&board,&known),NULL,nil,NULL,&count,&won,&why);
         BPPTraceEvent expected[]={{0,9,0,0},{0,BPPDeath,1,0},{0,BPPHealth,3,-81}};
         assert(known && count==1 && won && data.length==sizeof expected && !memcmp(data.bytes,expected,data.length));
         sqlite3 *db=BPPHistoryOpen(":memory:");
         NSString *run=NSUUID.UUID.UUIDString, *battle=NSUUID.UUID.UUIDString;
         assert(BPPHistorySave(db,run.UTF8String,1,true,"{}","{}"));
-        assert(BPPTraceSave(db,run,battle,1,count,won,data));
+        assert(BPPTraceSave(db,run,battle,1,count,won,data,nil));
         assert([BPPTraceLoad(db,run,battle,1,won,NULL) isEqual:data]);
         sqlite3_close(db);
         Object rawKey={.type=CLASS("String")}, other={.type=rawKey.type,.count=1};
         Object from={CLASS("InstanceId"),0,{&rawKey}}, to={from.type,0,{&other}};
-        Object target={CLASS("EffectTargetPlayer"),0,{&q}}, action={.type=CLASS("EActionCommandType")};
+        Object target={CLASS("EffectTargetPlayer"),0,{&q}}, action={.type=CLASS("EActionCommandType"),.count=24};
         Object executed={CLASS("CombatSimEventEffectExecuted"),0,{&action,&from,&target}};
-        Object spawned={CLASS("GameSimEventCardSpawned"),0,{&rawKey,&p}};
+        Object templateID={.type=rawKey.type,.count=2};
+        Object spawned={CLASS("GameSimEventCardSpawned"),0,{&rawKey,&p,&templateID}};
         Object dict={CLASS("Dictionary`2"),1,{&spawned}}, update={CLASS("SimUpdatePlayer"),0,{&dict}};
         Object collection={CLASS("ReplayCardCollection"),0,{&dict,&dict,&dict,&update}};
         Object replay={CLASS("ReplayState"),0,{&collection}};
         ev.items[0]=&executed;
-        NSData *rich=BPPProjectSim(&sim,&replay,&count,&won,&why);
-        expected[0]=(BPPTraceEvent){0,8,9,257 | (1026<<16)};
+        NSData *rich=BPPProjectSim(&sim,&replay,nil,NULL,&count,&won,&why);
+        expected[0]=(BPPTraceEvent){0,8,24,257 | (1026<<16)};
         assert(rich.length==sizeof expected && !memcmp(rich.bytes,expected,sizeof expected));
-        assert([why containsString:@"映射 1"]);
+        assert([why containsString:@"阵营 1 模板 1"]);
         target.type=CLASS("EffectTargetCard");
         target.items[0]=&to;
-        rich=BPPProjectSim(&sim,&replay,&count,&won,&why);
+        rich=BPPProjectSim(&sim,&replay,nil,NULL,&count,&won,&why);
         expected[0].amount=257 | (2<<16);
         assert(rich.length==sizeof expected && !memcmp(rich.bytes,expected,sizeof expected));
-        Object ammo={.type=CLASS("ECardAttributeType")}, shield={.type=CLASS("EPlayerAttributeType")};
+        Object ammo={.type=CLASS("ECardAttributeType")}, shield={.type=CLASS("EPlayerAttributeType"),.count=19};
         Object ca={CLASS("CombatSimCardAttributeUpdate"),2,{&ammo}}, pa={CLASS("CombatSimPlayerAttributeUpdate"),34,{&shield}};
         Object cd={dict.type,1,{&ca}}, pd={dict.type,1,{&pa}};
         Object change={CLASS("CombatSimCardUpdate"),0,{&from,&cd}}, updates={dict.type,1,{&change}};
         frame.items[3]=&updates;
         player.items[1]=&pd;
-        rich=BPPProjectSim(&sim,&replay,&count,&won,&why);
+        rich=BPPProjectSim(&sim,&replay,nil,NULL,&count,&won,&why);
         BPPTraceEvent series[]={expected[0],expected[1],expected[2],{0,17,5,34},{0,18,1,2}};
         assert(rich.length==sizeof series && !memcmp(rich.bytes,series,sizeof series));
+        NSDictionary *templates = nil;
+        NSString *cannon = @"c74239b9-563c-4672-b664-9c9f22329f19";
+        NSDictionary *opponent = @{@"cards":@{@"board":@[@{@"instanceId":@"Foo",@"id":cannon}]}};
+        NSDictionary *sample = @{@"duringCombat":@{@"opponent":opponent}};
+        Object optional={CLASS("Nullable`1"),1,{&from}};
+        executed.items[1]=&optional;
+        rich=BPPProjectSim(&sim,&replay,sample,&templates,&count,&won,&why);
+        series[0].amount=257 | (514<<16);
+        assert(rich.length==sizeof series && !memcmp(rich.bytes,series,sizeof series));
+        assert(templates.count==2 && [[templates objectForKey:@514] isEqual:cannon]);
+        assert([[templates objectForKey:@257] isEqual:UnityManagedString(&templateID)]);
+        Object cost={CLASS("CombatSimEventCardActionCostSpent"),0,{&from}};
+        Object aura={CLASS("CombatSimEventEffectAuraExecuted"),0,{&to}};
+        effect.items[0]=&optional;
+        Object *sourceEvents[]={&cost,&aura,&effect};
+        int kinds[]={BPPCost,BPPAura,BPPTrigger};
+        for (unsigned i=0;i<3;i++) {
+            ev.items[0]=sourceEvents[i];
+            rich=BPPProjectSim(&sim,&replay,sample,&templates,&count,&won,&why);
+            const BPPTraceEvent *row=rich.bytes;
+            assert(row && row->kind==kinds[i] && row->amount==(i==1?513:257));
+            assert([[templates objectForKey:@(row->amount)] isEqual:i==1?cannon:UnityManagedString(&templateID)]);
+        }
+        effect.items[0]=NULL;
+        ev.items[0]=&executed;
+        executed.items[1]=&to;
+        target.items[0]=&from;
+        rich=BPPProjectSim(&sim,&replay,sample,&templates,&count,&won,&why);
+        assert(rich && ((const BPPTraceEvent *)rich.bytes)->amount==(513 | (258<<16)));
+        executed.items[1]=&optional;
+        target.items[0]=&to;
+        puts("Cost, aura, trigger source and both directions of card targeting passed");
+        optional.count=0;
+        action.count=99;
+        rich=BPPProjectSim(&sim,&replay,sample,&templates,&count,&won,&why);
+        const BPPTraceEvent *unknown=rich.bytes;
+        assert(unknown && !unknown->flags && !(unknown->amount & 65535));
+        action.count=24;
+        executed.items[1]=&from;
+        NSDictionary *conflict=@{@"cards":@{@"board":@[@{@"instanceId":@"foo",@"id":cannon}]}};
+        rich=BPPProjectSim(&sim,&replay,conflict,&templates,&count,&won,&why);
+        assert(rich && !templates.count && (((const BPPTraceEvent *)rich.bytes)->amount & 65535)==1);
+        puts("13334 raw command, boxed nullable, missing source, spawn and snapshot join, conflicting template passed");
         updates.count=129;
-        rich=BPPProjectSim(&sim,&replay,&count,&won,&why);
+        rich=BPPProjectSim(&sim,&replay,nil,NULL,&count,&won,&why);
         assert(rich.length==4*sizeof(*series) && [why containsString:@"部分跳过"]);
         frame.items[3]=player.items[1]=NULL;
         puts("Recorded actual player shield and card ammo, skipped oversized dictionary without losing base events");
         replay.items[0]=NULL;
         target.items[0]=&from;
-        rich=BPPProjectSim(&sim,&replay,&count,&won,&why);
+        rich=BPPProjectSim(&sim,&replay,nil,NULL,&count,&won,&why);
         expected[0].amount=1 | (1<<16);
         assert(rich.length==sizeof expected && !memcmp(rich.bytes,expected,sizeof expected));
         ev.items[0]=&effect;
         puts("ReplayState spawn side, card identity, case sensitivity, player target, missing collection passed");
         death.items[0]=&p;
-        assert(!BPPProjectSim(&sim,NULL,&count,&won,&why));
+        assert(!BPPProjectSim(&sim,NULL,nil,NULL,&count,&won,&why));
         death.items[0]=&q;
         ev.items[0]=NULL;
-        assert(!BPPProjectSim(&sim,NULL,&count,&won,&why));
+        assert(!BPPProjectSim(&sim,NULL,nil,NULL,&count,&won,&why));
         ev.items[0]=&p;
-        assert(!BPPProjectSim(&sim,NULL,&count,&won,&why));
+        assert(!BPPProjectSim(&sim,NULL,nil,NULL,&count,&won,&why));
         ev.items[0]=&effect;
         events.count=3;
-        assert(!BPPProjectSim(&sim,NULL,&count,&won,&why));
+        assert(!BPPProjectSim(&sim,NULL,nil,NULL,&count,&won,&why));
         events.count=2;
         frames.count=BPPMaxFrames+1;
-        assert(!BPPProjectSim(&sim,NULL,&count,&won,&why));
+        assert(!BPPProjectSim(&sim,NULL,nil,NULL,&count,&won,&why));
         frames.count=1;
         ha.element=effect.type;
-        assert(!BPPProjectSim(&sim,NULL,&count,&won,&why));
+        assert(!BPPProjectSim(&sim,NULL,nil,NULL,&count,&won,&why));
         board.items[0]=&q;
         assert(!BPPBoardSim(&board,&known) && !known);
         board.items[0]=NULL;

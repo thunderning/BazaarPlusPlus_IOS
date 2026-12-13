@@ -31,7 +31,7 @@ try {
           return { active: true };
         }
         const traces = [{run:"R",battle:"B",version:1,time:1783803000000,frames:89,events:45},
-          {run:"R",battle:"A",version:2,time:1783801000000,frames:57,events:22}];
+          {run:"R",battle:"A",version:window.newTrace ? 3 : 2,time:1783801000000,frames:57,events:22}];
         if (action === "traceRecent") return traces;
         // The archive can be opened with no recent Unity frame or known scene.
         if (action === "traceGate") return 0;
@@ -44,10 +44,17 @@ try {
           const view = new DataView(bytes.buffer);
           for (let i=0;i<row.events-2;i++) bytes[8*i+2] = 9;
           bytes.set(row.version===1 ? [0,0,8,0] : [0,0,8,9,1,1,2,4]);
-          if (row.version===2) bytes.set([0,0,17,5,34,0,0,0, 0,0,18,1,2,0,0,0],bytes.length-32);
+          if (row.version>=2) bytes.set([0,0,17,5,34,0,0,0, 0,0,18,1,2,0,0,0],bytes.length-32);
           bytes.set([4,0,16,3],bytes.length-16);
           view.setInt32(bytes.length-12,row.version===1 ? -99 : -24,true);
           bytes.set([5,0,10,1],bytes.length-8);
+          if (row.version===3) {
+            const missing = window.newTrace==="empty";
+            row.templates = missing ? {} : {257:"840b6bc5-4786-40bc-b864-cc5c2b78641a",514:"c74239b9-563c-4672-b664-9c9f22329f19"};
+            bytes.set(missing ? [0,0,8,0,0,0,0,0] : [0,0,8,8,1,1,2,2]);
+            if (!missing) bytes.set([0,0,9,0,2,2,0,0, 0,0,9,0,2,2,0,0, 0,0,16,0,7,0,0,0],8);
+            bytes.set([4,0,16,7],bytes.length-16);
+          }
           return {...row, battle:window.wrongBattle ?? row.battle, records:btoa(String.fromCharCode(...bytes))};
         }
         if (action === "traceStart") window.tracing = true;
@@ -880,13 +887,43 @@ try {
   await root.locator(".selected-trace").getByText(/57 帧/).waitFor();
   await inspect.first().click();
   await root.getByText(/旧档缺少来源/).waitFor();
-  await action("下帧").click();
+  await action("暴击 1 次").click();
   await root.getByText("对方 · 生命变化 -99 · 暴击").waitFor();
+  await action("阵亡 · #5").click();
+  await root.getByText("对方 · 阵亡").waitFor();
+  await action("显示全部事件帧").click();
+  await action("上帧").click();
+  await action("上帧").click();
+  await root.getByText(/43 条效果未记录详情/).waitFor();
+  await action("仅看重点帧").click();
   // Remaining open past the old 500 ms frame timeout must not clear a valid archive.
   await page.waitForTimeout(650);
   assert.equal(await root.getByText("对方 · 生命变化 -99 · 暴击").isVisible(),true);
   await action("返回采录").click();
-  await page.evaluate(() => { window.wrongBattle="B"; });
+  for (const mode of ["mapped","empty"]) {
+    await page.evaluate(mode => { window.newTrace=mode; },mode);
+    await action("刷新").click();
+    await root.getByText(/v3 .*57 帧/).waitFor();
+    await inspect.last().click();
+    if (mode==="mapped") {
+      await root.getByText(/v3 卡名 2\/2 .*动作 1\/1 .*来源 1\/1 .*目标 1\/1/).waitFor();
+      await root.getByText("冻结 · 本方食人鱼 #1 → 对方火炮 #2").waitFor();
+      await root.getByText("本方食人鱼 #1 · 弹药 = 2").waitFor();
+      await root.getByText("效果触发 · 对方火炮 #2 × 2").waitFor();
+      await action("本方最大单次 +7 · #0").click();
+      await root.getByText("本方 · 生命变化 +7").waitFor();
+    } else {
+      await root.getByText(/v3 卡名 0\/1 .*动作 0\/1 .*来源 0\/1 .*目标 0\/1/).waitFor();
+      assert.equal(await root.getByText(/食人鱼|火炮/).count(),0);
+    }
+    await action("已减伤 1 次").click();
+    await root.getByText("对方 · 生命变化 -24 · 暴击 · 已减伤").waitFor();
+    await action("返回采录").click();
+    await root.locator(".selected-trace").getByText(/v3 .*57 帧/).waitFor();
+  }
+  await page.evaluate(() => { window.newTrace=null; window.wrongBattle="B"; });
+  await action("刷新").click();
+  await root.getByText(/v2 .*57 帧/).waitFor();
   await inspect.last().click();
   await root.getByText(/采录与所选场次不符/).waitFor();
   await action("返回采录").click();
@@ -907,7 +944,7 @@ try {
   await inspect.first().click();
   await root.getByText(/旧档缺少来源/).waitFor();
   await page.evaluate(() => window.releaseEvents());
-  await action("下帧").click();
+  await action("暴击 1 次").click();
   await root.getByText("对方 · 生命变化 -99 · 暴击").waitFor();
   await action("自动浏览").click();
   await page.evaluate(() => {
@@ -932,7 +969,7 @@ try {
   }
   await action("返回更多").click();
   assert.deepEqual(errors,[]);
-  console.log("Event viewer passed v2 A, v1 B, no Unity state, expiry, corruption, version, bridge and mismatched battle");
+  console.log("Event viewer passed v3 names, missing data and jumps, v2 A, v1 B, no Unity state, expiry, corruption, version, bridge and mismatched battle");
   await action("只读取证").click();
   await root.getByText(/跨重启/).first().waitFor();
   await action("开始取证").click();

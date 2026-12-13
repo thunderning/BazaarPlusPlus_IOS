@@ -79,6 +79,7 @@ static NSString *traceBattle, *baselineFailure;
 static BOOL newSim, traceWon, sawReplay;
 static unsigned traceFrames;
 static NSData *projection;
+static NSDictionary *traceSample, *traceTemplates;
 static NSMutableArray<NSString *> *traceLog;
 
 static void TraceNote(NSString *line) {
@@ -93,6 +94,7 @@ static void ResetTrace(NSString *reason) {
     traceBoard = traceSim = 0;
     traceBattle = nil;
     projection = nil;
+    traceSample = traceTemplates = nil;
     newSim = sawReplay = NO;
     baselineAt = 0;
     baselineFailure = nil;
@@ -184,7 +186,10 @@ static void ObserveTrace(GameFrameSnapshot *frame, BOOL playing) {
     }
     NSString *reason = nil;
     NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
-    projection = BPPProjectSim(sim,frame.appState,&traceFrames,&traceWon,&reason);
+    NSDictionary *templates = nil;
+    projection = BPPProjectSim(sim,frame.appState,traceSample,&templates,&traceFrames,&traceWon,&reason);
+    traceTemplates = templates;
+    traceSample = nil;
     if (!projection) {
         ResetTrace([NSString stringWithFormat:@"拒绝 · %@ · %u 帧",reason,traceFrames]);
         return;
@@ -204,13 +209,14 @@ static void SaveTrace(NSString *run, NSDictionary *row, BOOL won) {
         return;
     }
     NSData *data = projection;
+    NSDictionary *templates = traceTemplates;
     unsigned count = traceFrames;
     NSMutableArray *session = traceLog;
     ResetTrace(nil);
     // Ordered after the matching history checkpoint. Failure cannot invalidate history.
     dispatch_async(HistoryQueue(), ^{
         sqlite3 *db = Database();
-        BOOL saved = !writeFailed && BPPTraceSave(db,run,row[@"id"],[row[@"time"] longLongValue],count,won,data);
+        BOOL saved = !writeFailed && BPPTraceSave(db,run,row[@"id"],[row[@"time"] longLongValue],count,won,data,templates);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (traceLog==session) TraceNote(saved ? @"已保存" : @"写入或校验失败");
         });
@@ -561,6 +567,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
                     ResetTrace(nil);
                 } else {
                     traceBattle = row[@"id"];
+                    traceSample = battles.lastObject;
                     TraceNote(@"PvP · 开窗");
                     ObserveTrace(frame,playing);
                 }
@@ -572,6 +579,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         // and an opponent that had not yet loaded on the first frame.
         NSMutableDictionary *row = [battles.lastObject mutableCopy];
         row[@"duringCombat"] = BattleFrame(frame, now, ReadHistoryLoadout(frame.player));
+        if ([traceBattle isEqual:row[@"id"]]) traceSample = [row copy];
         battles[battles.count - 1] = [row copy];
         changed = YES;
     }

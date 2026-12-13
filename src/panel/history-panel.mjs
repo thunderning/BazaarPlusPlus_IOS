@@ -603,9 +603,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   }
 
   // The only inputs are checksum-verified local scalar rows. No access
-  // to game objects, board renderers, catalog lookups or the live run.
+  // to game objects, board renderers or the live run. Names come from the local catalog.
   function eventFrames(data) {
-    if (![1,2].includes(data.version) || !bounded(data.events,1,32768) || !bounded(data.frames,1,16384) ||
+    if (![1,2,3].includes(data.version) || !bounded(data.events,1,32768) || !bounded(data.frames,1,16384) ||
         typeof data.records !== "string" || data.records.length > 349528) throw Error();
     const bytes = Uint8Array.from(atob(data.records), ch => ch.charCodeAt(0));
     if (bytes.length !== data.events * 8) throw Error();
@@ -621,21 +621,97 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     return groups;
   }
 
-  function eventText({kind,flags,value}, version) {
-    const side = flags & 1 ? "对方" : "本方";
-    if (kind === 17) return side + " · " + ["生命","最大生命","护盾","灼烧","剧毒","生命再生","怒气"][flags >> 1] + " = " + value;
-    if (kind >= 18) return "卡 #" + flags + " · " + ["弹药","冻结","加速","减速","伤害"][kind-18] + " = " + value;
-    if (kind === 16) return side + " · 生命变化 " + value + (flags & 2 ? " · 暴击" : "") + (flags & 4 ? " · 已减伤" : "");
-    if (kind === 10) return side + " · 阵亡";
-    if (kind === 8 && version === 2) {
-      const action = ["效果执行","充能","摧毁","冻结","加速","装填","减速","变形","施加灼烧","造成伤害",
-        "治疗","施加剧毒","施加再生","施加护盾","施加怒气","强制使用","附魔","卡牌属性变化","玩家属性变化"];
-      const actor = n => n === 1025 ? "本方玩家" : n === 1026 ? "对方玩家" : !n ? "未知" :
-        ["","本方","对方"][n >> 8] + "卡 #" + (n & 255);
-      return action[flags] + " · " + actor(value & 65535) + " → " + actor(value >>> 16);
+  // v2 stored compact indices. v3 stores 13334 EActionCommandType values.
+  const legacyActions = ["","充能","摧毁","冻结","加速","装填","减速","变形","施加灼烧","造成伤害",
+    "治疗","施加剧毒","施加再生","施加护盾","施加怒气","强制使用","附魔","卡牌属性变化","玩家属性变化"];
+  const traceActions = ["","添加标签","移除标签","启动沙暴","充能","摧毁","禁用","强制使用","冻结","加速",
+    "卡牌属性变化","装填","减速","附魔","变形","升级","发牌","修改时间","安排遭遇","生成卡牌",
+    "开始战斗","取消遭遇","施加灼烧","移除灼烧","造成伤害","偷取金币","治疗","施加喜悦","移除喜悦","降低生命上限",
+    "提高生命上限","玩家属性变化","施加剧毒","移除剧毒","施加再生","移除再生","施加护盾","移除护盾","退出替换","移除附魔",
+    "开始飞行","停止飞行","修复","变形（已摧毁）","随机添加标签","切换头像","重置头像","施加怒气","移除怒气","刷新",
+    "施加节奏","移除节奏","加入排除列表","移出排除列表","设置下小时生成条件","缩小"];
+  const sideNames = ["本方","对方"];
+  const generic = row => row.kind >= 7 && row.kind <= 9 && !row.flags && !row.value;
+
+  function eventSummary(groups, data, catalogRows) {
+    const life = [[],[]], crit = [], reduced = [], deaths = [], effects = [], attributes = [];
+    const cards = new Map();
+    let total = 0, commands = 0, sources = 0, targets = 0;
+    function card(code) {
+      if (!code || code >= 1025) return;
+      const alias = code & 255;
+      if (!cards.has(alias) || code > 255) cards.set(alias,code);
     }
-    return ["","支付代价","移除卡牌属性","任务完成","任务更新","卡牌变形","还原变形","光环执行",
+    // Store frame positions separately from the original physical frame numbers.
+    groups.forEach(({rows},i) => {
+      for (const {kind,flags,value} of rows) {
+        if (kind===16) {
+          life[flags & 1].push({i,value});
+          if (flags & 2) crit.push(i);
+          if (flags & 4) reduced.push(i);
+        } else if (kind===10) deaths.push(i);
+        else if ((kind===1 || kind===7 || kind===9) && value) {
+          card(value);
+          if (kind!==1) effects.push(i);
+        } else if (kind===8) {
+          total++;
+          if (flags) commands++;
+          if (value & 65535) sources++;
+          if (value >>> 16) targets++;
+          if (flags || value) effects.push(i);
+          card(value & 65535);
+          card(value >>> 16);
+        } else if (kind>=17) {
+          attributes.push(i);
+          if (kind>=18) card(flags);
+        }
+      }
+    });
+    const names = new Map();
+    if (data.version===3) {
+      for (const [key,id] of Object.entries(data.templates)) {
+        const code = Number(key), alias = code & 255;
+        if (!bounded(code,257,767) || !alias || !cards.has(alias) ||
+            (cards.get(alias)>255 && cards.get(alias)!==code)) throw Error();
+        cards.set(alias,code);
+        const name = catalogRows?.get(id)?.name;
+        if (name) names.set(alias,name);
+      }
+    }
+    function actor(code) {
+      if (code>=1025) return sideNames[code-1025] + "玩家";
+      const alias = code & 255;
+      const side = ["",...sideNames][(cards.get(alias) ?? code) >> 8];
+      return side + (names.get(alias) || "卡") + " #" + alias;
+    }
+    const mapped = [...cards.values()].filter(n => n>255).length;
+    let coverage = "v1 旧档缺少来源与目标，未保存动作和属性";
+    if (data.version>=2) {
+      coverage = data.version===2 ? "v2 旧档未保存卡名" :
+        cards.size ? "v3 卡名 " + names.size + "/" + cards.size : "v3 未记录卡号";
+      if (cards.size) coverage += " · 阵营 " + mapped + "/" + cards.size;
+      coverage += total ? " · 动作 " + commands + "/" + total + " · 来源 " + sources + "/" + total +
+        " · 目标 " + targets + "/" + total : " · 无效果执行记录";
+      coverage += " · 属性 " + attributes.length + " 条";
+    }
+    return {life,crit,reduced,deaths,effects,attributes,actor,coverage};
+  }
+
+  function eventText({kind,flags,value}, version, actor) {
+    const side = sideNames[flags & 1];
+    if (kind === 17) return side + " · " + ["生命","最大生命","护盾","灼烧","剧毒","生命再生","怒气"][flags >> 1] + " = " + value;
+    if (kind >= 18) return actor(flags) + " · " + ["弹药","冻结","加速","减速","伤害"][kind-18] + " = " + value;
+    if (kind === 16) return side + " · 生命变化 " + (value>0 ? "+" : "") + value + (flags & 2 ? " · 暴击" : "") + (flags & 4 ? " · 已减伤" : "");
+    if (kind === 10) return side + " · 阵亡";
+    if (kind === 8 && version >= 2) {
+      const action = (version===3 ? traceActions : legacyActions)[flags] || "动作未识别";
+      const from = value & 65535, to = value >>> 16;
+      if (!from && !to) return action;
+      return action + " · " + (from ? actor(from) : "来源未记录") + " → " + (to ? actor(to) : "目标未记录");
+    }
+    const title = ["","支付代价","移除卡牌属性","任务完成","任务更新","卡牌变形","还原变形","光环执行",
       "效果执行","效果触发","","沙暴倒计时","沙暴开始","野怪金币","野怪经验","卡牌附魔"][kind];
+    return value ? title + " · " + actor(value) : title;
   }
 
   const traceIssues = new Map([
@@ -685,8 +761,22 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     try { groups = eventFrames(data); }
     catch { return stop(traceIssues.get("invalid")); }
     try {
-      message.textContent = (data.version === 1 ? "旧档缺少来源与目标" : "卡号仅本场有效，阵营取生成时记录，属性为部分原值") +
-        " · 仅按有事件的帧浏览，同帧分组无因果含义，非完整回放";
+      let catalogRows;
+      if (data.version===3 && Object.keys(data.templates).length) {
+        catalog ??= definitions();
+        catalogRows = (await catalog)?.rows;
+        if (!current()) return;
+        if (document.hidden) return stop();
+      }
+      const stats = eventSummary(groups,data,catalogRows);
+      box.classList.add("event-view");
+      message.textContent = stats.coverage;
+      body.className = "event-body";
+      const summary = el("div","event-summary");
+      const detail = el("div","event-detail");
+      const important = groups.map((g,i) => g.rows.some(r => !generic(r)) ? i : -1).filter(i => i>=0);
+      const all = groups.map((_,i) => i);
+      let visible = important.length ? important : all;
       let at = 0, running = false;
       const controls = el("div","history-service-line event-controls");
       const label = el("strong","");
@@ -694,43 +784,85 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       const slider = el("input","");
       slider.type = "range";
       slider.min = 0;
-      slider.max = groups.length-1;
       slider.setAttribute("aria-label","事件帧");
       const prev = button("上帧", () => move(at-1));
       const next = button("下帧", () => move(at+1));
-      const auto = button("自动浏览", () => move(at === groups.length-1 ? 0 : at,!running));
+      const auto = button("自动浏览", () => move(at === visible.length-1 ? 0 : at,!running));
       controls.append(label,prev,auto,next);
-      body.append(controls,slider,list);
+      detail.append(controls,slider,list);
+      body.append(summary,detail);
       slider.oninput = () => move(Number(slider.value));
+      summary.append(el("strong","","战况 · 点击循环跳转"));
+      function jump(title,positions) {
+        if (!positions.length) return;
+        const unique = [...new Set(positions)];
+        summary.append(button(title, () => {
+          const index = unique.find(i => i>visible[at]) ?? unique[0];
+          move(visible.indexOf(index));
+        }));
+      }
+      stats.life.forEach((rows,side) => {
+        if (!rows.length) return;
+        const max = rows.reduce((a,b) => Math.abs(a.value) >= Math.abs(b.value) ? a : b);
+        jump(sideNames[side] + "生命变化 " + rows.length + " 次", rows.map(r => r.i));
+        jump(sideNames[side] + "最大单次 " + (max.value>0 ? "+" : "") + max.value + " · #" + groups[max.i].index,[max.i]);
+      });
+      for (const [title,positions] of [["暴击",stats.crit],["已减伤",stats.reduced],["效果详情",stats.effects],["属性",stats.attributes]])
+        jump(title + " " + positions.length + " 次",positions);
+      jump("阵亡 · #" + groups[stats.deaths[0]].index,stats.deaths);
+      if (important.length && important.length<all.length) {
+        const mode = button("显示全部事件帧", () => {
+          const index = visible[at];
+          visible = visible===all ? important : all;
+          mode.textContent = visible===all ? "仅看重点帧" : "显示全部事件帧";
+          const position = visible.findIndex(i => i>=index);
+          move(position<0 ? 0 : position);
+        });
+        summary.append(mode);
+      }
+      summary.append(el("small","",data.version===1 ? "仅含实录片段，同帧不代表因果。" :
+        "同帧不代表因果。卡号仅本场有效，卡名与阵营取自采样。"));
       function move(index,play=false) {
         if (!current()) return;
         if (document.hidden) return stop();
         clearTimeout(timer);
         at = index;
-        running = play && at < groups.length-1;
+        running = play && at < visible.length-1;
         if (running) timer = setTimeout(() => move(at+1,true),500);
         auto.textContent = running ? "暂停" : "自动浏览";
         prev.disabled = !at;
-        next.disabled = at === groups.length-1;
-        auto.disabled = groups.length===1;
+        next.disabled = at === visible.length-1;
+        auto.disabled = visible.length===1;
+        slider.max = visible.length-1;
         slider.value = at;
-        const group = groups[at];
-        label.textContent = "帧 #" + group.index + " · " + (at+1) + "/" + groups.length;
+        const group = groups[visible[at]];
+        label.textContent = (visible.length<all.length ? "重点帧 #" : "帧 #") + group.index + " · " + (at+1) + "/" + visible.length;
         list.replaceChildren();
+        const rows = [];
+        let skipped = 0;
+        for (const row of group.rows) {
+          if (generic(row)) { skipped++; continue; }
+          const last = rows[rows.length-1];
+          if ((row.kind===7 || row.kind===9) && row.kind===last?.kind && row.value===last.value) last.count++;
+          else rows.push({...row,count:1});
+        }
         let count = 0;
         function more() {
-          const end = Math.min(count+64,group.rows.length);
+          const end = Math.min(count+64,rows.length);
           while (count < end) {
-            const event = group.rows[count++];
-            list.append(el("p",event.kind===16 ? "history-online" : "",eventText(event,data.version)));
+            const event = rows[count++];
+            list.append(el("p",event.kind===16 ? "history-online" : "",eventText(event,data.version,stats.actor) +
+              (event.count>1 ? " × " + event.count : "")));
           }
-          if (count<group.rows.length) list.append(button("更多同帧记录", e => { e.currentTarget.remove(); more(); }));
+          if (count<rows.length) list.append(button("更多同帧记录", e => { e.currentTarget.remove(); more(); }));
+          else if (skipped) list.append(el("p","event-folded",(rows.length ? "另有 " : "") + skipped + " 条效果未记录详情"));
         }
         more();
+        list.scrollTop = 0;
         box.scrollTop = 0;
       }
       move(0);
-    } catch { stop(); }
+    } catch { stop(traceIssues.get("invalid")); }
   }
 
   async function traceTest(select, action = "traceStatus", focus) {
@@ -765,7 +897,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       for (const row of recent) {
         const line = el("div","history-service-line");
         const inspect = button("查看事件", () => inspectEvents(select,row));
-        line.append(el("p", "", stamp(row.time) + " · " + row.frames + " 帧 · " + row.events + " 条事件"),inspect);
+        line.append(el("p", "", stamp(row.time) + " · v" + row.version + " · " + row.frames + " 帧 · " + row.events + " 条事件"),inspect);
         box.append(line);
         if (focus?.run === row.run && focus?.battle === row.battle) {
           line.classList.add("selected-trace");

@@ -31,17 +31,32 @@ static BOOL CardCode(unsigned code) {
     return !code || (code < 768 && (code & 255));
 }
 
-static BOOL Valid(NSData *events, unsigned frames, BOOL won, unsigned version) {
+// v3 adds a bounded table of per-battle aliases and public template GUIDs.
+// Never persist the instance strings used for the in-memory join.
+typedef struct { uint32_t code; unsigned char guid[16]; } TemplateEntry;
+_Static_assert(sizeof(TemplateEntry)==20, "template layout");
+
+static BOOL Remember(unsigned *codes, unsigned code) {
+    if (!CardCode(code)) return NO;
+    unsigned alias = code & 255;
+    if (codes[alias]>255 && codes[alias]!=code) return NO;
+    codes[alias] = code;
+    return YES;
+}
+
+static BOOL Valid(NSData *events, unsigned frames, BOOL won, unsigned version, NSDictionary *templates) {
     if (!frames || frames > BPPMaxFrames || events.length % sizeof(BPPTraceEvent) ||
         events.length > BPPMaxEvents * sizeof(BPPTraceEvent)) return NO;
     const BPPTraceEvent *rows = events.bytes;
     unsigned deaths = 0;
+    unsigned codes[256] = {0};
     for (NSUInteger i=0; i<events.length/sizeof(*rows); i++) {
         BPPTraceEvent e = rows[i];
         if (e.frame >= frames || (i && rows[i-1].frame > e.frame) || !e.kind) return NO;
         if (e.kind>BPPHealth) {
-            if (version!=2 || e.kind>=BPPCardValue+BPPCardFields) return NO;
+            if (version<2 || e.kind>=BPPCardValue+BPPCardFields) return NO;
             if (e.kind==BPPPlayerValue ? e.flags>=2*BPPPlayerFields : !e.flags) return NO;
+            if (e.kind>=BPPCardValue && !codes[e.flags]) codes[e.flags] = e.flags;
             continue;
         }
         if (e.kind == BPPHealth) {
@@ -49,22 +64,46 @@ static BOOL Valid(NSData *events, unsigned frames, BOOL won, unsigned version) {
         } else if (e.kind == BPPDeath) {
             if (e.flags != won || e.amount) return NO;
             deaths++;
-        } else if (version==2 && e.kind==BPPEffect) {
+        } else if (version>=2 && e.kind==BPPEffect) {
             unsigned target = (uint32_t)e.amount >> 16;
-            if (e.flags>BPPActionCount || !CardCode(e.amount & 65535) ||
-                (!CardCode(target) && target!=BPPPlayerTarget && target!=BPPPlayerTarget+1)) return NO;
+            if (e.flags>(version==2 ? BPPActionCount : BPPActionCountV3) || !Remember(codes,e.amount & 65535) ||
+                (target!=BPPPlayerTarget && target!=BPPPlayerTarget+1 && !Remember(codes,target))) return NO;
+        } else if (version==3 && (e.kind==BPPCost || e.kind==BPPAura || e.kind==BPPTrigger)) {
+            if (e.flags || !Remember(codes,e.amount)) return NO;
         } else if (e.flags || e.amount) return NO;
+    }
+    BOOL bound[256] = {0};
+    for (NSNumber *key in templates) {
+        if (![key isKindOfClass:NSNumber.class]) return NO;
+        unsigned code = key.unsignedIntValue, alias = code & 255;
+        if (code<=255 || !CardCode(code) || ![key isEqual:@(code)] || bound[alias] ||
+            !codes[alias] || (codes[alias]>255 && codes[alias]!=code)) return NO;
+        bound[alias] = YES;
     }
     return deaths == 1;
 }
 
 BOOL BPPTraceSave(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
-                  unsigned frames, BOOL won, NSData *events) {
-    if (!db || !Identifier(run) || !Identifier(battle) || time <= 0 || !Valid(events,frames,won,2)) return NO;
-    TraceHeader h = {.version=2, .build=13334, .frames=frames, .time=time, .won=won};
+                  unsigned frames, BOOL won, NSData *events, NSDictionary *templates) {
+    unsigned version = templates ? 3 : 2;
+    if (!db || !Identifier(run) || !Identifier(battle) || time <= 0 || templates.count>255 ||
+        !Valid(events,frames,won,version,templates)) return NO;
+    TraceHeader h = {.version=version, .build=13334, .frames=frames, .time=time, .won=won};
     memcpy(h.run,run.UTF8String,36);
     memcpy(h.battle,battle.UTF8String,36);
     NSMutableData *blob = [NSMutableData dataWithBytes:&h length:sizeof h];
+    if (templates) {
+        uint32_t count = (uint32_t)templates.count;
+        [blob appendBytes:&count length:sizeof count];
+        for (NSNumber *key in templates) {
+            TemplateEntry entry = {.code=key.unsignedIntValue};
+            NSString *identifier = [templates objectForKey:key];
+            if (!Identifier(identifier)) return NO;
+            [[[NSUUID alloc] initWithUUIDString:identifier] getUUIDBytes:entry.guid];
+            if (!memcmp(entry.guid,(uint8_t[16]){0},16)) return NO;
+            [blob appendBytes:&entry length:sizeof entry];
+        }
+    }
     [blob appendData:events];
     unsigned char digest[32];
     if (!Digest(blob,digest)) return NO;
@@ -80,12 +119,12 @@ BOOL BPPTraceSave(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
 }
 
 static NSData *Load(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
-                     BOOL won, unsigned *frames, unsigned *version, NSString **issue) {
+                     BOOL won, unsigned *frames, unsigned *version, NSDictionary **templates, NSString **issue) {
     if (!db || !Identifier(run) || !Identifier(battle) || time <= 0) return nil;
     sqlite3_stmt *s = NULL;
     NSData *blob = nil;
     int rc = sqlite3_prepare_v2(db,"SELECT payload FROM replay_trace WHERE run=? AND battle=? "
-        "AND typeof(payload)='blob' AND length(payload) BETWEEN 136 AND 262272",-1,&s,NULL);
+        "AND typeof(payload)='blob' AND length(payload) BETWEEN 136 AND 267376",-1,&s,NULL);
     if (rc==SQLITE_OK) rc = sqlite3_bind_text(s,1,run.UTF8String,-1,SQLITE_TRANSIENT);
     if (rc==SQLITE_OK) rc = sqlite3_bind_text(s,2,battle.UTF8String,-1,SQLITE_TRANSIENT);
     if (rc==SQLITE_OK) rc = sqlite3_step(s);
@@ -108,12 +147,36 @@ static NSData *Load(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
         !Digest([blob subdataWithRange:NSMakeRange(0,size)],digest) ||
         memcmp((const uint8_t *)blob.bytes+size,digest,sizeof digest)) return nil;
     // Only diagnose a format mismatch after checking identity and checksum.
-    if ((h.version!=1 && h.version!=2) || h.build!=13334) {
+    if ((h.version<1 || h.version>3) || h.build!=13334) {
         if (issue) *issue = @"version";
         return nil;
     }
-    NSData *events = [blob subdataWithRange:NSMakeRange(sizeof h,size-sizeof h)];
-    if (!Valid(events,h.frames,won,h.version)) return nil;
+    NSUInteger offset = sizeof h;
+    NSMutableDictionary *cards = nil;
+    if (h.version==3) {
+        uint32_t count;
+        if (size-offset<sizeof count) return nil;
+        memcpy(&count,(const uint8_t *)blob.bytes+offset,sizeof count);
+        offset += sizeof count;
+        if (count>255 || count*sizeof(TemplateEntry)>size-offset) return nil;
+        cards = [NSMutableDictionary dictionary];
+        for (unsigned i=0;i<count;i++) {
+            TemplateEntry entry;
+            memcpy(&entry,(const uint8_t *)blob.bytes+offset,sizeof entry);
+            offset += sizeof entry;
+            if ([cards objectForKey:@(entry.code)] || !memcmp(entry.guid,(uint8_t[16]){0},16)) return nil;
+            NSString *identifier = [[NSUUID alloc] initWithUUIDBytes:entry.guid].UUIDString.lowercaseString;
+            [cards setObject:identifier forKey:@(entry.code)];
+        }
+    }
+    NSData *events = [blob subdataWithRange:NSMakeRange(offset,size-offset)];
+    if (!Valid(events,h.frames,won,h.version,cards)) return nil;
+    if (templates) {
+        NSMutableDictionary *output = [NSMutableDictionary dictionary];
+        for (NSNumber *key in cards)
+            [output setObject:[cards objectForKey:key] forKey:key.stringValue];
+        *templates = [output copy];
+    }
     if (version) *version = h.version;
     if (frames) *frames = h.frames;
     return events;
@@ -121,7 +184,7 @@ static NSData *Load(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
 
 NSData *BPPTraceLoad(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
                      BOOL won, unsigned *frames) {
-    return Load(db,run,battle,time,won,frames,NULL,NULL);
+    return Load(db,run,battle,time,won,frames,NULL,NULL,NULL);
 }
 
 // Read the most recent inserts on demand, even after a restart. Recheck the
@@ -165,11 +228,14 @@ static NSArray *Read(sqlite3 *db, NSString *selectedRun, NSString *selectedBattl
             if ((!won && ![result isEqual:@"loss"]) || ![time isKindOfClass:NSNumber.class] ||
                 ![time isEqual:@(time.longLongValue)] || time.longLongValue>8640000000000000LL) continue;
             unsigned count = 0, version = 0;
-            NSData *events = Load(db,run,battle,time.longLongValue,won,&count,&version,issue);
+            NSDictionary *templates = nil;
+            NSData *events = Load(db,run,battle,time.longLongValue,won,&count,&version,
+                                  selectedRun ? &templates : NULL,issue);
             if (!events) continue;
             NSMutableDictionary *item = [@{@"time":time,@"frames":@(count),@"run":run,@"battle":battle,
                 @"version":@(version),@"events":@(events.length/sizeof(BPPTraceEvent))} mutableCopy];
             if (selectedRun) [item setObject:[events base64EncodedStringWithOptions:0] forKey:@"records"];
+            if (selectedRun && version==3) [item setObject:templates forKey:@"templates"];
             [rows addObject:[item copy]];
         }
     }
