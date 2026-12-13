@@ -216,8 +216,13 @@ static BOOL objectChanged;
 static GCHandle historyHandle;
 static NSString *settledSegment; // Only while the same managed Run is retained for rank refresh.
 static void RecordHistory(GameFrameSnapshot *frame) {
+    // ReplayState also owns the reward screen. Keep the entire state excluded
+    // from capture, but report playback only on a positive game read.
+    static BOOL playing;
+    if (!frame.isReplay || frame.changing) playing = NO;
+    else if (frame.isLowFreq) playing = UnityUnboxBool(Get(frame.appState, "get_IsReplaying"));
     replayBlock = BPPHistoryReplayBlock(frame.changing || !frame.activeScene.length || frame.endOfRun,
-        frame.isReplay, frame.inGameScene && (frame.combat || frame.clockInRun || frame.role ||
+        frame.isReplay, playing, frame.inGameScene && (frame.combat || frame.clockInRun || frame.role ||
                                                (frame.settingsAnchorAvailable && frame.settingsInRun)));
     static BPPHistoryState state;
     static BPPHistoryEvidence evidence;

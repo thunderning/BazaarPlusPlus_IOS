@@ -12,3 +12,6 @@
 // Empty dictionary for a new link, nil on conflict or unreadable checkpoint.
 NSDictionary *BPPHistoryRestore(sqlite3 *db, BPPHistoryLink *link, NSString *hero,
                                 int day, int wins, int losses);
+
+// Return only the known effects covered by this item's occupied sockets.
+NSArray *BPPHistorySocketFlags(NSDictionary *effects, NSNumber *slot, NSString *size);

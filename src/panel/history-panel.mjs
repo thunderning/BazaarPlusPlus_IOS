@@ -144,7 +144,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     info.append(group);
     if (!fallback) {
       const key = { id: row.id, index: battle.index };
-      const reason = { active: "对局中", transition: "场景未就绪", replaying: "战后回放中" }[row.replayBlock];
+      const reason = { active: "对局中", transition: "场景未就绪", postcombat: "战后界面", replaying: "战后回放中" }[row.replayBlock];
       const replay = button("回放 · 缺少素材" + (reason ? " · " + reason : ""));
       replay.disabled = true;
       const label = entry.querySelector("span");
@@ -224,10 +224,15 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     }, lazy, art);
   }
 
+  function cancelTooltip() {
+    void request({ action: "cancelTooltip" }).catch(() => {});
+  }
+
   function dismissCard() {
     const inspection = content.querySelector(".history-inspection");
     root.classList.remove("inspecting");
     if (!matchMedia("(max-width: 760px)").matches) returnToList();
+    if (inspection) cancelTooltip();
     inspection?.remove();
     return !!inspection;
   }
@@ -255,7 +260,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     info.after(recordedBody);
   }
 
-  async function inspectCard(card, def, { labels, previews }, skill, source, counterpart) {
+  async function inspectCard(card, def, { labels, previews }, skill, source, counterpart, query) {
     const view = el("section", "history-inspection");
     view.setAttribute("aria-label", "卡牌详情");
     const picture = el("div", "history-picture");
@@ -290,6 +295,35 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     root.classList.add("show-detail", "inspecting");
     content.append(view);
     void offerDiagnostics(view, info, card, source, counterpart);
+
+    if (card.instanceId && card.tier && card.attributes) {
+      let timer;
+      try {
+        const text = await Promise.race([
+          request(query),
+          new Promise(resolve => {
+            timer = setTimeout(() => {
+              if (view.isConnected) cancelTooltip();
+              resolve();
+            }, 1500);
+          }),
+        ]);
+        if (!view.isConnected) return;
+        if (typeof text === "string" && text.trim()) {
+          const lines = text.trim().split(/\r?\n/).filter(Boolean).map(line => effectLine(line));
+          if (lines.some(line => line.textContent.trim() || line.querySelector("img"))) {
+            effects.replaceChildren(...lines);
+            reference.lastChild.textContent = "按实录生成 · 未采集的对局效果可能不同";
+            return;
+          }
+        }
+      } catch {
+        // Old archives, unavailable game data and read failures use the same catalog fallback.
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!view.isConnected) return;
+    }
 
     if (def && previews) {
       def = (await previews()).get(card.id);
@@ -367,8 +401,13 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       actions(row, battle, entry, info, fallback);
       target.replaceChildren(info);
       const other = sample === battle ? later : battle;
-      if (sample.opponent) renderSide(target, sample.opponent, defs, "对手", phase, other?.opponent);
-      renderSide(target, sample, defs, "本方", phase, other);
+      const identity = { action: "tooltip", id: row.id, index: fallback ? 0 : battle.index,
+        battle: battle.id ?? "", source: view.favorites ? "favorite" : "run",
+        frame: sample === battle ? "opening" : "duringCombat", time: sample.time };
+      if (sample.opponent) {
+        renderSide(target, sample.opponent, defs, "对手", phase, other?.opponent, { ...identity, side: "opponent" });
+      }
+      renderSide(target, sample, defs, "本方", phase, other, { ...identity, side: "player" });
       if (!sample.opponent && !fallback) target.append(el("p", "history-opponent", "对手数据未采集"));
       target.scrollTop = 0;
     }
@@ -377,7 +416,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     else render(battle, fallback ? "最后采样" : "开场");
   }
 
-  function renderSide(target, sample, defs, side, phase, other) {
+  function renderSide(target, sample, defs, side, phase, other, identity) {
     const section = el("section", "history-side");
     const header = el("div", "history-side-head");
     const label = side + " · " + (sample.name || "阵容");
@@ -411,7 +450,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
               counterpart = { card: peers[0], source: side + (phase === "开场" ? " · 战斗中" : " · 开场") };
             }
           }
-          return inspectCard(card, def, defs, skill, side + " · " + phase, counterpart);
+          return inspectCard(card, def, defs, skill, side + " · " + phase, counterpart, {
+            ...identity, zone: key, position: cards.indexOf(card), instance: id, template: card.id,
+          });
         }, "history-card");
         if (!skill) {
           const width = { Small: 1, Medium: 2, Large: 3 }[card.size || def?.size] ?? 1;

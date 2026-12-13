@@ -1,4 +1,5 @@
 #import "GameEncounters.h"
+#import "HistoryArchive.h"
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
 #import "GameFrameCoordinator.h"
@@ -183,6 +184,7 @@ NSString *ReadHistoryGameModeID(Object *run) {
 }
 
 static NSString *ItemInstanceID(Object *card);
+static NSDictionary *HistorySocketEffects(Object *player);
 
 static NSDictionary *HistoryAttributes(Object *dictionary, ClassInfo *type) {
     Object *keys = EnumArray(Get(dictionary, "get_Keys"), type);
@@ -211,6 +213,7 @@ NSDictionary *ReadHistoryLoadout(Object *player) {
         ClassInfo *type = FindClass("BazaarGameClient.Domain.Models.Cards", skill ? "SkillCard" : "ItemCard");
         NSArray *entries = CardsIn(list, type);
         if (!entries) continue;
+        NSDictionary *effects = !skill && entries.count ? HistorySocketEffects(player) : nil;
         NSMutableArray *cards = [NSMutableArray array];
         for (NSValue *entry in entries) {
             Object *card = entry.pointerValue;
@@ -228,6 +231,7 @@ NSDictionary *ReadHistoryLoadout(Object *player) {
             }
             if (!row) break;
             NSMutableDictionary *snapshot = [row mutableCopy];
+            if (effects.count) snapshot[@"socketEffects"] = BPPHistorySocketFlags(effects, row[@"slot"], row[@"size"]);
             snapshot[@"instanceId"] = ItemInstanceID(card);
             snapshot[@"type"] = EnumName(Get(card, "get_Type"));
             snapshot[@"state"] = EnumName(Get(card, "get_State"));
@@ -329,41 +333,60 @@ static void SetProperty(Object *target, const char *name, void *value) {
     UnitySetProperty(target, name, value);
 }
 
-static void SeedStartingAttributes(Object *attributes, Object *template, Object *tier) {
-    if (!attributes || !template || !tier) return;
+static BOOL SeedStartingAttributes(Object *attributes, Object *template, Object *tier) {
+    if (!attributes || !template || !tier) return NO;
     ClassInfo *hasTier = FindClass("BazaarGameShared.Domain.Cards.Interfaces", "IHasTierData");
-    if (!hasTier || !unity.class_is_assignable_from(hasTier, unity.object_get_class(template))) return;
+    if (!hasTier || !unity.class_is_assignable_from(hasTier, unity.object_get_class(template))) return NO;
     const MethodInfo *getTiers = Method(hasTier, "get_Tiers", 0);
     Object *tiers = getTiers ? Call(unity.object_get_virtual_method(template, getTiers), template, NULL, NULL) : NULL;
     NSString *startingTier = EnumName(tier);
-    if (!tiers || !startingTier) return;
+    if (!tiers || !startingTier) return NO;
     ClassInfo *attribute = FindClass("BazaarGameShared.Domain.Core.Types", "ECardAttributeType");
     const MethodInfo *assign = Overload(unity.object_get_class(attributes), "set_Item", 2, 0, attribute);
-    if (!assign) return;
+    if (!assign) return NO;
     ClassInfo *valueClass = unity.class_from_type(unity.method_get_param(assign, 1));
-    if (!valueClass || !unity.class_is_valuetype(valueClass)) return;
+    if (!valueClass || !unity.class_is_valuetype(valueClass)) return NO;
 
+    BOOL complete = YES;
     for (NSString *name in @[@"Bronze", @"Silver", @"Gold", @"Diamond", @"Legendary"]) {
         Object *tierKey = NamedEnum(unity.object_get_class(tier), name.UTF8String);
         Object *base = Get(EnumDictionaryValue(tiers, tierKey), "get_Attributes");
         Object *keys = EnumArray(Get(base, "get_Keys"), attribute);
+        if (!tierKey || (base && !keys)) complete = NO;
         uint32_t count = keys ? unity.array_length(keys) : 0;
         for (uint32_t i = 0; i < count; i++) {
             Object *key = ArrayEnumAt(keys, attribute, i);
             Object *value = EnumDictionaryValue(base, key);
-            if (!value || unity.object_get_class(value) != valueClass) continue;
+            if (!value || unity.object_get_class(value) != valueClass) {
+                complete = NO;
+                continue;
+            }
             void *args[] = {unity.object_unbox(key), unity.object_unbox(value)};
-            Call(assign, attributes, args, NULL);
+            BOOL written = NO;
+            Call(assign, attributes, args, &written);
+            if (!written) complete = NO;
         }
-        if ([name isEqual:startingTier]) break;
+        if ([name isEqual:startingTier]) return complete;
     }
+    return NO;
+}
+
+static ClassInfo *ParameterClass(const MethodInfo *method, unsigned index) {
+    const Type *type = method ? unity.method_get_param(method, index) : NULL;
+    return type ? unity.class_from_type(type) : NULL;
+}
+
+static BOOL AcceptsObject(const MethodInfo *method, unsigned index, Object *object) {
+    ClassInfo *type = ParameterClass(method, index);
+    return type && !unity.class_is_valuetype(type) && UnityIsKind(object, type);
 }
 
 static Object *NewCardTooltip(Object *card, Object *template) {
     ClassInfo *type = FindClass("TheBazaar.Tooltips", "CardTooltipData");
     const MethodInfo *init = Method(type, ".ctor", 3);
-    ClassInfo *monsterType = init ? unity.class_from_type(unity.method_get_param(init, 2)) : NULL;
-    if (!card || !template || !monsterType || unity.class_is_valuetype(monsterType)) return NULL;
+    ClassInfo *monsterType = ParameterClass(init, 2);
+    if (!monsterType || unity.class_is_valuetype(monsterType) ||
+        !AcceptsObject(init, 0, card) || !AcceptsObject(init, 1, template)) return NULL;
     Object *tooltip = unity.object_new(type);
     if (!tooltip) return NULL;
     void *args[] = {card, template, NULL};
@@ -381,17 +404,22 @@ static NSString *CardTooltipText(Object *tooltip) {
     return [NSString stringWithFormat:@"%@\n%@", native, effects];
 }
 
+static Object *CreateTemplateCard(NSString *idString, Object *kind) {
+    ClassInfo *dto = FindClass("TheBazaar", "DTOUtils");
+    const MethodInfo *create = Overload(dto, "CreateCard", 2, 0, FindClass("System", "String"));
+    if (!create || !(unity.method_get_flags(create, NULL) & 0x10) ||
+        ParameterClass(create, 1) != unity.object_get_class(kind))
+        return NULL;
+    void *createArgs[] = {unity.string_new(idString.UTF8String), unity.object_unbox(kind)};
+    return createArgs[0] ? Call(create, NULL, createArgs, NULL) : NULL;
+}
+
 static NSString *NativeDescription(ClassInfo *data, NSString *idString) {
     Object *template = StaticCard(data, idString);
     Object *kind = Get(template, "get_Type");
     Object *tier = Get(template, "get_StartingTier");
     if (!kind || !tier) return nil;
-    ClassInfo *dto = FindClass("TheBazaar", "DTOUtils");
-    const MethodInfo *create = Overload(dto, "CreateCard", 2, 0, FindClass("System", "String"));
-    if (!create || unity.class_from_type(unity.method_get_param(create, 1)) != unity.object_get_class(kind))
-        return nil;
-    void *createArgs[] = {unity.string_new(idString.UTF8String), unity.object_unbox(kind)};
-    Object *card = createArgs[0] ? Call(create, NULL, createArgs, NULL) : NULL;
+    Object *card = CreateTemplateCard(idString, kind);
     if (!card) return nil;
     SetProperty(card, "set_Template", template);
     SetProperty(card, "set_Tier", unity.object_unbox(tier));
@@ -676,6 +704,44 @@ static NSArray<NSValue *> *PreviewObjects(Object *collection, ClassInfo *type) {
     return objects;
 }
 
+// Mirror AndroidCardTemplateIndex.SocketEffectAttribute. Read only same-owner
+// effects from this frame. Never infer a socket effect from a neighboring card.
+static NSDictionary *HistorySocketEffects(Object *player) {
+    Object *inventory = Get(player, "get_SocketEffects");
+    NSArray *entries = CardsIn(Get(inventory, "GetItems"),
+        FindClass("BazaarGameClient.Domain.Models.Cards", "SocketEffect"));
+    if (!entries.count || entries.count > 10) return nil;
+    ClassInfo *effect = FindClass("BazaarGameShared.Domain.Cards.Socket", "TCardSocketEffect");
+    ClassInfo *tierType = FindClass("BazaarGameShared.Domain.Core.Types", "ETier");
+    const MethodInfo *auras = Overload(effect, "GetAuraTemplatesByTier", 1, 0, tierType);
+    ClassInfo *aura = FindClass("BazaarGameShared.Domain.Effect", "TCardAura");
+    ClassInfo *modify = FindClass("BazaarGameShared.Domain.Effect.AuraActions", "TAuraActionCardModifyAttribute");
+    if (!auras || !aura || !modify) return nil;
+    NSMutableDictionary *effects = [NSMutableDictionary dictionary];
+    for (NSValue *entry in entries) {
+        Object *card = entry.pointerValue;
+        if (Get(card, "get_Owner") != player || ![EnumName(Get(card, "get_Type")) isEqual:@"SocketEffect"]) continue;
+        NSString *slot = EnumName(Get(card, "get_LeftSocketId"));
+        if (slot.length != 8 || ![slot hasPrefix:@"Socket_"]) continue;
+        int index = [slot characterAtIndex:7] - '0';
+        if (index < 0 || index > 9) continue;
+        Object *tier = Get(card, "get_Tier"), *template = Get(card, "get_Template");
+        if (!UnityIsKind(tier, tierType) || !UnityIsKind(template, effect) ||
+            ![TemplateID(Get(template, "get_Id")) isEqual:TemplateID(Get(card, "get_TemplateId"))]) continue;
+        void *args[] = {unity.object_unbox(tier)};
+        for (NSValue *value in PreviewObjects(Call(auras, template, args, NULL), aura)) {
+            Object *action = Get(value.pointerValue, "get_Action");
+            if (!UnityIsKind(action, modify)) continue;
+            NSString *name = EnumName(Get(action, "get_AttributeType"));
+            if (![name isEqual:@"Heated"] && ![name isEqual:@"Chilled"]) continue;
+            if (effects[@(index)] && ![effects[@(index)] isEqual:name]) return nil;
+            effects[@(index)] = name;
+            break;
+        }
+    }
+    return effects;
+}
+
 static NSArray<NSValue *> *AurasOnCard(Object *card, Object *template) {
     ClassInfo *auraType = FindClass("BazaarGameShared.Domain.Effect", "TCardAura");
     ClassInfo *tiers = FindClass("BazaarGameShared.Domain.Cards.Interfaces", "IHasTierData");
@@ -815,6 +881,129 @@ static NSDictionary *AuraMultipliers(Object *item, Object *projected, Object *ru
     return multipliers;
 }
 
+static BOOL AssignPreview(Object *target, const char *name, Object *value) {
+    if (!target || !value) return NO;
+    const MethodInfo *method = Method(unity.object_get_class(target), name, 1);
+    ClassInfo *type = ParameterClass(method, 0);
+    if (!type || !UnityIsKind(value, type)) return NO;
+    void *args[] = {unity.class_is_valuetype(type) ? unity.object_unbox(value) : value};
+    BOOL ok = NO;
+    Call(method, target, args, &ok);
+    return ok;
+}
+
+static Object *NewPreviewCollection(Object *card, const char *getter) {
+    const MethodInfo *method = Method(unity.object_get_class(card), getter, 0);
+    const Type *type = method ? unity.method_get_return_type(method) : NULL;
+    ClassInfo *klass = type ? unity.class_from_type(type) : NULL;
+    return klass && !unity.class_is_valuetype(klass) ? NewPreviewContext(klass, 0, NULL) : NULL;
+}
+
+static BOOL ApplyItemPreview(Object *template, Object *copy, Object *attributes, Object *key) {
+    const MethodInfo *apply = Method(FindClass("TheBazaar", "CardExtensions"), "ApplyPreviewEnchantment", 4);
+    ClassInfo *nullableType = ParameterClass(apply, 3);
+    ClassInfo *enchantment = FindClass("BazaarGameShared.Domain.Core.Types", "EEnchantmentType");
+    if (!nullableType || !unity.class_is_valuetype(nullableType) ||
+        !(unity.method_get_flags(apply, NULL) & 0x10) || !AcceptsObject(apply, 0, template) ||
+        !AcceptsObject(apply, 1, copy) || !AcceptsObject(apply, 2, attributes) ||
+        !enchantment || ParameterClass(Method(nullableType, ".ctor", 1), 0) != enchantment ||
+        (key && unity.object_get_class(key) != enchantment)) return NO;
+    void *nullableArgs[] = {key ? unity.object_unbox(key) : NULL};
+    // A zero-initialized Nullable<T> represents an unenchanted item.
+    Object *nullable = key ? NewPreviewContext(nullableType, 1, nullableArgs) : unity.object_new(nullableType);
+    if (!nullable) return NO;
+    void *args[] = {template, copy, attributes, unity.object_unbox(nullable)};
+    BOOL applied = NO;
+    Call(apply, NULL, args, &applied);
+    return applied;
+}
+
+static BOOL HistoryTags(Object *card, Object *template, NSArray *saved, BOOL hidden) {
+    const char *getter = hidden ? "get_HiddenTags" : "get_Tags";
+    ClassInfo *type = FindClass("BazaarGameShared.Domain.Core.Types", hidden ? "EHiddenTag" : "ECardTag");
+    if (!saved) {
+        Object *defaults = Get(template, getter);
+        if (!defaults) return YES;
+        saved = TagNames(defaults, type);
+        if (!saved) return NO;
+    }
+    Object *tags = NewPreviewCollection(card, getter);
+    if (!tags) return NO;
+    const MethodInfo *add = Overload(unity.object_get_class(tags), "Add", 1, 0, type);
+    for (NSString *name in saved) {
+        Object *tag = NamedEnum(type, name.UTF8String);
+        if (!tag || !add) return NO;
+        void *args[] = {unity.object_unbox(tag)};
+        BOOL ok = NO;
+        Call(add, tags, args, &ok);
+        if (!ok) return NO;
+    }
+    return AssignPreview(card, hidden ? "set_HiddenTags" : "set_Tags", tags);
+}
+
+// AndroidNativeCardSetUp.Fill operates on a fresh DTO. Never resolve an instance
+// against Data.Run or attach a player, board, live card or live attribute map.
+NSString *ReadHistoryTooltip(NSDictionary *snapshot) {
+    if (!NSThread.isMainThread || !BindUnity()) return nil;
+    NSString *identifier = snapshot[@"id"];
+    Object *template = StaticCard(FindClass("TheBazaar", "Data"), identifier);
+    Object *kind = Get(template, "get_Type"), *start = Get(template, "get_StartingTier");
+    ClassInfo *tierType = FindClass("BazaarGameShared.Domain.Core.Types", "ETier");
+    if (!UnityIsKind(start, tierType) || ![EnumName(kind) isEqual:snapshot[@"type"]]) return nil;
+    NSArray *tiers = @[@"Bronze", @"Silver", @"Gold", @"Diamond", @"Legendary"];
+    NSUInteger rank = [tiers indexOfObject:snapshot[@"tier"]];
+    if (rank == NSNotFound || rank < [tiers indexOfObject:EnumName(start)]) return nil;
+    BOOL item = [snapshot[@"type"] isEqual:@"Item"];
+    ClassInfo *expected = FindClass("BazaarGameClient.Domain.Models.Cards", item ? "ItemCard" : "SkillCard");
+    Object *tier = NamedEnum(tierType, [snapshot[@"tier"] UTF8String]);
+    Object *card = CreateTemplateCard(identifier, kind);
+    if (!tier || !UnityIsKind(card, expected) || !AssignPreview(card, "set_Template", template)) return nil;
+
+    Object *seed = NewPreviewCollection(card, "get_Attributes");
+    if (!AssignPreview(card, "set_Attributes", seed)) return nil;
+    if (!SeedStartingAttributes(seed, template, start)) return nil;
+    if (!AssignPreview(card, "set_Tier", tier)) return nil;
+    const MethodInfo *build = Method(FindClass("TheBazaar", "CardExtensions"), "BuildAttributeDictionaryForTier", 3);
+    if (!AcceptsObject(build, 0, card) || !AcceptsObject(build, 1, template) ||
+        ParameterClass(build, 2) != tierType || !(unity.method_get_flags(build, NULL) & 0x10)) return nil;
+    void *args[] = {card, template, unity.object_unbox(tier)};
+    Object *attributes = Call(build, NULL, args, NULL);
+    if (!attributes || unity.object_get_class(attributes) != unity.object_get_class(seed)) return nil;
+    Object *size = Get(template, "get_Size");
+    NSMutableDictionary *values = [snapshot[@"attributes"] mutableCopy];
+    if (item) {
+        NSString *name = snapshot[@"enchantment"];
+        Object *key = NULL;
+        if (name && ![name isEqual:@"None"]) {
+            key = NamedEnum(FindClass("BazaarGameShared.Domain.Core.Types", "EEnchantmentType"), name.UTF8String);
+            if (!key || !EnumDictionaryValue(Get(template, "get_Enchantments"), key)) return nil;
+        }
+        if (!ApplyItemPreview(template, card, attributes, key)) return nil;
+        NSArray *sizes = @[@"Small", @"Medium", @"Large"];
+        NSUInteger original = [sizes indexOfObject:EnumName(size)];
+        if (original == NSNotFound) return nil;
+        if ([sizes indexOfObject:snapshot[@"size"]] < original) values[@"Tiny"] = @1;
+        size = NamedEnum(FindClass("BazaarGameShared.Domain.Core.Types", "ECardSize"), [snapshot[@"size"] UTF8String]);
+    }
+    ClassInfo *attribute = ItemAttributeType();
+    const MethodInfo *assign = Overload(unity.object_get_class(attributes), "set_Item", 2, 0, attribute);
+    ClassInfo *intType = FindClass("System", "Int32");
+    if (!assign || !intType || ParameterClass(assign, 1) != intType) return nil;
+    for (NSString *name in values) {
+        Object *key = NamedEnum(attribute, name.UTF8String);
+        if (!key) return nil;
+        int32_t value = [values[name] intValue];
+        void *pair[] = {unity.object_unbox(key), &value};
+        BOOL ok = NO;
+        Call(assign, attributes, pair, &ok);
+        if (!ok) return nil;
+    }
+    if (!AssignPreview(card, "set_Attributes", attributes) || !AssignPreview(card, "set_Size", size) ||
+        !HistoryTags(card, template, snapshot[@"tags"], NO) ||
+        !HistoryTags(card, template, snapshot[@"hiddenTags"], YES)) return nil;
+    return CardTooltipText(NewCardTooltip(card, template));
+}
+
 static NSString *RenderEnchantment(Object *card, Object *template, Object *run, Object *key, Object *enchantment) {
     Object *entries = Get(Get(enchantment, "get_Localization"), "get_Tooltips");
     NSNumber *count = BoxedInteger(Get(entries, "get_Count"));
@@ -826,17 +1015,7 @@ static NSString *RenderEnchantment(Object *card, Object *template, Object *run, 
     void *buildArgs[] = {card, template, unity.object_unbox(tier)};
     Object *attributes = Call(Method(extensions, "BuildAttributeDictionaryForTier", 3), NULL, buildArgs, NULL);
     if (!attributes || attributes == Get(card, "get_Attributes")) return nil;
-    const MethodInfo *apply = Method(extensions, "ApplyPreviewEnchantment", 4);
-    if (!apply) return nil;
-    ClassInfo *nullableType = unity.class_from_type(unity.method_get_param(apply, 3));
-    if (!nullableType || !unity.class_is_valuetype(nullableType)) return nil;
-    void *nullableArgs[] = {unity.object_unbox(key)};
-    Object *nullable = NewPreviewContext(nullableType, 1, nullableArgs);
-    if (!nullable) return nil;
-    void *applyArgs[] = {template, copy, attributes, unity.object_unbox(nullable)};
-    BOOL applied = NO;
-    Call(apply, NULL, applyArgs, &applied);
-    if (!applied) return nil;
+    if (!ApplyItemPreview(template, copy, attributes, key)) return nil;
     SetProperty(copy, "set_Attributes", attributes);
 
     ClassInfo *valueType = FindClass("BazaarGameShared.Domain.Values", "ValueContext");

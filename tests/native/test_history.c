@@ -524,10 +524,11 @@ static void ambiguous_edges(void) {
     }
 }
 int main(void) {
-    assert(!strcmp(BPPHistoryReplayBlock(true, true, true), "transition"));
-    assert(!strcmp(BPPHistoryReplayBlock(false, true, true), "replaying"));
-    assert(!strcmp(BPPHistoryReplayBlock(false, false, true), "active"));
-    assert(!strcmp(BPPHistoryReplayBlock(false, false, false), "missing"));
+    assert(!strcmp(BPPHistoryReplayBlock(true, true, true, true), "transition"));
+    assert(!strcmp(BPPHistoryReplayBlock(false, true, true, true), "replaying"));
+    assert(!strcmp(BPPHistoryReplayBlock(false, false, false, true), "active"));
+    assert(!strcmp(BPPHistoryReplayBlock(false, false, false, false), "missing"));
+    assert(!strcmp(BPPHistoryReplayBlock(false, true, false, true), "postcombat"));
     disable_sqlite_json();
     restart_and_lobby();
     linked_checkpoints();

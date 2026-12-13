@@ -1,6 +1,7 @@
 #import "CoreWebHost.h"
 #import "CatalogServer.h"
 #import "History.h"
+#import "GameEncounters.h"
 #import "PluginBundle.h"
 #import <os/log.h>
 
@@ -115,6 +116,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 @property(nonatomic) BOOL tenWinReady;
 @property(nonatomic) BOOL historyOpening;
 @property(nonatomic) NSUInteger historyGeneration;
+@property(nonatomic) NSUInteger historyTooltipGeneration;
 @property(nonatomic) BOOL tenWinOpening;
 @property(nonatomic) NSDictionary *tenWinRun;
 @property(nonatomic) NSMutableArray<NSDictionary *> *tenWinQueries;
@@ -637,9 +639,21 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
         reply(@YES, nil);
         return;
     }
+    BOOL tooltip = [action isEqual:@"tooltip"];
+    if ([action isEqual:@"cancelTooltip"]) {
+        self.historyTooltipGeneration++;
+        reply(@YES, nil);
+        return;
+    }
+    if (tooltip) self.historyTooltipGeneration++;
+    NSUInteger selection = self.historyTooltipGeneration;
     BPPHistoryRequest(message.body, ^(id result, NSString *error) {
-        if (generation == self.historyGeneration) reply(result, error);
-        else reply(nil, @"历史面板已关闭");
+        if (generation != self.historyGeneration || self.activePanel != BPPHostPanelHistory) {
+            reply(nil, @"历史面板已关闭");
+        } else if (tooltip) {
+            NSString *text = selection == self.historyTooltipGeneration && result ? ReadHistoryTooltip(result) : nil;
+            reply(text ?: @"", error);
+        } else reply(result, error);
     });
 }
 

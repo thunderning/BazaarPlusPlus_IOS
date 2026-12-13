@@ -225,9 +225,83 @@ static void restore(void) {
     assert([[[saved objectForKey:@"battle"] objectForKey:@"id"] isEqual:@"battle"]);
     sqlite3_close(db);
 }
+static void tooltip(void) {
+    NSDictionary *effects = @{@1:@"Heated", @2:@"Chilled", @3:@"Chilled", @4:@"Heated", @5:@"Other"};
+    assert(([BPPHistorySocketFlags(effects, @1, @"Large") isEqual:@[@"Heated", @"Chilled"]]));
+    assert(([BPPHistorySocketFlags(effects, @3, @"Medium") isEqual:@[@"Chilled", @"Heated"]]));
+    assert(([BPPHistorySocketFlags(effects, @2, @"Small") isEqual:@[@"Chilled"]]));
+    assert(!BPPHistorySocketFlags(effects, @5, @"Small"));
+    assert(!BPPHistorySocketFlags(effects, nil, @"Small"));
+    assert(!BPPHistorySocketFlags(effects, @9, @"Medium"));
+    sqlite3 *db = BPPHistoryOpen(":memory:");
+    NSString *run = @"43038b47-ca68-440a-aec8-b32f7da96cf5";
+    NSString *card = @"43038b47-ca68-440a-aec8-b32f7da96cf6";
+    BPPHistoryArchive *archive = [BPPHistoryArchive new];
+    NSDictionary *skill = @{@"id":card,@"type":@"Skill",@"tier":@"Gold",@"instanceId":@"A",
+                            @"attributes":@{@"DamageAmount":@(-11)}};
+    NSDictionary *battle = @{@"id":@"b",@"duringCombat":@{@"time":@12,
+        @"opponent":@{@"cards":@{@"skills":@[@{},skill]}}}};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"battles":@[battle]} options:0 error:NULL];
+    NSString *body = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    assert(BPPHistorySave(db,run.UTF8String,1,false,"{\"id\":\"43038b47-ca68-440a-aec8-b32f7da96cf5\"}",body.UTF8String));
+    NSDictionary *query = @{@"action":@"tooltip",@"id":run,@"index":@0,@"battle":@"b",@"source":@"run",
+        @"frame":@"duringCombat",@"time":@12,@"side":@"opponent",@"zone":@"skills",@"position":@1,
+        @"template":card,@"instance":@"A"};
+    assert([[archive page:query database:db] isEqual:skill]);
+    NSDictionary *bad = @{@"frame":@"opening",@"battle":@"c",@"side":@"player",@"zone":@"board",
+        @"position":@(YES),@"instance":@"a",@"template":run,@"time":@11,@"attributes":@{},@"index":@0.1};
+    for (NSString *key in bad) {
+        NSMutableDictionary *q = [query mutableCopy];
+        [q setObject:[bad objectForKey:key] forKey:key];
+        assert(![archive page:q database:db]);
+    }
+    assert(([archive page:@{@"action":@"favorite",@"id":run,@"index":@0} database:db]));
+    for (id invalid in @[@(YES), @1.5, @"3", @2147483648LL, @(-2147483649LL), NSNull.null]) {
+        NSMutableDictionary *badCard = [skill mutableCopy];
+        [badCard setObject:@{@"DamageAmount":invalid} forKey:@"attributes"];
+        NSDictionary *badBattle = @{@"id":@"b",@"duringCombat":@{@"time":@12,
+            @"opponent":@{@"cards":@{@"skills":@[@{},badCard]}}}};
+        NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"battles":@[badBattle]} options:0 error:NULL];
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        assert(BPPHistorySave(db,run.UTF8String,2,false,"{}",text.UTF8String));
+        assert(![archive page:query database:db]);
+    }
+    // A run without battles can replace latest. An old sample must never bind
+    // to the newer card at the same position, even if both IDs are unchanged.
+    NSDictionary *item = @{@"id":card,@"type":@"Item",@"tier":@"Diamond",@"instanceId":@"A",
+        @"socketEffects":@[@"Heated",@"Chilled"],@"size":@"Small",@"enchantment":@"Toxic",@"tags":@[@"Weapon"],@"hiddenTags":@[],
+        @"attributes":@{@"Heated":@3,@"Chilled":@0,@"CooldownMax":@2500,@"DamageAmount":@81}};
+    NSDictionary *latestQuery = @{@"action":@"tooltip",@"id":run,@"index":@0,@"battle":@"",@"source":@"run",
+        @"frame":@"opening",@"time":@13,@"side":@"player",@"zone":@"board",@"position":@0,
+        @"template":card,@"instance":@"A"};
+    for (int t=13; t<=14; ++t) {
+        NSDictionary *sample = @{@"time":@(t),@"cards":@{@"board":@[item]}};
+        NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"battles":@[],@"latest":sample} options:0 error:NULL];
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        assert(BPPHistorySave(db,run.UTF8String,t,false,"{}",text.UTF8String));
+        NSDictionary *found = [archive page:latestQuery database:db];
+        if (t == 13) {
+            NSDictionary *values = [found objectForKey:@"attributes"];
+            assert([[values objectForKey:@"Chilled"] isEqual:@1]);
+            assert([[values objectForKey:@"Heated"] isEqual:@3]);
+            assert([[found objectForKey:@"enchantment"] isEqual:@"Toxic"]);
+            assert([[found objectForKey:@"tier"] isEqual:@"Diamond"]);
+        } else assert(!found);
+    }
+    assert(([archive page:@{@"action":@"delete",@"id":run} database:db]));
+    assert(![archive page:query database:db]);
+    NSMutableDictionary *favorite = [query mutableCopy];
+    [favorite setObject:@"favorite" forKey:@"source"];
+    assert([[archive page:favorite database:db] isEqual:skill]);
+    assert(sqlite3_exec(db,"DROP TABLE favorites",NULL,NULL,NULL)==SQLITE_OK);
+    assert(![archive page:favorite database:db]);
+    sqlite3_close(db);
+}
+
 int main(void) {
     @autoreleasepool {
         disable_sqlite_json();
+        tooltip();
         restore();
         exercise(1);
         exercise(2); // Shared runs_v2 schema with 0.5.9

@@ -1,6 +1,7 @@
 #import "HistoryArchive.h"
 #import "HistoryStore.h"
 #include <limits.h>
+#include <ctype.h>
 #include <string.h>
 
 static id DecodeHistory(char *json) {
@@ -107,6 +108,116 @@ static BOOL AddFavorite(sqlite3 *db, NSString *key, int index) {
                           key, index, json, [hero isKindOfClass:NSString.class] ? hero : @"");
 }
 
+// Only the archive supplies game values. The web view identifies a card in the
+// unsorted capture and echoes the identity it saw, including the sample time.
+static BOOL IntegerInRange(NSNumber *n, int64_t min, int64_t max) {
+    return [n isKindOfClass:NSNumber.class] && strcmp(n.objCType, @encode(BOOL)) != 0 && strcmp(n.objCType, "c") != 0 &&
+        n.longLongValue >= min && n.longLongValue <= max && [n isEqual:@(n.longLongValue)];
+}
+
+NSArray *BPPHistorySocketFlags(NSDictionary *effects, NSNumber *slot, NSString *size) {
+    int span = [size isEqual:@"Small"] ? 1 : [size isEqual:@"Medium"] ? 2 : [size isEqual:@"Large"] ? 3 : 0;
+    if (!effects.count || !span || !IntegerInRange(slot, 0, 10 - span)) return nil;
+    NSMutableOrderedSet *flags = [NSMutableOrderedSet orderedSet];
+    for (int i = 0; i < span; ++i) {
+        NSString *name = [effects objectForKey:@(slot.intValue + i)];
+        if ([name isEqual:@"Heated"] || [name isEqual:@"Chilled"]) [flags addObject:name];
+    }
+    return flags.count ? flags.array : nil;
+}
+
+static NSDictionary *Map(id value) {
+    return [value isKindOfClass:NSDictionary.class] ? value : nil;
+}
+
+static BOOL EnumToken(NSString *value) {
+    if (![value isKindOfClass:NSString.class] || !value.length || value.length > 128) return NO;
+    const char *s = value.UTF8String;
+    return s && strlen(s) == value.length && !isdigit((unsigned char)*s) &&
+        strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == value.length;
+}
+
+static BOOL ValidTooltipCard(NSDictionary *card) {
+    NSString *identifier = [card objectForKey:@"id"];
+    if (![identifier isKindOfClass:NSString.class] || identifier.length != 36 ||
+        ![[NSUUID alloc] initWithUUIDString:identifier]) return NO;
+    if (![@[@"Gold", @"Diamond", @"Legendary", @"Bronze", @"Silver"] containsObject:[card objectForKey:@"tier"]])
+        return NO;
+    NSString *enchantment = [card objectForKey:@"enchantment"];
+    if ([[card objectForKey:@"type"] isEqual:@"Item"]) {
+        if (![@[@"Small", @"Medium", @"Large"] containsObject:[card objectForKey:@"size"]] ||
+            (enchantment && !EnumToken(enchantment))) return NO;
+    } else if (enchantment) return NO;
+    NSDictionary *values = Map([card objectForKey:@"attributes"]);
+    if (!values || values.count > 512) return NO;
+    for (NSString *key in values)
+        if (!EnumToken(key) || !IntegerInRange([values objectForKey:key], INT32_MIN, INT32_MAX)) return NO;
+    for (NSString *key in @[@"tags", @"hiddenTags"]) {
+        NSArray *tags = [card objectForKey:key];
+        if (tags && (![tags isKindOfClass:NSArray.class] || tags.count > 256)) return NO;
+        for (NSString *tag in tags) if (!EnumToken(tag)) return NO;
+    }
+    return YES;
+}
+
+static NSDictionary *TooltipCard(sqlite3 *db, NSString *run, NSDictionary *q) {
+    NSNumber *index = [q objectForKey:@"index"], *position = [q objectForKey:@"position"];
+    NSString *zone = [q objectForKey:@"zone"], *side = [q objectForKey:@"side"];
+    NSString *source = [q objectForKey:@"source"], *frame = [q objectForKey:@"frame"];
+    NSString *instance = [q objectForKey:@"instance"], *battleID = [q objectForKey:@"battle"];
+    NSNumber *time = [q objectForKey:@"time"];
+    if (q.count != 12 || !IntegerInRange(index, 0, INT_MAX) || !IntegerInRange(position, 0, INT_MAX) ||
+        !IntegerInRange(time, 1, 9007199254740991LL) ||
+        ![instance isKindOfClass:NSString.class] || !instance.length ||
+        ![battleID isKindOfClass:NSString.class] ||
+        (![zone isEqual:@"board"] && ![zone isEqual:@"skills"]) ||
+        (![side isEqual:@"player"] && ![side isEqual:@"opponent"]) ||
+        (![frame isEqual:@"opening"] && ![frame isEqual:@"duringCombat"])) return nil;
+
+    NSDictionary *battle = nil;
+    if ([source isEqual:@"favorite"]) {
+        sqlite3_stmt *s = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT battle FROM favorites WHERE run=? AND idx=?", -1, &s, NULL) == SQLITE_OK &&
+            sqlite3_bind_text(s, 1, run.UTF8String, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+            sqlite3_bind_int(s, 2, index.intValue) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW) {
+            NSData *data = [NSData dataWithBytes:sqlite3_column_blob(s, 0) length:sqlite3_column_bytes(s, 0)];
+            battle = Map([NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]);
+        }
+        if (sqlite3_finalize(s) != SQLITE_OK) return nil;
+    } else if ([source isEqual:@"run"]) {
+        NSDictionary *detail = Map(DecodeHistory(BPPHistoryDetail(db, run.UTF8String)));
+        NSArray *all = [detail objectForKey:@"battles"];
+        if (![all isKindOfClass:NSArray.class]) return nil;
+        if (!all.count && !index.intValue && !battleID.length && [frame isEqual:@"opening"])
+            battle = Map([detail objectForKey:@"latest"]);
+        else if (index.unsignedIntegerValue < all.count && battleID.length)
+            battle = Map([all objectAtIndex:index.unsignedIntegerValue]);
+    }
+    if (!battle || ![battleID isEqual:([battle objectForKey:@"id"] ?: @"")]) return nil;
+    NSDictionary *sample = [frame isEqual:@"opening"] ? battle : Map([battle objectForKey:frame]);
+    if (![time isEqual:[sample objectForKey:@"time"]]) return nil;
+    if ([side isEqual:@"opponent"]) sample = Map([sample objectForKey:side]);
+    NSArray *cards = [Map([sample objectForKey:@"cards"]) objectForKey:zone];
+    if (![cards isKindOfClass:NSArray.class] || position.unsignedIntegerValue >= cards.count) return nil;
+    NSDictionary *card = Map([cards objectAtIndex:position.unsignedIntegerValue]);
+    NSString *type = [zone isEqual:@"board"] ? @"Item" : @"Skill";
+    if (![[card objectForKey:@"type"] isEqual:type] || ![instance isEqual:[card objectForKey:@"instanceId"]] ||
+        ![[card objectForKey:@"id"] isEqual:[q objectForKey:@"template"]] || !ValidTooltipCard(card)) return nil;
+
+    // Only project onto the temporary view. Keep raw diagnostics and stored JSON unchanged.
+    NSArray *flags = [card objectForKey:@"socketEffects"];
+    if (!flags) return card;
+    if (![type isEqual:@"Item"] || ![flags isKindOfClass:NSArray.class] || flags.count > 2) return nil;
+    NSMutableDictionary *values = [[card objectForKey:@"attributes"] mutableCopy];
+    for (NSString *flag in flags) {
+        if (![flag isEqual:@"Heated"] && ![flag isEqual:@"Chilled"]) return nil;
+        if ([[values objectForKey:flag] intValue] <= 0) [values setObject:@1 forKey:flag];
+    }
+    NSMutableDictionary *projected = [card mutableCopy];
+    [projected setObject:values forKey:@"attributes"];
+    return projected;
+}
+
 @implementation BPPHistoryArchive
 
 - (NSDictionary *)page:(NSDictionary *)request database:(sqlite3 *)db {
@@ -118,6 +229,7 @@ static BOOL AddFavorite(sqlite3 *db, NSString *key, int index) {
     if (!db) return nil;
     NSString *key = [request objectForKey:@"id"];
     BOOL valid = [key isKindOfClass:NSString.class] && key.length == 36 && [[NSUUID alloc] initWithUUIDString:key];
+    if ([action isEqual:@"tooltip"]) return valid ? TooltipCard(db, key, request) : nil;
     if ([action isEqual:@"delete"]) {
         if (!valid || [key isEqual:current]) return nil;
         sqlite3_stmt *s = NULL;

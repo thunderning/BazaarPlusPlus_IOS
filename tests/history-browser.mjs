@@ -17,6 +17,14 @@ try {
       catalog: { postMessage(msg) { if (msg.action === "close") window.hidePanels(); } },
       history: { async postMessage({ action, id, offset, limit, hero, index, note, enabled }) {
         if (window.failure) throw Error("read failed");
+        if (action === "cancelTooltip") { window.cancelled = true; return {}; }
+        if (action === "tooltip") {
+          window.lastTooltip = arguments[0];
+          const text = window.nativeText;
+          if (window.holdTooltip) await new Promise(resolve => { window.releaseTooltip = resolve; });
+          if (text === undefined) throw Error("unavailable");
+          return text;
+        }
         if (action === "probeStatus" && window.probeError) throw Error("unavailable");
         if (action === "probeStatus" && window.holdProbe) {
           await new Promise(resolve => { window.resumeProbe = resolve; });
@@ -72,7 +80,7 @@ try {
             const pair = (damage, poison, attributes) => ({
               board: cards.board.map((c, index) => ({ ...c, instanceId: "X" + index,
                 attributes: index === 0 ? { DamageAmount: damage } : index === 2 ? attributes : {} })),
-              skills: [{ ...cards.skills[0], attributes: { PoisonApplyAmount: poison } }],
+              skills: [{ ...cards.skills[0], instanceId: "S" + poison, attributes: { PoisonApplyAmount: poison } }],
             });
             // Dense small item on a 932x430 phone. Synthetic stats, including zeroes and raw fields.
             const opponent = { name: "夜航", hero: "Mak", rank: "Silver", division: 1, cards: pair(81,17) };
@@ -88,7 +96,7 @@ try {
             opponent.cards.board[1].state = "<img src=bad>";
             if (window.late) return { replayBlock: window.block, total: 1, battles: [{ index: 0, favorite: !!window.favorites[id + ":0"], note: window.favorites[id + ":0"]?.note, day, hour: 3, time, result: "win",
               opponent: { hero: "Mak" }, cards, duringCombat: { time: time + 1000, opponent, cards } }] };
-            return { total: 1, battles: [{ day, hour: 3, time, result: "win", opponent, cards: pair(21,13),
+            return { total: 1, battles: [{ id:"battle", index:0, day, hour: 3, time, result: "win", opponent, cards: pair(21,13),
               duringCombat: { time: time + 1500, cards: pair(34,15,{ BuyPrice: 19 }),
                 opponent: { ...opponent, cards: pair(95,22,{ CooldownMax: 2500, Haste: 1700, BurnApplyAmount: 99 }) } },
             }] };
@@ -533,6 +541,44 @@ try {
     await page.screenshot({ path: join(output, "duel-" + width + ".png") });
   }
   await page.setViewportSize({ width: 932, height: 430 });
+  await page.evaluate(() => { window.nativeText = "造成32伤害\n触发减速时，此物品获得2伤害"; });
+  await enemy.getByText("皮皮虾").click();
+  await inspection.getByText("造成32伤害").waitFor();
+  await inspection.getByText(/获得2伤害/).waitFor();
+  assert.doesNotMatch(await inspection.innerText(), /造成20伤害|图鉴参考/);
+  assert.deepEqual(await page.evaluate(() => window.lastTooltip), {
+    action:"tooltip", id:"2", index:0, battle:"battle", source:"run", frame:"opening",
+    time:1783803000000, side:"opponent", zone:"board", position:3, instance:"different",
+    template:"d5110378-323c-4af3-93e5-dca3451b3ea8",
+  });
+  await page.screenshot({ path: join(output, "tooltip-mock.png") });
+  await dismissInspection();
+  await page.evaluate(() => { window.holdTooltip = true; });
+  await enemy.getByText("皮皮虾").click();
+  await page.waitForFunction(() => !!window.releaseTooltip);
+  await dismissInspection();
+  await page.evaluate(() => { window.holdTooltip = false; window.nativeText = "己方物品获得13剧毒"; });
+  await player.locator(".history-skills button").first().click();
+  await inspection.getByText("己方物品获得13剧毒").waitFor();
+  await page.evaluate(() => window.releaseTooltip());
+  assert.equal(await page.evaluate(() => window.lastTooltip.zone), "skills");
+  assert.equal(await page.evaluate(() => window.lastTooltip.side), "player");
+  assert.doesNotMatch(await inspection.innerText(), /造成32伤害/);
+  await dismissInspection();
+  for (const bad of [null, "", 42, {}, "   "]) {
+    await page.evaluate(value => { window.nativeText = value; }, bad);
+    await enemy.getByText("皮皮虾").click();
+    await inspection.getByText("造成20伤害").waitFor();
+    await dismissInspection();
+  }
+  await page.evaluate(() => { window.cancelled = false; window.holdTooltip = true; window.nativeText = "迟到"; });
+  await enemy.getByText("皮皮虾").click();
+  await inspection.getByText("造成20伤害").waitFor();
+  assert.ok(await page.evaluate(() => window.cancelled));
+  await page.evaluate(() => { window.holdTooltip = false; window.releaseTooltip(); });
+  assert.doesNotMatch(await inspection.innerText(), /迟到/);
+  await dismissInspection();
+  await page.evaluate(() => { delete window.nativeText; });
   await enemy.getByText("皮皮虾").click();
   await inspection.getByText("造成20伤害").waitFor();
   await page.evaluate(() => Promise.all([...document.querySelectorAll(".history-inspection img")].map(img => img.decode())));
@@ -638,7 +684,7 @@ try {
   const action = name => root.getByRole("button", { name, exact: true });
   // All native entries call the same host. Simulate only the native frame facts returned by the bridge.
   for (const [entry, block, suffix] of [["lobby","missing",""], ["settings","transition"," · 场景未就绪"],
-    ["fight","active"," · 对局中"], ["reward","replaying"," · 战后回放中"]]) {
+    ["fight","active"," · 对局中"], ["reward","postcombat"," · 战后界面"], ["playback","replaying"," · 战后回放中"]]) {
     await page.evaluate(block => {
       window.hidePanels();
       window.block = block;
@@ -681,6 +727,13 @@ try {
   await root.locator(".history-run").getByText(/中毒流/).waitFor();
   assert.doesNotMatch(await root.innerText(), /Invalid Date/);
   await page.screenshot({path:join(output, "favorites.png")});
+  await page.evaluate(() => { window.nativeText = "收藏样本"; });
+  await enemy.getByText("皮皮虾").click();
+  await inspection.getByText("收藏样本").waitFor();
+  assert.deepEqual(await page.evaluate(() => [window.lastTooltip.source, window.lastTooltip.frame]),
+    ["favorite", "duringCombat"]);
+  await dismissInspection();
+  await page.evaluate(() => { delete window.nativeText; });
   assert.equal(await root.locator("img[src=bad]").count(),0);
   await action("备注").click();
   assert.equal(await editor.inputValue(), note);
