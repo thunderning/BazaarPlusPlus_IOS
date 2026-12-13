@@ -65,6 +65,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   const request = data => globalThis.webkit.messageHandlers.history.postMessage(data);
   let generation = 0;
   root.querySelector("#history-close").onclick = () => {
+    if (closeEvents) return closeEvents();
     if (dismissCard()) return;
     if (native) native.postMessage({ action: "close", panel: "history" });
     else hide();
@@ -601,7 +602,141 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     }
   }
 
-  async function traceTest(select, action = "traceStatus") {
+  // The only inputs are checksum-verified local scalar rows. No access
+  // to game objects, board renderers, catalog lookups or the live run.
+  function eventFrames(row, data) {
+    if (row.run !== data.run || row.battle !== data.battle || row.time !== data.time ||
+        row.frames !== data.frames || row.events !== data.events || row.version !== data.version ||
+        ![1,2].includes(data.version) || !bounded(data.events,1,32768) || !bounded(data.frames,1,16384) ||
+        typeof data.records !== "string" || data.records.length > 349528) throw Error();
+    const bytes = Uint8Array.from(atob(data.records), ch => ch.charCodeAt(0));
+    if (bytes.length !== data.events * 8) throw Error();
+    const view = new DataView(bytes.buffer);
+    const groups = [];
+    for (let i=0; i<bytes.length; i+=8) {
+      const index = view.getUint16(i,true);
+      const last = groups[groups.length-1];
+      if (index >= data.frames || index < last?.index || !bounded(bytes[i+2],1,data.version===1 ? 16 : 22)) throw Error();
+      if (index !== last?.index) groups.push({index, rows:[]});
+      groups[groups.length-1].rows.push({kind:bytes[i+2], flags:bytes[i+3], value:view.getInt32(i+4,true)});
+    }
+    return groups;
+  }
+
+  function eventText({kind,flags,value}, version) {
+    const side = flags & 1 ? "对方" : "本方";
+    if (kind === 17) return side + " · " + ["生命","最大生命","护盾","灼烧","剧毒","生命再生","怒气"][flags >> 1] + " = " + value;
+    if (kind >= 18) return "卡 #" + flags + " · " + ["弹药","冻结","加速","减速","伤害"][kind-18] + " = " + value;
+    if (kind === 16) return side + " · 生命变化 " + value + (flags & 2 ? " · 暴击" : "") + (flags & 4 ? " · 已减伤" : "");
+    if (kind === 10) return side + " · 阵亡";
+    if (kind === 8 && version === 2) {
+      const action = ["效果执行","充能","摧毁","冻结","加速","装填","减速","变形","施加灼烧","造成伤害",
+        "治疗","施加剧毒","施加再生","施加护盾","施加怒气","强制使用","附魔","卡牌属性变化","玩家属性变化"];
+      const actor = n => n === 1025 ? "本方玩家" : n === 1026 ? "对方玩家" : !n ? "未知" :
+        ["","本方","对方"][n >> 8] + "卡 #" + (n & 255);
+      return action[flags] + " · " + actor(value & 65535) + " → " + actor(value >>> 16);
+    }
+    return ["","支付代价","移除卡牌属性","任务完成","任务更新","卡牌变形","还原变形","光环执行",
+      "效果执行","效果触发","","沙暴倒计时","沙暴开始","野怪金币","野怪经验","卡牌附魔"][kind];
+  }
+
+  let closeEvents;
+  async function inspectEvents(select,row) {
+    const token = switchSection("采录事件 · 仅限无活动局的大厅");
+    const box = el("section", "history-services");
+    const top = el("div", "history-service-line");
+    const message = el("p", "", "正在核对场次…");
+    const body = el("div", "");
+    let timer, stopped = false;
+    closeEvents = () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      clearTimeout(timer);
+      closeEvents = null;
+      if (generation === token) traceTest(select,"traceStatus",row.battle);
+    };
+    top.append(el("h2", "", stamp(row.time) + " · 事件查看"), button("返回采录", closeEvents));
+    box.append(top,message,body);
+    content.replaceChildren(box);
+    const current = () => !stopped && token === generation && box.isConnected;
+    function onVisibility() { if (document.hidden) stop(); }
+    document.addEventListener("visibilitychange", onVisibility);
+    const stop = () => {
+      if (!current()) return;
+      stopped = true;
+      clearTimeout(timer);
+      body.replaceChildren();
+      message.textContent = "场次不可用或大厅状态已变化，请在无活动局时重试。";
+    };
+    try {
+      const gate = () => request({action:"traceGate"});
+      const epoch = await gate();
+      if (!epoch || !current()) return stop();
+      const data = await request({action:"traceInspect",run:row.run,battle:row.battle});
+      if (!current()) return;
+      const groups = eventFrames(row,data);
+      if (await gate() !== epoch || !current() || document.hidden) return stop();
+      message.textContent = (data.version === 1 ? "旧档缺少来源与目标" : "卡号仅本场有效，阵营取生成时记录，属性为部分原值") +
+        " · 仅按有事件的帧浏览，同帧分组无因果含义，非完整回放";
+      let at = 0, running = false;
+      const controls = el("div","history-service-line event-controls");
+      const label = el("strong","");
+      const list = el("div","event-rows");
+      const slider = el("input","");
+      slider.type = "range";
+      slider.min = 0;
+      slider.max = groups.length-1;
+      slider.setAttribute("aria-label","事件帧");
+      let revision = 0;
+      async function seek(index,play=false) {
+        const serial = ++revision;
+        const allowed = await gate().catch(() => 0);
+        if (!current() || serial !== revision) return;
+        if (document.hidden || allowed !== epoch) return stop();
+        move(index,play);
+      }
+      const prev = button("上帧", () => seek(at-1));
+      const next = button("下帧", () => seek(at+1));
+      const auto = button("自动浏览", () => seek(at === groups.length-1 ? 0 : at,!running));
+      controls.append(label,prev,auto,next);
+      body.append(controls,slider,list);
+      slider.oninput = () => seek(Number(slider.value));
+      function move(index,play=false) {
+        at = index;
+        running = play && at < groups.length-1;
+        auto.textContent = running ? "暂停" : "自动浏览";
+        prev.disabled = !at;
+        next.disabled = at === groups.length-1;
+        auto.disabled = groups.length===1;
+        slider.value = at;
+        const group = groups[at];
+        label.textContent = "帧 #" + group.index + " · " + (at+1) + "/" + groups.length;
+        list.replaceChildren();
+        let count = 0;
+        function more() {
+          const end = Math.min(count+64,group.rows.length);
+          while (count < end) {
+            const event = group.rows[count++];
+            list.append(el("p",event.kind===16 ? "history-online" : "",eventText(event,data.version)));
+          }
+          if (count<group.rows.length) list.append(button("更多同帧记录", e => { e.currentTarget.remove(); more(); }));
+        }
+        more();
+        box.scrollTop = 0;
+      }
+      move(0);
+      async function tick() {
+        if (!current()) return;
+        const serial = revision;
+        if (document.hidden || await gate().catch(() => 0) !== epoch) return stop();
+        if (!current()) return;
+        if (running && serial === revision) move(at+1,true);
+        timer = setTimeout(tick,500);
+      }
+      timer = setTimeout(tick,500);
+    } catch { stop(); }
+  }
+
+  async function traceTest(select, action = "traceStatus", focus) {
     const token = switchSection("回放采录 · 仅本机");
     const box = el("section", "history-services");
     const top = el("div", "history-service-line");
@@ -631,7 +766,15 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       if (token !== generation) return;
       if (!recent.length) box.append(el("p", "", "暂无通过校验的记录"));
       for (const row of recent) {
-        box.append(el("p", "", stamp(row.time) + " · " + row.frames + " 帧 · " + row.events + " 条事件"));
+        const line = el("div","history-service-line");
+        const inspect = button("查看事件", () => inspectEvents(select,row));
+        line.append(el("p", "", stamp(row.time) + " · " + row.frames + " 帧 · " + row.events + " 条事件"),inspect);
+        box.append(line);
+        if (focus === row.battle) {
+          line.classList.add("selected-trace");
+          inspect.focus();
+          line.scrollIntoView({block:"center"});
+        }
       }
       if (log.length) box.append(el("h3", "", "本次测试 · 重启清空"), el("p", "", log.join(" → ")));
     } catch {
@@ -815,6 +958,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     dismissDialog();
     dismissCard();
     generation++;
+    closeEvents?.();
     selection++;
     catalog = null;
     art.reset();
@@ -822,5 +966,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     root.hidden = true;
     content.replaceChildren();
   }
-  return { open, hide, dismissCard };
+  return { open, hide, dismissCard: () => {
+    if (!closeEvents) return dismissCard();
+    closeEvents();
+    return true;
+  }};
 }

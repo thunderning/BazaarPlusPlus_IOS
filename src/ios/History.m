@@ -184,11 +184,12 @@ static void ObserveTrace(GameFrameSnapshot *frame, BOOL playing) {
     }
     NSString *reason = nil;
     NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
-    projection = BPPProjectSim(sim,&traceFrames,&traceWon,&reason);
+    projection = BPPProjectSim(sim,frame.appState,&traceFrames,&traceWon,&reason);
     if (!projection) {
         ResetTrace([NSString stringWithFormat:@"拒绝 · %@ · %u 帧",reason,traceFrames]);
         return;
     }
+    TraceNote(reason);
     TraceNote([NSString stringWithFormat:@"战后 · %u 帧 %lu 条 %.1f ms",traceFrames,
         (unsigned long)(projection.length/sizeof(BPPTraceEvent)),(NSProcessInfo.processInfo.systemUptime-start)*1000]);
     unity.gchandle_free(traceSim);
@@ -219,7 +220,40 @@ static void SaveTrace(NSString *run, NSDictionary *row, BOOL won) {
 static const char *replayBlock = "transition";
 static NSString *currentRunID; // main thread only, never supplied by WebKit
 
+// No retained Unity references or game callbacks. Invalidate outstanding reads
+// across scene changes, even if the user returns to the menu before completion.
+static NSTimeInterval menuTick;
+static NSUInteger menuEpoch;
+static void ObserveMenu(GameFrameSnapshot *frame) {
+    BOOL safe = [frame.activeScene isEqual:@"MainMenuScene"] && !frame.changing &&
+        !frame.clockInRun && !frame.settingsInRun && !frame.combat && !frame.isReplay &&
+        !frame.endOfRun && !frame.role;
+    if (menuTick && (!safe || frame.now-menuTick>0.5)) menuEpoch++;
+    menuTick = safe ? frame.now : 0;
+}
+
+static BOOL CanInspect(void) {
+    if (!TraceBuild() || !menuTick || NSProcessInfo.processInfo.systemUptime-menuTick>0.5 ||
+        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return NO;
+    ClassInfo *data = FindClass("TheBazaar","Data"), *app = FindClass("TheBazaar","AppState");
+    if (!data || !app || !unity.class_is_inited(data) || !unity.class_is_inited(app)) return NO;
+    Object *active = UnityStaticGetter(data,"get_HasActiveRun");
+    Object *syncing = UnityStaticGetter(app,"get_IsSyncingRun");
+    return UnityIsClass(active,"Boolean") && !UnityUnboxBool(active) &&
+           UnityIsClass(syncing,"Boolean") && !UnityUnboxBool(syncing);
+}
+
 void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
+    NSUInteger epoch = menuEpoch;
+    BOOL inspect = [request[@"action"] isEqual:@"traceInspect"];
+    if ([request[@"action"] isEqual:@"traceGate"]) {
+        reply(CanInspect() ? @(epoch+1) : @0, nil);
+        return;
+    }
+    if (inspect && !CanInspect()) {
+        reply(nil,@"仅限无活动局的大厅");
+        return;
+    }
     BOOL inspectTrace = [request[@"action"] isEqual:@"traceRecent"] && TraceBuild();
     NSString *current = currentRunID;
     NSString *blocked = [NSString stringWithUTF8String:replayBlock];
@@ -236,6 +270,8 @@ void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
                 services = [[BPPHistoryServices alloc] initWithVault:nil path:path];
             }
             result = [services panel:request];
+        } else if (db && inspect) {
+            result = BPPTraceInspect(db,request[@"run"],request[@"battle"]);
         } else if (db && inspectTrace) {
             result = BPPTraceRecent(db);
         } else if (db && [request[@"action"] isEqual:@"clear"]) {
@@ -253,6 +289,10 @@ void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
             result = page;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (inspect && (epoch!=menuEpoch || !CanInspect())) {
+                reply(nil,@"大厅状态已变化");
+                return;
+            }
             reply(result, result ? nil : @"本机历史记录读写失败");
         });
     });
@@ -705,6 +745,7 @@ static BPPProbeCode ProfileCandidate(NSData *key) {
 }
 
 void BPPHistoryTick(GameFrameSnapshot *frame) {
+    ObserveMenu(frame);
     RecordHistory(frame);
     if (!frame.isLowFreq || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (frame.now >= nextMaintenance) {

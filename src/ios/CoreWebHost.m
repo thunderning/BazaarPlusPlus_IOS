@@ -605,7 +605,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
             return;
         }
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:tracing ? @"开启本机回放采录测试？" : @"开启本机只读取证？"
-            message:tracing ? @"本次运行最多 6 小时。只保存新 PvP 的事件类型、帧序和生命变化，随原对局删除，收藏不保留。不上传，不能播放。" : @"最多 6 小时，重启后继续。以随机密钥对候选局标识、账号和英雄生成临时代号，仅记录时间、事件与代号。会覆盖旧取证日志，不上传。"
+            message:tracing ? @"本次运行最多 6 小时。保存新 PvP 的事件类型、帧序、生命变化、部分卡牌与玩家属性、动作与来源目标的场内代号。临时显示回放集合计数，随原对局删除，收藏不保留。不上传，不能还原完整战斗。" : @"最多 6 小时，重启后继续。以随机密钥对候选局标识、账号和英雄生成临时代号，仅记录时间、事件与代号。会覆盖旧取证日志，不上传。"
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
             handler:^(__unused UIAlertAction *button) { reply(tracing ? BPPHistoryTraceControl(@"traceStatus") : @{@"active":@NO},nil); }]];

@@ -3,6 +3,27 @@
 #include <assert.h>
 #include <unistd.h>
 
+// Reproduce a v1 writer with the frozen 96-byte header and fresh checksum.
+extern unsigned char *SHA256(const unsigned char *, size_t, unsigned char *);
+static void RewriteVersion(sqlite3 *db, NSString *battle, uint32_t version) {
+    sqlite3_stmt *stmt = NULL;
+    assert(sqlite3_prepare_v2(db,"SELECT payload FROM replay_trace WHERE battle=?",-1,&stmt,NULL)==SQLITE_OK);
+    sqlite3_bind_text(stmt,1,battle.UTF8String,-1,SQLITE_TRANSIENT);
+    assert(sqlite3_step(stmt)==SQLITE_ROW);
+    int size = sqlite3_column_bytes(stmt,0);
+    assert(size==96+3*8+32);
+    NSMutableData *data = [NSMutableData dataWithBytes:sqlite3_column_blob(stmt,0) length:size];
+    sqlite3_finalize(stmt);
+    uint8_t *bytes = data.mutableBytes;
+    memcpy(bytes+8,&version,4);
+    assert(SHA256(bytes,size-32,bytes+size-32));
+    assert(sqlite3_prepare_v2(db,"UPDATE replay_trace SET payload=? WHERE battle=?",-1,&stmt,NULL)==SQLITE_OK);
+    sqlite3_bind_blob(stmt,1,bytes,size,SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt,2,battle.UTF8String,-1,SQLITE_TRANSIENT);
+    assert(sqlite3_step(stmt)==SQLITE_DONE && sqlite3_changes(db)==1);
+    sqlite3_finalize(stmt);
+}
+
 int main(void) {
     @autoreleasepool {
         char path[] = "/tmp/bpp-trace-XXXXXX";
@@ -12,27 +33,51 @@ int main(void) {
         sqlite3 *db = BPPHistoryOpen(path);
         NSString *run = [[NSUUID UUID] UUIDString];
         NSString *a = [[NSUUID UUID] UUIDString], *b = [[NSUUID UUID] UUIDString];
-        BPPTraceEvent events[] = {{0, 8, 0, 0}, {4, BPPHealth, 3, -24}, {5, BPPDeath, 1, 0}};
+        BPPTraceEvent events[] = {{0, 8, 9, 257 | (1026 << 16)}, {4, BPPHealth, 3, -24}, {5, BPPDeath, 1, 0}};
         NSData *bytes = [NSData dataWithBytes:events length:sizeof events];
         assert(!BPPTraceSave(db,run,a,100,6,YES,bytes));
         NSString *detail = [NSString stringWithFormat:
             @"{\"battles\":[{\"id\":\"%@\",\"time\":100,\"result\":\"win\"},"
              "{\"id\":\"%@\",\"time\":200,\"result\":\"win\"}]}",a,b];
-        assert(BPPHistorySave(db,run.UTF8String,100,true,"{}",detail.UTF8String));
+        assert(BPPHistorySave(db,run.UTF8String,100,false,"{}",detail.UTF8String));
         assert(!BPPTraceSave(db,run,a,100,5,YES,bytes));
         assert(!BPPTraceSave(db,run,a,100,6,NO,bytes));
         assert(!BPPTraceSave(db,run,a,100,6,YES,[NSData data]));
         assert(!BPPTraceSave(db,run,a,100,6,YES,[NSMutableData dataWithLength:600000]));
         assert(BPPTraceSave(db,run,a,100,6,YES,bytes));
         assert(!BPPTraceSave(db,run,a,100,6,YES,bytes));
+        RewriteVersion(db,a,1);
+        assert(!BPPTraceInspect(db,run,a)); // v1 disallows v2-only fields, even with a valid checksum
+        RewriteVersion(db,a,3);
+        assert(!BPPTraceInspect(db,run,a));
+        RewriteVersion(db,a,2);
+        events[0].amount=256;
+        assert(!BPPTraceSave(db,run,b,200,7,YES,[NSData dataWithBytes:events length:sizeof events]));
+        events[0].amount=0;
+        events[0].flags=BPPActionCount+1;
+        assert(!BPPTraceSave(db,run,b,200,7,YES,[NSData dataWithBytes:events length:sizeof events]));
+        events[0].flags=0;
         events[1].amount = -99;
         NSData *second = [NSData dataWithBytes:events length:sizeof events];
         assert(BPPTraceSave(db,run,b,200,7,YES,second));
+        RewriteVersion(db,b,1);
         sqlite3_close(db);
         db = BPPHistoryOpen(path);
         NSArray *recent = BPPTraceRecent(db);
         assert(recent.count == 2 && [[[recent firstObject] objectForKey:@"frames"] intValue]==7);
         assert([[[recent lastObject] objectForKey:@"events"] intValue]==3);
+        NSDictionary *selected = BPPTraceInspect(db,run,a);
+        assert([[selected objectForKey:@"version"] intValue]==2);
+        assert([[selected objectForKey:@"records"] isEqual:[bytes base64EncodedStringWithOptions:0]]);
+        assert([[BPPTraceInspect(db,run,b) objectForKey:@"version"] intValue]==1);
+        assert(!BPPTraceInspect(db,b,a) && !BPPTraceInspect(db,run,nil));
+        assert(![[recent firstObject] objectForKey:@"records"]);
+        assert(BPPHistorySave(db,run.UTF8String,100,false,"{}",
+            [[detail stringByReplacingOccurrencesOfString:b withString:a] UTF8String]));
+        assert(!BPPTraceInspect(db,run,a));
+        assert(BPPHistorySave(db,run.UTF8String,100,true,"{}",detail.UTF8String));
+        assert(BPPTraceInspect(db,run,a));
+        puts("Inspected selected v2 A after v1 B, refused duplicate, invalid alias, action and incompatible versions");
         unsigned frames = 0;
         assert([BPPTraceLoad(db,run,a,100,YES,&frames) isEqual:bytes] && frames == 6);
         assert([BPPTraceLoad(db,run,b,200,YES,&frames) isEqual:second] && frames == 7);
@@ -43,7 +88,7 @@ int main(void) {
         assert(!BPPTraceLoad(db,run,a,100,YES,&frames));
         assert(!sqlite3_exec(db,"UPDATE replay_trace SET payload=zeroblob(length(payload))",0,0,0));
         assert(!BPPTraceLoad(db,run,b,200,YES,&frames));
-        assert(BPPTraceRecent(db).count == 0);
+        assert(BPPTraceRecent(db).count == 0 && !BPPTraceInspect(db,run,b));
         assert(BPPHistoryClear(db));
         sqlite3_stmt *stmt = NULL;
         assert(!sqlite3_prepare_v2(db,"SELECT * FROM replay_trace",-1,&stmt,NULL));

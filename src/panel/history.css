@@ -239,3 +239,10 @@
 
 .history-services > .history-service-line:first-child { flex-wrap: wrap; }
 .history-services > .history-service-line:first-child button { min-width: 88px; }
+
+.history-services .event-controls { flex-wrap: wrap; }
+.history-services .event-controls button { min-width: 70px; }
+.history-services .event-controls strong { margin-right: auto; color: #ffe2a3; }
+.history-services input[type=range] { width: 100%; height: 32px; accent-color: #e5b771; }
+.history-services .event-rows p { margin: 0; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.history-services .selected-trace { background: #ffda8821; }
