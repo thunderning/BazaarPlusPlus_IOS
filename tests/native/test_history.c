@@ -365,12 +365,55 @@ static void paged_archive(void) {
     sqlite3_close(db);
 }
 
+// Replay the four local segments of three same-hero games. The probe-only
+// candidate stays constant through the cold start and is still present at end.
+// The collector gets no verified Run identity from that channel.
+static void cold_start_segments(void) {
+    char path[] = "/tmp/bpp-segments-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    sqlite3 *db = BPPHistoryOpen(path);
+    BPPHistoryState state = {0};
+    const char *ids[] = {"first", "interrupted", "resumed", "next"};
+    const int dayChanges[] = {0, 2, 1, 1};
+    for (int i = 0; i < 4; i++) {
+        if (i == 2) {
+            sqlite3_close(db);
+            db = BPPHistoryOpen(path);
+            state = (BPPHistoryState){0};
+        }
+        assert(BPPHistoryObserve(&state, BPPHistoryPlay, 0, 0) == BPPHistoryStart);
+        assert(BPPHistorySave(db, ids[i], i*10, false, "0", ids[i]));
+        for (int day = 0; day < dayChanges[i]; day++) {
+            assert(!BPPHistoryObserve(&state, BPPHistoryGap, -1, -1));
+            assert(!BPPHistoryObserve(&state, BPPHistoryPlay, 0, 0));
+        }
+        if (i == 1) continue;
+        assert(BPPHistoryObserve(&state, BPPHistoryEnd, 0, 0) == BPPHistoryFinish);
+        assert(BPPHistorySave(db, ids[i], i*10+1, true, "1", ids[i]));
+    }
+    char *rows = BPPHistoryList(db);
+    // Three settlements, one distinct unfinished segment. The old probe
+    // did not store a durable link. Never throw away its only copy.
+    assert(rows && !strcmp(rows, "[1,1,0,1]"));
+    for (int i = 0; i < 4; i++) {
+        char *detail = BPPHistoryDetail(db, ids[i]);
+        assert(detail && !strcmp(detail, ids[i]));
+        sqlite3_free(detail);
+    }
+    sqlite3_free(rows);
+    sqlite3_close(db);
+    assert(remove(path) == 0);
+}
+
 int main(void) {
     assert(!strcmp(BPPHistoryReplayBlock(true, true, true), "transition"));
     assert(!strcmp(BPPHistoryReplayBlock(false, true, true), "replaying"));
     assert(!strcmp(BPPHistoryReplayBlock(false, false, true), "active"));
     assert(!strcmp(BPPHistoryReplayBlock(false, false, false), "missing"));
     disable_sqlite_json();
+    cold_start_segments();
     paged_archive();
     migration_keeps_excess_until_an_update_settles();
     inserting_settlements_trims_only_older_finished_runs();

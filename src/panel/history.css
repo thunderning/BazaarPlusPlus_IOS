@@ -86,7 +86,7 @@
 .inspecting .history-sidebar, .inspecting .history-detail { visibility: hidden; }
 .history-inspection {
   position: absolute; inset: 0; display: grid; gap: var(--gap);
-  grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
+  grid-template-columns: minmax(0, 46fr) minmax(0, 54fr);
   grid-template-rows: minmax(0, 1fr);
 }
 .history-picture {
@@ -102,7 +102,17 @@
 }
 .history-picture .badges { justify-content: center; margin: 0; }
 .history-picture .badges span { font-size: 1em; overflow-wrap: anywhere; }
-.history-inspection .detail-body { padding: var(--inset); overflow-wrap: anywhere; font-size: max(14px, 1em); }
+.history-card-head {
+  display: flex; align-items: center; gap: 6px; padding: 6px var(--inset);
+  border-bottom: 1px solid var(--line);
+}
+.history-card-head h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; max-height: 3em; overflow-y: auto; }
+.history-card-head button { min-height: 44px; padding: 0 3px; font-size: 13px; }
+.history-inspection .detail-body {
+  padding: 10px var(--inset); overflow-wrap: anywhere; font-size: max(15px, 1.08em); touch-action: pan-y;
+}
+.history-inspection .detail-body > h3:first-child { border: 0; padding-top: 0; }
+.history-inspection .history-stats { margin-top: 8px; }
 .history-inspection h2 { font-size: clamp(20px, 2.6vw, 26px); }
 .history-reference { font-size: .86em; color: var(--muted); margin-bottom: 10px; }
 .history-inspection h3 { border-top: 1px solid #5f4029; padding-top: 8px; font-size: 1em; }

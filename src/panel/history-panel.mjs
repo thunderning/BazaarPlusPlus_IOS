@@ -228,11 +228,15 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   }
   back.onclick = () => root.classList.contains("inspecting") ? dismissCard() : returnToList();
 
-  async function inspectCard(card, def, { labels, previews }, skill, source) {
+  async function inspectCard(card, def, { labels, previews }, skill, source, counterpart) {
     const view = el("section", "history-inspection");
     view.setAttribute("aria-label", "卡牌详情");
     const picture = el("div", "history-picture");
-    const info = el("div", "panel detail-body");
+    const panel = el("div", "panel description");
+    const head = el("div", "history-card-head");
+    const info = el("div", "detail-body");
+    const recordedBody = el("div", "detail-body");
+    recordedBody.hidden = true;
     const name = def?.name || "未知卡牌";
     const badges = el("div", "badges");
     const enchantment = enchantmentLabel(card.enchantment, labels);
@@ -241,13 +245,27 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     if (enchantment) badges.append(tag);
     picture.append(def ? snapshotArt(card, def, skill, false) : el("span", "history-placeholder", "暂无卡图"));
     picture.append(badges);
-    info.append(el("h2", "", name));
+    head.append(el("h2", "", name));
+    const reference = button("效果说明", () => select(false));
+    const stats = button(counterpart ? "两帧实录" : "实录属性", () => select(true));
+    function select(showStats) {
+      reference.setAttribute("aria-pressed", String(!showStats));
+      stats.setAttribute("aria-pressed", String(showStats));
+      info.hidden = showStats;
+      recordedBody.hidden = !showStats;
+    }
+    if (card.state || Object.values(card.attributes ?? {}).some(Number.isSafeInteger) || counterpart) {
+      head.append(reference, stats);
+      select(false);
+    } else info.append(el("p", "history-reference", "未采集属性"));
     if (!def) info.append(el("p", "history-placeholder", card.id));
-    recordedStats(info, card, source);
+    recordedStats(recordedBody, card, source);
+    if (counterpart) recordedStats(recordedBody, counterpart.card, counterpart.source);
     const effects = el("div", "item-effects", "正在读取图鉴…");
-    info.append(el("p", "history-reference", "图鉴参考 · 实战数值可能不同"), effects);
-    view.append(picture, info);
-    view.onclick = event => { if (!info.contains(event.target)) dismissCard(); };
+    info.append(el("p", "history-reference", source + " · 图鉴参考 · 实战数值可能不同"), effects);
+    panel.append(head, info, recordedBody);
+    view.append(picture, panel);
+    view.onclick = event => { if (!panel.contains(event.target)) dismissCard(); };
     back.textContent = "返回阵容";
     root.classList.add("show-detail", "inspecting");
     content.append(view);
@@ -330,8 +348,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       info.append(el("small", "", sample.time ? stamp(sample.time) : "时间未知"));
       actions(row, battle, entry, info, fallback);
       target.replaceChildren(info);
-      if (sample.opponent) renderSide(target, sample.opponent, defs, "对手", phase);
-      renderSide(target, sample, defs, "本方", phase);
+      const other = sample === battle ? later : battle;
+      if (sample.opponent) renderSide(target, sample.opponent, defs, "对手", phase, other?.opponent);
+      renderSide(target, sample, defs, "本方", phase, other);
       if (!sample.opponent && !fallback) target.append(el("p", "history-opponent", "对手数据未采集"));
       target.scrollTop = 0;
     }
@@ -340,7 +359,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     else render(battle, fallback ? "最后采样" : "开场");
   }
 
-  function renderSide(target, sample, defs, side, phase) {
+  function renderSide(target, sample, defs, side, phase, other) {
     const section = el("section", "history-side");
     const header = el("div", "history-side-head");
     const label = side + " · " + (sample.name || "阵容");
@@ -363,7 +382,19 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       for (const card of [...cards].sort((a, b) => (a.slot ?? 99) - (b.slot ?? 99))) {
         const def = defs.rows.get(card.id);
         const name = def?.name ?? "未知卡牌";
-        const item = button("", () => inspectCard(card, def, defs, skill, side + " · " + phase), "history-card");
+        const item = button("", () => {
+          // Only compare a unique, case-sensitive instance on the same side and tray.
+          const id = card.instanceId;
+          const matches = rows => rows?.filter(row => row.instanceId === id) ?? [];
+          let counterpart;
+          if (typeof id === "string" && id.trim() && matches(cards).length === 1) {
+            const peers = matches(other?.cards?.[key]);
+            if (peers.length === 1 && card.id && peers[0].id === card.id) {
+              counterpart = { card: peers[0], source: side + (phase === "开场" ? " · 战斗中" : " · 开场") };
+            }
+          }
+          return inspectCard(card, def, defs, skill, side + " · " + phase, counterpart);
+        }, "history-card");
         if (!skill) {
           const width = { Small: 1, Medium: 2, Large: 3 }[card.size || def?.size] ?? 1;
           const start = Number.isInteger(card.slot) && card.slot >= cursor && card.slot < 10 ? card.slot : cursor;
@@ -643,7 +674,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         } else item.append(name,
           el("span", "history-score", row.wins == null || row.losses == null ? "胜负未知" : row.wins + "胜 " + row.losses + "负"),
           el("small", "", stamp(row.time)), el("small", "", "第 " + row.day + " 天"), ...runSummary(row));
-        if (!favorites && !row.finished) item.append(el("small", "history-unfinished", "未确认结束"));
+        if (!favorites && !row.finished) item.append(el("small", "history-unfinished",
+          row.current ? "当前记录中" : "未确认结束 · 独立分段"));
         list.append(item);
       }
       sidebar.append(pager(offset, total, start => archive(select, start, false, favorites)));

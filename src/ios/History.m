@@ -168,11 +168,12 @@ static NSDictionary *BattleFrame(GameFrameSnapshot *frame, NSNumber *time, NSDic
 // A handle proves continuity only for the lifetime of this managed Run.
 // No lookup by hero, score, board, account or most recent unfinished row.
 static BOOL objectChanged;
+static GCHandle historyHandle;
+static NSString *settledSegment; // Only while the same managed Run is retained for rank refresh.
 static void RecordHistory(GameFrameSnapshot *frame) {
     replayBlock = BPPHistoryReplayBlock(frame.changing || !frame.activeScene.length || frame.endOfRun,
         frame.isReplay, frame.inGameScene && (frame.combat || frame.clockInRun || frame.role ||
                                                (frame.settingsAnchorAvailable && frame.settingsInRun)));
-    static GCHandle handle;
     static BPPHistoryState state;
     static NSDictionary *summary, *latest;
     static NSMutableArray<NSDictionary *> *battles;
@@ -190,7 +191,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     }
     if (frame.isReplay || !frame.appState) return;
     Object *run = frame.run;
-    BOOL same = run && handle && unity.gchandle_get_target(handle) == run;
+    BOOL same = run && historyHandle && unity.gchandle_get_target(historyHandle) == run;
     BOOL lobby = !frame.changing && frame.settingsAnchorAvailable && !frame.settingsInRun &&
                  !frame.clockInRun && !frame.role && !end;
     if (summary && [summary[@"finished"] boolValue]) {
@@ -205,13 +206,14 @@ static void RecordHistory(GameFrameSnapshot *frame) {
             return;
         }
         if (same && !lobby) return;
-        if (handle) unity.gchandle_free(handle);
-        handle = 0;
+        if (historyHandle) unity.gchandle_free(historyHandle);
+        historyHandle = 0;
+        settledSegment = nil;
         summary = nil;
     }
     if (lobby) {
-        if (handle) unity.gchandle_free(handle);
-        handle = 0;
+        if (historyHandle) unity.gchandle_free(historyHandle);
+        historyHandle = 0;
         summary = latest = nil;
         battles = nil;
         currentRunID = nil;
@@ -243,12 +245,12 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     if (state.active && !BPPHistoryContinues(same, previous, current)) {
         if (end) return;
         if (!same) objectChanged = YES;
-        unity.gchandle_free(handle);
-        handle = 0;
+        unity.gchandle_free(historyHandle);
+        historyHandle = 0;
         currentRunID = nil;
         BPPHistoryObserve(&state, BPPHistoryDetach, -1, -1);
     }
-    if (!handle && !(handle = unity.gchandle_new(run, false))) return;
+    if (!historyHandle && !(historyHandle = unity.gchandle_new(run, false))) return;
     if (state.pending && day.intValue - [battles.lastObject[@"day"] intValue] > (pvp ? 0 : 1))
         state.pending = false; // missed an entire boundary, leave that result unknown
     BPPHistoryPhase phase = end ? BPPHistoryEnd : pvp ? BPPHistoryPvp : BPPHistoryPlay;
@@ -320,6 +322,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         Checkpoint(summary, latest, [battles copy]);
     }
     if (end) {
+        settledSegment = currentRunID;
         currentRunID = nil;
         rankDeadline = frame.now + 15;
         latest = nil;
@@ -395,7 +398,7 @@ static BPPProbeCode ScalarCode(NSData *key, Object *owner, const char *name, cha
     return BPPProbeAlias(key,domain,unity.string_chars(value),length * sizeof(uint16_t));
 }
 
-static BPPProbeCode CachedCandidate(NSData *key, ClassInfo *app) {
+static BPPProbeCode CachedCandidate(NSData *key, ClassInfo *app, BOOL *empty) {
     if (!app || !unity.class_is_inited(app)) return 0;
     ClassInfo *expected = FindClass("BazaarGameShared.Infra.Messages","NetMessageRunInitialized");
     FieldInfo *field = unity.class_get_field_from_name(app,"_cachedRunInitialized");
@@ -404,6 +407,7 @@ static BPPProbeCode CachedCandidate(NSData *key, ClassInfo *app) {
     if (!type || unity.class_from_type(type) != expected) return 0;
     Object *cached = NULL;
     unity.field_static_get_value(field,&cached);
+    *empty = !cached;
     if (!cached || unity.object_get_class(cached) != expected) return 0;
     return ScalarCode(key,cached,"<RunId>k__BackingField",'r');
 }
@@ -442,19 +446,28 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
                              .gap=lastSample > 0 && frame.now - lastSample > 3};
     objectChanged = NO;
     lastSample = frame.now;
-    if (frame.changing || frame.isReplay || !frame.appState) sample.phase = BPPProbeTransition;
+    // A missing CurrentState does not imply an empty static cache. Probe only
+    // initialized, type-checked fields across the transition, never Run getters.
+    ClassInfo *app = FindClass("TheBazaar","AppState");
+    sample.cached = CachedCandidate(key,app,&sample.cacheEmpty);
+    sample.profile = ProfileCandidate(key);
+    BOOL lobby = sample.anchor && !frame.settingsInRun && !frame.clockInRun && !frame.role &&
+                 !frame.combat && !frame.endOfRun;
+    if (frame.changing || frame.isReplay) sample.phase = BPPProbeTransition;
+    else if (!frame.appState) sample.phase = lobby ? BPPProbeLobby : BPPProbeTransition;
     else {
-        ClassInfo *app = FindClass("TheBazaar","AppState");
         BOOL syncing = UnityUnboxBool(UnityStaticGetter(app,"get_IsSyncingRun"));
-        BOOL lobby = sample.anchor && !frame.settingsInRun && !frame.clockInRun && !frame.role;
         BOOL end = frame.endOfRun || UnityIsKind(frame.appState,FindClass("TheBazaar","EndRunVictoryState")) ||
                    UnityIsKind(frame.appState,FindClass("TheBazaar","EndRunDefeatState"));
         sample.phase = end ? BPPProbeEnd : syncing ? BPPProbeSync : lobby ? BPPProbeLobby :
             !frame.run || !frame.inGameScene ? BPPProbeGap : currentRunID ? BPPProbeRun : BPPProbeUnknown;
-        sample.cached = CachedCandidate(key,app);
-        sample.profile = ProfileCandidate(key);
-        // Build 13334 has no Data.Run.RunId. The local segment is a separate lane.
-        if (currentRunID) sample.segment = BPPProbeAlias(key,'s',currentRunID.UTF8String,currentRunID.length);
+        // Local ownership only. In particular a stale currentRunID during a
+        // scene change must never be logged against the next managed object.
+        if ((sample.phase == BPPProbeRun || end) && frame.run && historyHandle &&
+            unity.gchandle_get_target(historyHandle) == frame.run) {
+            NSString *segment = currentRunID ?: settledSegment;
+            sample.segment = BPPProbeAlias(key,'s',segment.UTF8String,segment.length);
+        }
         if (!syncing && !lobby && UnityIsKind(frame.run,FindClass("BazaarGameClient.Domain.Models","Run"))) {
             sample.day = Counter(frame.run,"get_Day").intValue;
             NSString *hero = UnityEnumName(Get(frame.player,"get_Hero"));

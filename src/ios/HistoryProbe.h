@@ -12,7 +12,7 @@ typedef struct {
     BPPProbePhase phase;
     BPPProbeCode cached, profile, segment, hero;
     int day;
-    BOOL rebuilt, anchor, gap;
+    BOOL rebuilt, anchor, gap, cacheEmpty;
 } BPPProbeSample;
 
 // One instance on a serial background queue. No game objects or raw IDs here.

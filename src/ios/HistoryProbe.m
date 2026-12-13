@@ -136,12 +136,16 @@ static NSString *AliasText(BPPProbeCode code) {
     BOOL day = _lastDay && s.day && _lastDay != s.day && s.segment && s.segment == _lastSegment;
     BOOL start = s.segment && s.segment != _lastSegment;
     BOOL account = s.profile && _lastProfile && s.profile != _lastProfile;
-    if (_last && s.phase == p.phase && s.cached == p.cached && s.profile == p.profile &&
+    if (_last && s.phase == p.phase && s.cached == p.cached &&
+        s.cacheEmpty == p.cacheEmpty && s.profile == p.profile &&
         s.segment == p.segment && s.hero == p.hero && s.anchor == p.anchor &&
         !s.gap && !s.rebuilt && !account && !day) return YES;
     NSArray *names = @[@"unknown",@"lobby",@"run",@"sync",@"gap",@"end",@"transition"];
     NSString *phase = s.phase < names.count ? [names objectAtIndex:s.phase] : @"unknown";
     NSMutableString *event = [NSMutableString stringWithString:phase];
+    if (s.cacheEmpty) [event appendString:@"+cache-empty"];
+    else if (s.cached && (s.phase == BPPProbeLobby || s.phase == BPPProbeTransition))
+        [event appendString:@"+cache-present"];
     if (s.gap) [event appendString:@"+resume-gap"];
     if (s.rebuilt) [event appendString:@"+rebuild"];
     if (day) [event appendString:@"+day-change"];

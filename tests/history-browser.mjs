@@ -68,7 +68,16 @@ try {
                 attributes: index === 0 ? { DamageAmount: damage } : index === 2 ? attributes : {} })),
               skills: [{ ...cards.skills[0], attributes: { PoisonApplyAmount: poison } }],
             });
+            // Dense small item on a 932x430 phone. Synthetic stats, including zeroes and raw fields.
             const opponent = { name: "夜航", hero: "Mak", rank: "Silver", division: 1, cards: pair(81,17) };
+            opponent.cards.board[3] = {
+              id: "d5110378-323c-4af3-93e5-dca3451b3ea8", size: "Small", tier: "Silver", slot: 4,
+              state: "Alive", instanceId: "different",
+              attributes: { DamageAmount: 32, BurnApplyAmount: 6, Multicast: 1, CritChance: 0, AmmoMax: 2,
+                Ammo: 1, CooldownMax: 9000, Haste: 0, Slow: 0, Freeze: 0, FlatCooldownReduction: 0,
+                PercentCooldownReduction: 0, Heated: 0, Chilled: 0, Flying: 0, Lifesteal: 0, BuyPrice: 7 },
+            };
+            opponent.cards.board[1].instanceId = "x1"; // Other frame has X1. Same slot and template.
             opponent.cards.board[1].attributes = { DamageAmount: -7, AmmoMax: 0 };
             opponent.cards.board[1].state = "<img src=bad>";
             if (window.late) return { replayBlock: window.block, total: 1, battles: [{ index: 0, favorite: !!window.favorites[id + ":0"], note: window.favorites[id + ":0"]?.note, day, hour: 3, time, result: "win",
@@ -139,6 +148,16 @@ try {
   await root.getByText("暂无本机对局").waitFor();
   await root.getByRole("button", { name: "关闭" }).click();
   assert.equal(await root.isVisible(), false);
+  // Same hero and progress are insufficient to assign old segments to the active run.
+  await page.evaluate(() => {
+    window.runs = [0, 1, 2].map(i => ({ id: String(i), hero: "Dooley", time: 1783803000000 - i * 60000,
+      day: 3, wins: 2, losses: 0, finished: i === 2, current: !i }));
+    return window.openHistory();
+  });
+  assert.equal(await root.locator(".history-run").count(), 3);
+  await root.getByText("当前记录中").waitFor();
+  await root.getByText("未确认结束 · 独立分段").waitFor();
+  await page.screenshot({ path: join(output, "segments.png") });
   await page.evaluate(() => {
     window.runs = Array.from({ length: 8 }, (_, i) => ({
       id: String(i), time: 1783803000000 - i * 3600000, hero: i % 2 ? "Dooley" : "Vanessa",
@@ -236,7 +255,7 @@ try {
   await page.screenshot({ path: join(output, "inspection-narrow.png") });
   await page.setViewportSize({ width: 393, height: 852 });
   const picture = await inspection.locator(".art").boundingBox();
-  const text = await inspection.locator(".detail-body").boundingBox();
+  const text = await inspection.locator(".detail-body:visible").boundingBox();
   assert.ok(picture.y + picture.height < text.y && text.x + text.width <= 393);
   await page.screenshot({ path: join(output, "inspection-portrait.png") });
   await returnToBattle.click();
@@ -326,9 +345,12 @@ try {
       assert.equal(await inspection.count(), 1);
       assert.equal(await inspection.locator("script, img[src='bad']").count(), 0);
       assert.equal(await inspection.getByText("本地目录开头", { exact: true }).evaluate(el => el.style.color), "rgb(170, 187, 204)");
-      const body = inspection.locator(".detail-body");
+      const body = inspection.locator(".detail-body:visible");
       assert.ok(await body.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth === el.clientWidth));
+      const title = inspection.getByRole("heading", { name: "灼烧梭鱼" });
+      const top = (await title.boundingBox()).y;
       await body.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      assert.equal((await title.boundingBox()).y, top);
       assert.ok(await body.evaluate(el => el.scrollTop > 0));
       assert.doesNotMatch(await inspection.innerText(), /造成3灼烧/);
     }
@@ -378,7 +400,7 @@ try {
   assert.equal(liveRequests, 2, "Use one local snapshot across multiple taps");
   await root.locator(".history-board .history-card").nth(1).click();
   await inspection.getByText("0022c409-c839-41e8-8022-65a407457dfe").waitFor();
-  assert.equal(await inspection.locator(".detail-body").evaluate(el => el.scrollTop), 0);
+  assert.equal(await inspection.locator(".detail-body:visible").evaluate(el => el.scrollTop), 0);
   await checkPreview("未知卡牌", "黄金", "寒冰");
   await page.evaluate(() => window.trimMemory("lobby"));
   await page.evaluate(() => window.openHistory());
@@ -421,27 +443,56 @@ try {
     await page.screenshot({ path: join(output, "duel-" + width + ".png") });
   }
   await page.setViewportSize({ width: 932, height: 430 });
+  await enemy.getByText("皮皮虾").click();
+  await inspection.getByText("造成20伤害").waitFor();
+  await page.evaluate(() => Promise.all([...document.querySelectorAll(".history-inspection img")].map(img => img.decode())));
+  await page.screenshot({ path: join(output, "dense.png") });
+  const mainEffect = await inspection.getByText(/触发减速时/).boundingBox();
+  assert.ok(mainEffect.y + mainEffect.height <= 430, "Main description below the fold");
+  assert.doesNotMatch(await inspection.innerText(), /Alive|伤害 32/);
+  await inspection.getByRole("button", { name: "实录属性" }).click();
+  await inspection.getByText("伤害 32").waitFor();
+  await page.screenshot({ path: join(output, "dense-recorded.png") });
+  await inspection.getByText("其他采样字段").click();
+  await inspection.getByText("BuyPrice 7").waitFor();
+  await inspection.getByRole("button", { name: "效果说明" }).click();
+  await inspection.getByText("造成20伤害").waitFor();
+  await page.setViewportSize({ width: 393, height: 852 });
+  assert.ok(await inspection.evaluate(el => el.scrollWidth === el.clientWidth));
+  await page.screenshot({ path: join(output, "dense-portrait.png") });
+  await page.setViewportSize({ width: 932, height: 430 });
+  await returnToBattle.click();
   for (const [side, area, expected] of [
     [enemy, "board", "伤害 81"], [player, "board", "伤害 21"],
     [enemy, "skills", "剧毒 17"], [player, "skills", "剧毒 13"],
   ]) {
     await side.locator(".history-" + area + " button").first().click();
+    const stats = inspection.getByRole("button", { name: /实录/ });
+    assert.equal(await inspection.getByText(expected, { exact: true }).isVisible(), false);
+    await stats.click();
     await inspection.getByText(expected, { exact: true }).waitFor();
+    if (area === "board") {
+      await inspection.getByText(side === enemy ? "伤害 95" : "伤害 34").waitFor();
+      if (side === enemy) await page.screenshot({ path: join(output, "both-frames.png") });
+    } else assert.equal(await stats.innerText(), "实录属性");
     await inspection.getByText(/开场实录/).waitFor();
     await returnToBattle.click();
   }
   await enemy.getByText("鹰之护符").nth(1).click();
+  await inspection.getByRole("button", { name: "实录属性" }).click();
   await inspection.getByText("伤害 -7").waitFor();
   await inspection.getByText("弹药上限 0").waitFor();
   assert.equal(await inspection.locator("img[src=bad]").count(), 0);
   await returnToBattle.click();
   await root.getByRole("button", { name: "战斗中" }).click();
   await enemy.getByText("灼烧梭鱼").click();
-  await inspection.getByText("加速 1700").waitFor();
-  await inspection.getByText("冷却 2.5 秒").waitFor();
   await inspection.getByText("弹药 1").waitFor();
   await inspection.getByText("造成3灼烧").waitFor();
   assert.doesNotMatch(await inspection.innerText(), /冷却 3 秒|造成99灼烧/);
+  await inspection.getByRole("button", { name: /实录/ }).click();
+  await inspection.getByText("加速 1700").waitFor();
+  await inspection.getByText("冷却 2.5 秒").waitFor();
+  assert.doesNotMatch(await inspection.innerText(), /造成3灼烧/);
   await inspection.locator('.history-stats img[src$="tooltip-Haste.webp"]').waitFor();
   await page.screenshot({ path: join(output, "recorded.png") });
   await returnToBattle.click();
