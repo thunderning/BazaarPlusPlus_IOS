@@ -483,6 +483,11 @@ try {
     const slot = await closeSlot();
     const cardClose = await returnToBattle.boundingBox();
     const effect = await inspection.getByText(/触发减速时/).boundingBox();
+    assert.equal(await returnToBattle.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getClientRects().length;
+    }), 1, "Keep card return label on one line");
     console.log(label, JSON.stringify({ slot, cardClose, effect }));
     assert.equal(slot.visibility, "hidden");
     assert.ok(cardClose.x + cardClose.width <= slot.x || cardClose.y >= slot.y + 44);

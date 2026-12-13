@@ -101,7 +101,7 @@
   grid-template: minmax(0,1fr) / minmax(0,1fr);
 }
 .history-picture .art {
-  --art-height: calc(90vh - 22px);
+  --art-height: calc((100vh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .9);
   width: min(90%, calc(var(--art-height) * var(--ratio)));
 }
 @supports (height: 1cqh) {
@@ -119,7 +119,7 @@
   flex: 1; min-width: 0; padding: 0 8px; margin: auto 0; color: #ffe2a3;
   font-size: 20px; line-height: 1.3; overflow-wrap: anywhere; max-height: 64px; overflow-y: auto;
 }
-.history-card-head button { flex: 0 0 64px; height: 48px; font-size: 18px; }
+.history-card-head button { flex: 0 0 64px; height: 48px; padding: 0; white-space: nowrap; font-size: 18px; }
 .history-inspection .detail-body {
   flex: 1; min-height: 0; padding: 0 8px; overflow-wrap: anywhere;
   font-size: clamp(15px, 1.8vw, 19px); touch-action: pan-y;
@@ -133,7 +133,7 @@
 .history-inspection .detail-body button { min-height: 48px; font-size: 14px; margin-bottom: 8px; }
 @media (orientation: portrait) {
   .history-inspection { grid-template-columns: minmax(0, 1fr); grid-template-rows: 44% minmax(0, 1fr); }
-  .history-picture .art { --art-height: 36vh; }
+  .history-picture .art { --art-height: calc((100vh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .396); }
   .history-card-head { padding-right: 0; }
   @supports (height: 1cqh) {
     .history-picture .art { --art-height: 90cqh; }
