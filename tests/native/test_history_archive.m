@@ -202,9 +202,33 @@ static void largeArchive(void) {
     puts("3000 runs, 1500 filtered, final 6 returned under 1024 bytes");
 }
 
+static void restore(void) {
+    sqlite3 *db = BPPHistoryOpen(":memory:");
+    BPPHistoryLink link = {123,456,0};
+    const char *head = "{\"id\":\"43038b47-ca68-440a-aec8-b32f7da96cf5\",\"firstSeen\":1,\"time\":2,\"finished\":false,\"hero\":\"Mak\",\"day\":3,\"wins\":2,\"losses\":0,\"count\":1}";
+    const char *body = "{\"schema\":2,\"latest\":{},\"battles\":[{\"id\":\"battle\",\"day\":3}]}";
+    assert(BPPHistorySaveLinked(db,link,"43038b47-ca68-440a-aec8-b32f7da96cf5",2,false,head,body));
+    NSString *run = @"43038b47-ca68-440a-aec8-b32f7da96cf5";
+    BPPHistoryArchive *archive = [BPPHistoryArchive new];
+    assert(([archive page:@{@"action":@"favorite",@"id":run,@"index":@0} database:db]));
+    assert(([archive page:@{@"action":@"note",@"id":run,@"index":@0,@"note":@"keep"} database:db]));
+    assert(!BPPHistoryRestore(db,&link,@"Mak",2,2,0));
+    assert(!BPPHistoryRestore(db,&link,@"Mak",3,1,0));
+    assert(!BPPHistoryRestore(db,&link,@"Other",3,2,0));
+    NSDictionary *checkpoint = BPPHistoryRestore(db,&link,@"Mak",4,3,0);
+    assert([[[[checkpoint objectForKey:@"battles"] firstObject] objectForKey:@"id"] isEqual:@"battle"]);
+    assert(BPPHistorySaveLinked(db,link,"43038b47-ca68-440a-aec8-b32f7da96cf5",3,false,head,"{}"));
+    assert(!BPPHistoryRestore(db,&link,@"Mak",4,3,0));
+    NSDictionary *page = [archive page:@{@"action":@"favorites",@"offset":@0,@"limit":@6} database:db];
+    NSDictionary *saved = [[page objectForKey:@"runs"] firstObject];
+    assert([[saved objectForKey:@"note"] isEqual:@"keep"]);
+    assert([[[saved objectForKey:@"battle"] objectForKey:@"id"] isEqual:@"battle"]);
+    sqlite3_close(db);
+}
 int main(void) {
     @autoreleasepool {
         disable_sqlite_json();
+        restore();
         exercise(1);
         exercise(2); // Shared runs_v2 schema with 0.5.9
         exercise(3);

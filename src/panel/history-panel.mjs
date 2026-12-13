@@ -223,10 +223,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   function dismissCard() {
     root.classList.remove("inspecting");
     if (!matchMedia("(max-width: 760px)").matches) returnToList();
-    back.textContent = "返回列表";
     content.querySelector(".history-inspection")?.remove();
   }
-  back.onclick = () => root.classList.contains("inspecting") ? dismissCard() : returnToList();
+  back.onclick = returnToList;
 
   async function inspectCard(card, def, { labels, previews }, skill, source, counterpart) {
     const view = el("section", "history-inspection");
@@ -238,35 +237,33 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const recordedBody = el("div", "detail-body");
     recordedBody.hidden = true;
     const name = def?.name || "未知卡牌";
-    const badges = el("div", "badges");
     const enchantment = enchantmentLabel(card.enchantment, labels);
-    badges.append(el("span", "", tiers.get(card.tier) ?? "品阶未知"));
-    const tag = el("span", "enchantment-name", enchantment);
-    if (enchantment) badges.append(tag);
     picture.append(def ? snapshotArt(card, def, skill, false) : el("span", "history-placeholder", "暂无卡图"));
-    picture.append(badges);
-    head.append(el("h2", "", name));
-    const reference = button("效果说明", () => select(false));
-    const stats = button(counterpart ? "两帧实录" : "实录属性", () => select(true));
+    const closeCard = button("返回", dismissCard);
+    closeCard.setAttribute("aria-label", "返回阵容");
+    head.append(el("h2", "", name), closeCard);
+    const effects = el("div", "item-effects", "正在读取图鉴…");
+    const extra = el("div", "");
+    const reference = el("div", "history-reference");
+    reference.append(el("span", "", tiers.get(card.tier) ?? "品阶未知"), "图鉴参考 · 实战数值可能不同");
+    info.append(effects, extra, reference);
+    if (!def) info.append(el("p", "history-placeholder", card.id));
     function select(showStats) {
-      reference.setAttribute("aria-pressed", String(!showStats));
-      stats.setAttribute("aria-pressed", String(showStats));
       info.hidden = showStats;
       recordedBody.hidden = !showStats;
+      (showStats ? recordedBody : info).scrollTop = 0;
     }
     if (card.state || Object.values(card.attributes ?? {}).some(Number.isSafeInteger) || counterpart) {
-      head.append(reference, stats);
-      select(false);
-    } else info.append(el("p", "history-reference", "未采集属性"));
-    if (!def) info.append(el("p", "history-placeholder", card.id));
-    recordedStats(recordedBody, card, source);
-    if (counterpart) recordedStats(recordedBody, counterpart.card, counterpart.source);
-    const effects = el("div", "item-effects", "正在读取图鉴…");
-    info.append(el("p", "history-reference", source + " · 图鉴参考 · 实战数值可能不同"), effects);
+      info.append(button(counterpart ? "两帧实录" : "实录属性", () => select(true)));
+      recordedBody.append(button("效果说明", () => select(false)));
+      recordedStats(recordedBody, card, source);
+      if (counterpart) recordedStats(recordedBody, counterpart.card, counterpart.source);
+    }
+    const tag = el("h3", "enchantment-name", enchantment);
+    if (enchantment) extra.append(tag);
     panel.append(head, info, recordedBody);
     view.append(picture, panel);
     view.onclick = event => { if (!panel.contains(event.target)) dismissCard(); };
-    back.textContent = "返回阵容";
     root.classList.add("show-detail", "inspecting");
     content.append(view);
 
@@ -296,11 +293,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       showEffects(effects, data);
       if (enchantment) {
         const entry = data.enchantments[0];
-        const heading = el("h3", "enchantment-name", "附魔效果");
-        if (entry) heading.style.color = tag.style.color = entry.color;
-        info.append(heading);
-        if (entry) info.append(...entry.effects.map(text => effectLine(text)));
-        else info.append(el("p", "effect", "暂无对应附魔说明"));
+        if (entry) tag.style.color = entry.color;
+        if (entry) extra.append(...entry.effects.map(text => effectLine(text)));
+        else extra.append(el("p", "effect", "暂无对应附魔说明"));
       }
     } catch {
       effects.textContent = "图鉴效果暂不可用";
@@ -519,7 +514,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         () => probe(select, active ? "probeStop" : "probeStart")),
         button("清除取证", () => dialog("停止取证并删除本次日志和密钥？普通历史会保留。",
           "确认清除", {action:"probeClear"}, () => probe(select))));
-      box.append(el("p", "", "比较候选局标识、账号和英雄的临时代号。只记录时间、事件与代号，不上传，不合并历史。"),
+      box.append(el("p", "", "比较候选局标识、账号和英雄的临时代号。取证只记录时间、事件与代号，不上传，不参与续写。"),
         controls, el("p", "", "开局后跨日、重启续局，再结算回大厅，使用同一英雄新开一局。"),
         el("p", "", "停止后仅取出 Library/Caches/BPPHistoryProbe.log。停止会删除密钥，日志自开始起保留至多 24 小时，过期后下次运行清理。"));
     } catch {

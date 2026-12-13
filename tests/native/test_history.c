@@ -407,12 +407,131 @@ static void cold_start_segments(void) {
     assert(remove(path) == 0);
 }
 
+static void restart_and_lobby(void) {
+    char path[] = "/tmp/bpp-restart-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    sqlite3 *db = BPPHistoryOpen(path);
+    char *id, *head, *body;
+    BPPHistoryEvidence e = {0};
+    BPPHistoryIdentity first = {7,1}, empty = {0,1}, next = {9,1};
+    BPPHistoryProgress p = {"hero",3,1,1}, q = {"hero",4,2,1};
+    // A previously bound checkpoint. Startup with an already populated cache is tested separately.
+    BPPHistoryEdge(&e, BPPBoundaryLobby, empty, true, 0, 0);
+    BPPHistoryEdge(&e, BPPBoundaryTransition, first, false, 5, 0);
+    assert(BPPHistoryEdge(&e, BPPBoundaryStart, first, false, 13, 1));
+    BPPHistoryLink link = {first.run,first.account,0};
+    assert(BPPHistorySaveLinked(db,link,"initial",1,false,"1","opening"));
+    sqlite3_close(db);
+    db = BPPHistoryOpen(path);
+    e = (BPPHistoryEvidence){0};
+    BPPHistoryEdge(&e, BPPBoundaryTransition, (BPPHistoryIdentity){0}, true, 0, 0);
+    BPPHistoryEdge(&e, BPPBoundaryLobby, empty, true, 11, 0);
+    BPPHistoryEdge(&e, BPPBoundaryTransition, empty, true, 46, 0);
+    BPPHistoryEdge(&e, BPPBoundaryTransition, first, false, 50, 0);
+    bool trusted = BPPHistoryEdge(&e, BPPBoundaryStart, first, false, 55, 3);
+    assert(BPPHistoryContinues(trusted, p, q));
+    link = (BPPHistoryLink){e.last.run,e.last.account,0};
+    assert(BPPHistoryFind(db,&link,&id,&head,&body) == 1 && !strcmp(id,"initial"));
+    assert(BPPHistorySaveLinked(db,link,id,2,false,"2","opening,second"));
+    sqlite3_free(id); sqlite3_free(head); sqlite3_free(body);
+    BPPHistoryEdge(&e, BPPBoundaryLobby, first, false, 155, 0);
+    BPPHistoryEdge(&e, BPPBoundaryTransition, first, false, 172, 0);
+    trusted = BPPHistoryEdge(&e, BPPBoundaryStart, first, false, 180, 4);
+    assert(BPPHistoryContinues(trusted, q, q));
+    link = (BPPHistoryLink){e.last.run,e.last.account,0};
+    assert(BPPHistoryFind(db,&link,&id,&head,&body) == 1 && !strcmp(body,"opening,second"));
+    assert(BPPHistorySaveLinked(db,link,id,3,true,"3",body));
+    sqlite3_free(id); sqlite3_free(head); sqlite3_free(body);
+    BPPHistoryEdge(&e, BPPBoundaryEnd, first, false, 188, 4);
+    BPPHistoryEdge(&e, BPPBoundaryLobby, first, false, 196, 0);
+    BPPHistoryEdge(&e, BPPBoundaryTransition, first, false, 226, 0);
+    BPPHistoryEdge(&e, BPPBoundaryTransition, next, false, 230, 0);
+    assert(BPPHistoryEdge(&e, BPPBoundaryStart, next, false, 233, 1));
+    link = (BPPHistoryLink){e.last.run,e.last.account,0};
+    assert(BPPHistoryFind(db,&link,&id,&head,&body) == 0);
+    assert(BPPHistorySaveLinked(db,link,"new",4,false,"4","new opening"));
+    char *rows = BPPHistoryList(db);
+    assert(rows && !strcmp(rows,"[4,3]"));
+    sqlite3_free(rows);
+    sqlite3_close(db);
+    assert(!remove(path));
+}
+
+static void linked_checkpoints(void) {
+    char path[] = "/tmp/bpp-linked-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    sqlite3 *db = BPPHistoryOpen(path);
+    char *id, *head, *body;
+    BPPHistoryLink link = {7,1,0}, other = {7,2,0}, next = {9,1,0};
+    assert(BPPHistorySave(db,"legacy",0,false,"0","legacy"));
+    assert(BPPHistoryFind(db,&link,&id,&head,&body) == 0);
+    assert(BPPHistorySaveLinked(db,link,"original",1,false,"1","battle-1"));
+    sqlite3_close(db);
+    db = BPPHistoryOpen(path);
+    assert(BPPHistoryFind(db,&other,&id,&head,&body) == -1);
+    assert(!BPPHistorySaveLinked(db,other,"conflict",2,false,"2","bad"));
+    assert(!BPPHistoryDetail(db,"conflict"));
+    assert(BPPHistoryFind(db,&link,&id,&head,&body) == 1);
+    assert(!strcmp(id,"original") && !strcmp(body,"battle-1") && link.generation == 1);
+    // Failure after reserving the next generation must roll it back.
+    assert(!BPPHistorySaveLinked(db,link,id,0,false,"0","older"));
+    assert(BPPHistorySaveLinked(db,link,id,2,false,"2","battle-1,battle-2"));
+    assert(!BPPHistorySaveLinked(db,link,id,3,true,"3","stale"));
+    sqlite3_free(id); sqlite3_free(head); sqlite3_free(body);
+    assert(BPPHistoryFind(db,&link,&id,&head,&body) == 1);
+    assert(BPPHistorySaveLinked(db,link,id,4,true,"4",body));
+    sqlite3_free(id); sqlite3_free(head); sqlite3_free(body);
+    assert(BPPHistoryFind(db,&link,&id,&head,&body) == -1);
+    assert(BPPHistorySaveLinked(db,next,"next",5,false,"5","new"));
+    body = BPPHistoryDetail(db,"original");
+    assert(!strcmp(body,"battle-1,battle-2"));
+    sqlite3_free(body);
+    char *rows = BPPHistoryList(db);
+    assert(!strcmp(rows,"[5,4,0]"));
+    sqlite3_free(rows);
+    assert(BPPHistoryClear(db));
+    assert(BPPHistoryFind(db,&next,&id,&head,&body) == 0);
+    sqlite3_close(db);
+    assert(!remove(path));
+}
+static void ambiguous_edges(void) {
+    BPPHistoryIdentity old = {7,1}, empty = {0,1}, other = {7,2}, failed = {0,0};
+    BPPHistoryEvidence e = {0};
+    BPPHistoryEdge(&e, BPPBoundaryLobby, old, false, 0, 0);
+    BPPHistoryEdge(&e, BPPBoundaryTransition, old, false, 4, 0);
+    assert(!BPPHistoryEdge(&e, BPPBoundaryStart, old, false, 8, 4));
+    for (int i = 0; i < 6; i++) {
+        e = (BPPHistoryEvidence){0};
+        BPPHistoryEdge(&e, BPPBoundaryLobby, empty, true, 0, 0);
+        BPPHistoryEdge(&e, BPPBoundaryTransition, old, false, 1, 0);
+        if (i == 0) BPPHistoryEdge(&e, BPPBoundaryTransition, failed, false, 2, 0);
+        if (i == 1) BPPHistoryEdge(&e, BPPBoundaryTransition, other, false, 2, 0);
+        if (i == 2) BPPHistoryEdge(&e, BPPBoundaryTransition, (BPPHistoryIdentity){8,1}, false, 2, 0);
+        if (i < 3) {
+            BPPHistoryEdge(&e, BPPBoundaryTransition, old, false, 3, 0);
+            assert(!BPPHistoryEdge(&e, BPPBoundaryStart, old, false, 4, 4));
+            continue;
+        }
+        assert(BPPHistoryEdge(&e, BPPBoundaryStart, old, false, 4, 4));
+        if (i == 3) BPPHistoryEdge(&e, BPPBoundaryEnd, old, false, 5, 4);
+        BPPHistoryEdge(&e, BPPBoundaryLobby, old, false, 6, 0);
+        BPPHistoryEdge(&e, BPPBoundaryTransition, old, false, 10, 0);
+        assert(!BPPHistoryEdge(&e, BPPBoundaryStart, old, false, i == 4 ? 60 : 15, i == 5 ? 1 : 4));
+    }
+}
 int main(void) {
     assert(!strcmp(BPPHistoryReplayBlock(true, true, true), "transition"));
     assert(!strcmp(BPPHistoryReplayBlock(false, true, true), "replaying"));
     assert(!strcmp(BPPHistoryReplayBlock(false, false, true), "active"));
     assert(!strcmp(BPPHistoryReplayBlock(false, false, false), "missing"));
     disable_sqlite_json();
+    restart_and_lobby();
+    linked_checkpoints();
+    ambiguous_edges();
     cold_start_segments();
     paged_archive();
     migration_keeps_excess_until_an_update_settles();

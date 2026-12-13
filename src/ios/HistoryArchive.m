@@ -205,3 +205,39 @@ static BOOL AddFavorite(sqlite3 *db, NSString *key, int index) {
              @"latest": all.count ? @{} : [detail objectForKey:@"latest"] ?: @{}};
 }
 @end
+
+NSDictionary *BPPHistoryRestore(sqlite3 *db, BPPHistoryLink *link, NSString *hero,
+                                int day, int wins, int losses) {
+    char *row, *head, *body;
+    int match = BPPHistoryFind(db, link, &row, &head, &body);
+    if (match <= 0) return match == 0 ? @{} : nil;
+    NSString *key = [NSString stringWithUTF8String:row];
+    sqlite3_free(row);
+    NSDictionary *summary = DecodeHistory(head), *detail = DecodeHistory(body);
+    if (![summary isKindOfClass:NSDictionary.class] || ![detail isKindOfClass:NSDictionary.class] ||
+        ![[summary objectForKey:@"id"] isEqual:key] || ![[summary objectForKey:@"hero"] isEqual:hero] ||
+        ![[summary objectForKey:@"finished"] isEqual:@(NO)] ||
+        ![[detail objectForKey:@"schema"] isEqual:@2]) return nil;
+    for (NSString *field in @[@"firstSeen", @"time", @"day", @"wins", @"losses", @"count"]) {
+        NSNumber *value = [summary objectForKey:field];
+        if (![value isKindOfClass:NSNumber.class] || value.longLongValue < 0) return nil;
+    }
+    if ([[summary objectForKey:@"day"] longLongValue] > day ||
+        [[summary objectForKey:@"wins"] longLongValue] > wins ||
+        [[summary objectForKey:@"losses"] longLongValue] > losses) return nil;
+    NSArray *battles = [detail objectForKey:@"battles"];
+    NSDictionary *latest = [detail objectForKey:@"latest"];
+    if (![latest isKindOfClass:NSDictionary.class] ||
+        ([latest objectForKey:@"cards"] && ![[latest objectForKey:@"cards"] isKindOfClass:NSDictionary.class]) ||
+        ![battles isKindOfClass:NSArray.class] || ![[summary objectForKey:@"count"] isEqual:@(battles.count)])
+        return nil;
+    NSMutableSet *seen = [NSMutableSet set];
+    for (NSDictionary *battle in battles) {
+        if (![battle isKindOfClass:NSDictionary.class]) return nil;
+        NSString *identifier = [battle objectForKey:@"id"];
+        if (![identifier isKindOfClass:NSString.class] || !identifier.length || [seen containsObject:identifier] ||
+            ![[battle objectForKey:@"day"] isKindOfClass:NSNumber.class]) return nil;
+        [seen addObject:identifier];
+    }
+    return @{@"summary": summary, @"latest": latest, @"battles": battles};
+}

@@ -65,3 +65,33 @@ const char *BPPHistoryReplayBlock(bool transitioning, bool replaying, bool activ
     if (active) return "active";
     return "missing";
 }
+
+bool BPPHistoryEdge(BPPHistoryEvidence *s, BPPBoundary event, BPPHistoryIdentity sample,
+                    bool empty, double now, int day) {
+    bool valid = sample.account && (empty != (sample.run != 0));
+    bool sameAccount = valid && s->last.account == sample.account;
+    bool same = sameAccount && s->last.run == sample.run;
+    bool recent = now >= s->since && now - s->since <= 45;
+    if (event == BPPBoundaryStart) {
+        // A carry across a lobby needs the still-live, previously verified
+        // binding, a return transition and progress beyond a new game's day.
+        bool accept = same && sample.run && recent &&
+            (s->fresh || (s->bound && s->lobby && s->returning && day > 1));
+        *s = (BPPHistoryEvidence){.last = valid ? sample : (BPPHistoryIdentity){0}, .bound = accept};
+        return accept;
+    }
+    if (!valid || event == BPPBoundaryEnd || !sameAccount) {
+        *s = (BPPHistoryEvidence){.last = valid ? sample : (BPPHistoryIdentity){0}};
+    } else if (!same) {
+        bool conflict = sample.run && (s->fresh || s->ambiguous);
+        *s = (BPPHistoryEvidence){.last = sample, .since = now,
+            .ambiguous = conflict, .fresh = sample.run && !conflict && event == BPPBoundaryTransition};
+    } else if (event == BPPBoundaryLobby) {
+        s->fresh = s->returning = false;
+        if (!s->lobby) s->since = now;
+        s->lobby = true;
+    } else if (s->lobby) {
+        s->returning = true;
+    }
+    return false;
+}

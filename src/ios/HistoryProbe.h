@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #include <stdint.h>
 
+NSData *BPPHistoryLocalKey(NSString *path);
+
 // Only these fixed-size codes leave the sampling thread. Zero means unknown.
 typedef uint64_t BPPProbeCode;
 BPPProbeCode BPPProbeAlias(NSData *key, char domain, const void *bytes, size_t length);

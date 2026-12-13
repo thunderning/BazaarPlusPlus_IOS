@@ -39,6 +39,10 @@ static bool migrate(sqlite3 *db) {
 // Creating the triggers never trims existing rows.
 static bool installRetention(sqlite3 *db) {
     return execute(db,
+        "CREATE TABLE IF NOT EXISTS history_links(candidate INTEGER PRIMARY KEY,account INTEGER NOT NULL,"
+        "id TEXT UNIQUE NOT NULL,generation INTEGER NOT NULL);"
+        "CREATE TRIGGER IF NOT EXISTS forget_link AFTER DELETE ON runs_v2 "
+        "BEGIN DELETE FROM history_links WHERE id=OLD.id; END;"
         "CREATE TRIGGER IF NOT EXISTS trim_v2 AFTER INSERT ON runs_v2 WHEN NEW.finished=1 "
         "BEGIN DELETE FROM runs_v2 WHERE id IN (SELECT id FROM runs_v2 WHERE finished=1 "
         "ORDER BY seen DESC,id DESC LIMIT -1 OFFSET 100); END;"
@@ -232,4 +236,57 @@ bool BPPHistoryRefreshRank(sqlite3 *db, const char *id, const char *expected, co
         sqlite3_bind_text(s, 3, expected, -1, SQLITE_STATIC) == SQLITE_OK &&
         sqlite3_step(s) == SQLITE_DONE && sqlite3_changes(db) == 1;
     return sqlite3_finalize(s) == SQLITE_OK && changed;
+}
+
+int BPPHistoryFind(sqlite3 *db, BPPHistoryLink *link, char **id, char **summary, char **detail) {
+    *id = *summary = *detail = NULL;
+    sqlite3_stmt *s = NULL;
+    const char *sql = "SELECT l.id,r.summary,r.detail,l.account,l.generation,r.finished "
+                      "FROM history_links l LEFT JOIN runs_v2 r USING(id) WHERE candidate=?";
+    int result = -1;
+    if (db && link->run && link->account &&
+        sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK &&
+        sqlite3_bind_int64(s, 1, (int64_t)link->run) == SQLITE_OK) {
+        int rc = sqlite3_step(s);
+        if (rc == SQLITE_DONE) result = 0;
+        if (rc == SQLITE_ROW && (uint64_t)sqlite3_column_int64(s, 3) == link->account &&
+            sqlite3_column_int64(s, 4) > 0 && sqlite3_column_int(s, 5) == 0) {
+            link->generation = sqlite3_column_int64(s, 4);
+            *id = copyColumn(s, 0);
+            *summary = copyColumn(s, 1);
+            *detail = copyColumn(s, 2);
+            if (*id && *summary && *detail && sqlite3_step(s) == SQLITE_DONE) result = 1;
+        }
+    }
+    if (sqlite3_finalize(s) != SQLITE_OK) result = -1;
+    if (result != 1) {
+        sqlite3_free(*id);
+        sqlite3_free(*summary);
+        sqlite3_free(*detail);
+        *id = *summary = *detail = NULL;
+        link->generation = 0;
+    }
+    return result;
+}
+
+bool BPPHistorySaveLinked(sqlite3 *db, BPPHistoryLink link, const char *id, int64_t time,
+                          bool finished, const char *summary, const char *detail) {
+    if (!db || !link.run || !link.account || link.generation < 0 || link.generation == INT64_MAX ||
+        !execute(db, "SAVEPOINT checkpoint")) return false;
+    sqlite3_stmt *s = NULL;
+    const char *sql = link.generation ?
+        "UPDATE history_links SET generation=generation+1 WHERE candidate=?1 AND account=?2 AND id=?3 "
+        "AND generation=?4 AND EXISTS(SELECT 1 FROM runs_v2 WHERE id=?3 AND finished=0)" :
+        "INSERT INTO history_links SELECT ?1,?2,?3,?4+1 WHERE NOT EXISTS(SELECT 1 FROM runs_v2 WHERE id=?3)";
+    bool ok = sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK &&
+        sqlite3_bind_int64(s, 1, (int64_t)link.run) == SQLITE_OK &&
+        sqlite3_bind_int64(s, 2, (int64_t)link.account) == SQLITE_OK &&
+        sqlite3_bind_text(s, 3, id, -1, SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_bind_int64(s, 4, link.generation) == SQLITE_OK &&
+        sqlite3_step(s) == SQLITE_DONE && sqlite3_changes(db) == 1;
+    if (sqlite3_finalize(s) == SQLITE_OK && ok &&
+        BPPHistorySave(db, id, time, finished, summary, detail) && sqlite3_changes(db) == 1 &&
+        execute(db, "RELEASE checkpoint")) return true;
+    execute(db, "ROLLBACK TO checkpoint; RELEASE checkpoint");
+    return false;
 }

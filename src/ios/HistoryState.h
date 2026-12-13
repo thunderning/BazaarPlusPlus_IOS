@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef enum {
     BPPHistoryDetach, BPPHistoryInterrupted, BPPHistoryGap, BPPHistoryReplay, BPPHistoryPlay, BPPHistoryPvp, BPPHistoryEnd
@@ -22,3 +23,14 @@ bool BPPHistoryContinues(bool sameRun, BPPHistoryProgress previous, BPPHistoryPr
 
 // No saved battle has a verified playback source on this build.
 const char *BPPHistoryReplayBlock(bool transitioning, bool replaying, bool active);
+
+// Local keyed digests only. A missing read differs from a verified null reference.
+typedef struct { uint64_t run, account; } BPPHistoryIdentity;
+typedef struct {
+    BPPHistoryIdentity last;
+    bool fresh, bound, lobby, returning, ambiguous;
+    double since;
+} BPPHistoryEvidence;
+typedef enum { BPPBoundaryLobby, BPPBoundaryTransition, BPPBoundaryStart, BPPBoundaryEnd } BPPBoundary;
+bool BPPHistoryEdge(BPPHistoryEvidence *state, BPPBoundary event, BPPHistoryIdentity sample,
+                    bool empty, double now, int day);

@@ -166,3 +166,18 @@ static NSString *AliasText(BPPProbeCode code) {
     return YES;
 }
 @end
+
+// Independent of the optional diagnostic key and its expiration/rotation.
+NSData *BPPHistoryLocalKey(NSString *path) {
+    NSData *existing = ReadBounded(path,32);
+    if (existing) return existing.length == 32 ? existing : nil;
+    if (!path || [NSFileManager.defaultManager fileExistsAtPath:path]) return nil;
+    unsigned char bytes[32];
+#ifdef __APPLE__
+    if (SecRandomCopyBytes(kSecRandomDefault,sizeof bytes,bytes)) return nil;
+#else
+    if (RAND_bytes(bytes,sizeof bytes) != 1) return nil;
+#endif
+    NSData *key = [NSData dataWithBytes:bytes length:sizeof bytes];
+    return Write(key,path) ? key : nil;
+}

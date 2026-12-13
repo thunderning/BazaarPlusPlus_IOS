@@ -1,5 +1,5 @@
 #import <Foundation/Foundation.h>
-#include <sqlite3.h>
+#import "HistoryStore.h"
 
 // One archive per serial history connection. A refreshing list request starts a new view.
 @interface BPPHistoryArchive : NSObject {
@@ -8,3 +8,7 @@
 - (NSDictionary *)page:(NSDictionary *)request database:(sqlite3 *)db;
 - (NSDictionary *)page:(NSDictionary *)request database:(sqlite3 *)db currentRun:(NSString *)current;
 @end
+
+// Empty dictionary for a new link, nil on conflict or unreadable checkpoint.
+NSDictionary *BPPHistoryRestore(sqlite3 *db, BPPHistoryLink *link, NSString *hero,
+                                int day, int wins, int losses);

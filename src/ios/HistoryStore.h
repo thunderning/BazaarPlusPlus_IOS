@@ -19,3 +19,11 @@ char *BPPHistoryDetail(sqlite3 *db, const char *id);
 // Caller must already have verified identity. Never choose the most recent open row.
 bool BPPHistoryResume(sqlite3 *db, const char *id, char **summary, char **detail);
 bool BPPHistoryRefreshRank(sqlite3 *db, const char *id, const char *expected, const char *updated);
+
+// generation == 0 inserts a new bound row. A positive generation must
+// still own the same unfinished row at commit time.
+typedef struct { uint64_t run, account; int64_t generation; } BPPHistoryLink;
+bool BPPHistorySaveLinked(sqlite3 *db, BPPHistoryLink link, const char *id, int64_t time,
+                          bool finished, const char *summary, const char *detail);
+// 0 absent, 1 unique open match, -1 conflict/error. Caller frees all text.
+int BPPHistoryFind(sqlite3 *db, BPPHistoryLink *link, char **id, char **summary, char **detail);

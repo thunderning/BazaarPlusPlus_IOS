@@ -200,6 +200,28 @@ try {
   }
   await root.getByText("灼烧梭鱼").click();
   await inspection.waitFor();
+  async function measureInspection(label) {
+    const geometry = await inspection.evaluate(el => {
+      const box = selector => {
+        const { x,y,width,height } = el.querySelector(selector).getBoundingClientRect();
+        return [x,y,width,height].map(Math.round);
+      };
+      return { area: box(".history-picture"), art: box(".art"), info: box(".description"),
+        text: box(".detail-body:not([hidden])"), title: box("h2") };
+    });
+    console.log(label, JSON.stringify(geometry));
+    return geometry;
+  }
+  const wide = await measureInspection("wide");
+  assert.equal(wide.area[2], 499);
+  assert.ok(wide.art[3] >= 364 && wide.text[3] >= 330);
+  assert.deepEqual(await closeSlot(), { ...ready, visibility: "visible" });
+  const dismiss = await returnToBattle.boundingBox();
+  assert.equal(dismiss.width, 64);
+  assert.equal(dismiss.height, 48);
+  assert.ok(dismiss.x + dismiss.width <= ready.x);
+  await inspection.locator("h2").click();
+  assert.ok(await inspection.isVisible());
   assert.match(await inspection.locator(".frame").getAttribute("src"), /frame-Bronze-Small.webp$/);
   assert.ok((await inspection.locator(".art").boundingBox()).height > 200);
   await inspection.getByText("造成3灼烧").waitFor();
@@ -252,8 +274,11 @@ try {
   await inspection.getByText("冷却 7 秒").waitFor();
   assert.match(await inspection.locator(".frame").getAttribute("src"), /frame-Diamond-Large.webp$/);
   await page.evaluate(() => Promise.all([...document.querySelectorAll(".history-inspection img")].map(img => img.decode())));
+  const narrow = await measureInspection("narrow");
+  assert.ok(narrow.art[2] >= 315 && narrow.text[3] >= 220);
   await page.screenshot({ path: join(output, "inspection-narrow.png") });
   await page.setViewportSize({ width: 393, height: 852 });
+  await measureInspection("portrait");
   const picture = await inspection.locator(".art").boundingBox();
   const text = await inspection.locator(".detail-body:visible").boundingBox();
   assert.ok(picture.y + picture.height < text.y && text.x + text.width <= 393);
@@ -447,6 +472,27 @@ try {
   await inspection.getByText("造成20伤害").waitFor();
   await page.evaluate(() => Promise.all([...document.querySelectorAll(".history-inspection img")].map(img => img.decode())));
   await page.screenshot({ path: join(output, "dense.png") });
+  const insetsSession = await page.context().newCDPSession(page);
+  for (const [width, height, top, right, bottom, left] of [
+    [932,430,0,0,0,0], [667,320,0,0,0,0], [393,852,59,0,34,0], [932,430,0,59,21,59],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await insetsSession.send("Emulation.setSafeAreaInsetsOverride", { insets: { top, right, bottom, left } });
+    const label = "dense-" + width + (right ? "-safe" : "");
+    const g = await measureInspection(label);
+    const slot = await closeSlot();
+    const cardClose = await returnToBattle.boundingBox();
+    const effect = await inspection.getByText(/触发减速时/).boundingBox();
+    console.log(label, JSON.stringify({ slot, cardClose, effect }));
+    assert.equal(slot.visibility, "hidden");
+    assert.ok(cardClose.x + cardClose.width <= slot.x || cardClose.y >= slot.y + 44);
+    assert.ok(g.area[0] >= left + 12 && g.area[1] >= top + 12);
+    assert.ok(g.text[1] + g.text[3] <= height - bottom - 12);
+    assert.ok(effect.y + effect.height <= g.text[1] + g.text[3]);
+    await page.screenshot({ path: join(output, label + ".png") });
+  }
+  await insetsSession.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+  await insetsSession.detach();
   const mainEffect = await inspection.getByText(/触发减速时/).boundingBox();
   assert.ok(mainEffect.y + mainEffect.height <= 430, "Main description below the fold");
   assert.doesNotMatch(await inspection.innerText(), /Alive|伤害 32/);
@@ -469,12 +515,13 @@ try {
     await side.locator(".history-" + area + " button").first().click();
     const stats = inspection.getByRole("button", { name: /实录/ });
     assert.equal(await inspection.getByText(expected, { exact: true }).isVisible(), false);
+    assert.equal(await stats.innerText(), area === "board" ? "两帧实录" : "实录属性");
     await stats.click();
     await inspection.getByText(expected, { exact: true }).waitFor();
     if (area === "board") {
       await inspection.getByText(side === enemy ? "伤害 95" : "伤害 34").waitFor();
       if (side === enemy) await page.screenshot({ path: join(output, "both-frames.png") });
-    } else assert.equal(await stats.innerText(), "实录属性");
+    }
     await inspection.getByText(/开场实录/).waitFor();
     await returnToBattle.click();
   }

@@ -53,10 +53,14 @@ int main(void) {
         NSString *log = [base stringByAppendingPathComponent:@"diagnosis.log"];
         NSString *path = [base stringByAppendingPathComponent:@"private"];
         replaySegments(path, log);
+        NSString *local = [base stringByAppendingPathComponent:@"identity"];
+        NSData *stable = BPPHistoryLocalKey(local);
+        assert(stable.length == 32 && [stable isEqual:BPPHistoryLocalKey(local)]);
         BPPHistoryProbe *probe = [[BPPHistoryProbe alloc] initWithKeyPath:path logPath:log now:1000];
         assert(!probe.key && !readLog(log));
         assert([probe start:1001] && ![probe start:1002]);
         NSData *first = probe.key;
+        assert(![stable isEqual:first]);
         BPPProbeCode r = code(first,'r',"private-run-id");
         BPPProbeCode a = code(first,'a',"private-profile-id");
         assert(r && a && r != a && r != code(first,'a',"private-run-id"));
