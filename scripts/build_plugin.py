@@ -184,6 +184,7 @@ def validate_panel(panel, source_revision, *, reuse=False):
         panel / "host.html", panel / "host.mjs", panel / "core-runtime.mjs",
         panel / "encounter-core.html", panel / "encounter-core.mjs", panel / "encounter-client.mjs",
         panel / "card-art.mjs", panel / "history-panel.mjs", panel / "history.css",
+        panel / "battle-result-badges.png", panel / "run-state-badges.png",
         panel / "history-menu.png", panel / "BazaarPlusPlus-LICENSE.txt",
         panel / "ten-win.html", panel / "ten-win.mjs", panel / "ten-win-panel.mjs", panel / "ten-win.css",
         panel / "ten-win-shortcut.png", panel / "ten-win-close.js",

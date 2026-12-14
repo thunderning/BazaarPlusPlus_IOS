@@ -26,9 +26,12 @@ const bounded = (number, min, max) => Number.isInteger(number) && number >= min 
 const tiers = new Map(Object.entries({
   Bronze: "青铜", Silver: "白银", Gold: "黄金", Diamond: "钻石", Legendary: "传说",
 }));
-const stamp = value => new Date(value).toLocaleString("zh-CN", {
-  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
-});
+function stamp(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "—";
+  const pad = n => String(n).padStart(2, "0");
+  return pad(date.getMonth() + 1) + "/" + pad(date.getDate()) + " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
+}
 
 const statNames = new Map(Object.entries({
   DamageAmount: "伤害", BurnApplyAmount: "灼烧", PoisonApplyAmount: "剧毒", HealAmount: "治疗",
@@ -159,7 +162,6 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         group.replaceChildren();
         if (battle.favorite) {
           if (!label.textContent.startsWith("★")) label.prepend("★ ");
-          row.marker.textContent = "★ ";
           const edit = button("备注", () => dialog("收藏备注", "保存", { action: "note", ...key },
             result => {
               battle.note = result.note;
@@ -319,10 +321,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     if (!skill) badges(picture.firstChild,card);
     else picture.firstChild.classList.toggle("stellar",card.tier==="Diamond" || card.tier==="Legendary");
     head.append(el("h2", "", name));
-    const effects = el("div", "item-effects", "正在读取图鉴…");
-    const extra = el("div", "");
-    const reference = el("div", "history-reference");
-    reference.append(el("span", "", tiers.get(card.tier) ?? "品阶未知"), "图鉴参考 · 实战数值可能不同");
+    const effects = el("div", "item-effects", "正在读取详情…");
     // The catalog has rendered sentences, not bindings from numbers back to attributes.
     // Only these maxima have independent, known units. Never rewrite effect text.
     const { CooldownMax: cooldown, AmmoMax: ammo } = card.attributes ?? {};
@@ -332,9 +331,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     if (hasCooldown && cooldown) known.push("冷却 " + cooldown / 1000 + " 秒");
     if (hasAmmo && ammo) known.push("弹药上限 " + ammo);
     if (known.length) info.append(effectLine(known.join(" · "), "history-maxima"));
-    info.append(effects, extra, reference);
-    const tag = el("h3", "enchantment-name", enchantment);
-    if (enchantment) extra.append(tag);
+    info.append(effects);
     panel.append(head, info);
     view.append(picture, panel);
     if (parent) {
@@ -362,10 +359,10 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         ]);
         if (!view.isConnected) return;
         if (typeof text === "string" && text.trim()) {
-          const lines = text.trim().split(/\r?\n/).filter(Boolean).map(line => effectLine(line));
-          if (lines.some(line => line.textContent.trim() || line.querySelector("img"))) {
+          const lines = text.trim().split(/\r?\n/).map(line => effectLine(line, "effect", { inferIcons: false }))
+            .filter(line => line.textContent.trim() || line.querySelector("img"));
+          if (lines.length) {
             effects.replaceChildren(...lines);
-            reference.lastChild.textContent = "根据本场记录生成";
             return;
           }
         }
@@ -376,6 +373,13 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       }
       if (!view.isConnected) return;
     }
+
+    const extra = el("div", "");
+    const reference = el("div", "history-reference");
+    reference.append(el("span", "", tiers.get(card.tier) ?? "品阶未知"), "图鉴参考 · 实战数值可能不同");
+    info.append(extra, reference);
+    const tag = el("h3", "enchantment-name", enchantment);
+    if (enchantment) extra.append(tag);
 
     if (def && previews) {
       try { def = (await previews()).get(card.id); }
@@ -640,8 +644,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         const opponent = !opening || (!heroName(opening.hero) && heroName(later?.hero)) ||
           (!opponentName(opening) && opponentName(later) && opening.hero === later.hero) ? later : opening;
         const avatar = portrait(opponent?.hero);
-        if (rankText(opponent,"simOpponent")) avatar.append(el("b","rank "+opponent.rank,"◆"));
-        avatar.append(el("b",battle.result,result[0]));
+        if (rankText(opponent,"simOpponent")) avatar.append(rankBadge(opponent, "simOpponent"));
+        if (battle.result === "win" || battle.result === "loss")
+          avatar.append(el("span", "history-result " + battle.result));
         entry.append(el("span","",(battle.favorite ? "★ " : "")+(battle.day ?? "?")+"天"),avatar);
         entry.setAttribute("aria-label",["第 "+battle.day+" 天 · "+battle.hour+" 时",result,
           opponentName(opponent),heroName(opponent?.hero),rankText(opponent,"simOpponent")].join(" "));
@@ -668,22 +673,38 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     return tiers.get(value.rank) + (value.division ? " " + value.division : "") + " · 评分 " + value.rating;
   }
 
-  function runSummary(row) {
-    const seconds = Math.floor(row.observedDurationMs / 1000);
-    const duration = Number.isFinite(row.observedDurationMs) && seconds >= 0
-      ? "观测 " + Math.floor(seconds / 60) + "分" + String(seconds % 60).padStart(2, "0") + "秒" : "时长未知";
-    const mode = row.mode === "Ranked" ? "排位" : row.mode === "Unranked" ? "普通" : "模式未知";
-    const lines = duration==="时长未知" ? [] : [el("small", "history-meta", mode + " · " + duration)];
-    if (row.mode !== "Ranked") return lines;
-    const before = rankText(row.firstRank, "rankResponse");
-    const after = row.finished && rankText(row.endRank, "rankResponse");
-    let text = after || before || "段位未知";
-    if (before && after && row.ratingDelta !== 0 && row.firstRank.season === row.endRank.season &&
-        row.ratingDelta === row.endRank.rating - row.firstRank.rating) {
-      text += " (" + (row.ratingDelta > 0 ? "+" : "") + row.ratingDelta + ")";
-    }
-    lines.push(el("small", "history-meta", text));
-    return lines;
+  function rankBadge(value, source) {
+    const badge = el("span", "history-rank " + value.rank);
+    badge.title = rankText(value, source);
+    badge.setAttribute("role", "img");
+    badge.setAttribute("aria-label", badge.title);
+    // Static artwork only. The tier palette comes from the validated rank class.
+    badge.innerHTML = `<svg viewBox="0 0 64 76" aria-hidden="true">
+      <g stroke="#341d19" stroke-width="2" stroke-linejoin="round" fill="currentColor">
+        <path d="M2 21 17 12 32 2 47 12 62 21 49 22 49 53 32 72 15 53 15 22Z"/>
+        <path d="M11 20 32 8 53 20 50 55 32 70 14 55Z"/>
+        <path d="M14 24 32 14 50 24 47 51 32 64 17 51Z" fill="#1a0813" fill-opacity=".53"/>
+        <path d="M5 15 14 14 32 4 50 14 59 15 52 24 32 13 12 24Z"/>
+        <path d="M32 20 50 38 32 56 14 38Z"/>
+      </g>
+      <path fill="#ffecd1" opacity=".7" d="M6 16 32 5 56 16 32 10ZM15 38 32 21 28 35Z"/>
+      <path fill="#301326" opacity=".52" d="M15 38 28 35 32 55ZM32 21 49 38 37 35Z"/>
+      <path fill="#fff5db" opacity=".36" d="M32 55 37 35 49 38Z"/>
+      <path stroke="#ffe6b2" fill="none" d="M12 24 15 54 32 69 49 54M17 38 32 23 47 38"/>
+      <circle cx="32" cy="9" r="3" fill="#ffe7a6"/>
+    </svg>`;
+    return badge;
+  }
+
+  function runStatus(row) {
+    const status = el("span", "history-status-icons");
+    const rank = row.finished && rankText(row.endRank, "rankResponse") ? row.endRank : row.firstRank;
+    if (row.mode === "Ranked" && rankText(rank, "rankResponse")) status.append(rankBadge(rank, "rankResponse"));
+    const state = el("span", row.finished ? "history-complete" : "history-hourglass");
+    state.setAttribute("role", "img");
+    state.setAttribute("aria-label", row.finished ? "已结算" : row.current ? "记录中" : "未结算记录");
+    status.append(state);
+    return status;
   }
 
   function tabs(select, section) {
@@ -1237,26 +1258,14 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
           void show(row);
         }, "history-run");
         const name = el("strong", "", heroName(row.hero) ?? "未知英雄");
-        row.marker = el("span", "history-star", row.favorite || favorites ? "★ " : "");
-        name.prepend(row.marker);
+        if (favorites) name.prepend(el("span", "history-star", "★ "));
         item.append(portrait(row.hero));
         if (!favorites) item.append(el("span","mode",({Ranked:"排位对局",Unranked:"普通对局"}[row.mode] ?? "对局")+" · "+row.day+"天"));
         if (favorites) {
           row.preview = el("small", "history-meta history-note", row.note || "暂无备注");
           item.append(name, el("span", "", "第 " + (row.day ?? "?") + " 天"),
             el("small", "history-meta", stamp(row.added) + " 收藏"), row.preview);
-        } else item.append(name,
-          el("span", "history-score", row.wins == null || row.losses == null ? "胜负未知" : row.wins + "胜 " + row.losses + "负"),
-          el("small", "date", stamp(row.time)), ...runSummary(row));
-        if (!favorites) {
-          const score = item.querySelector(".history-score");
-          const rank = rankText(row.endRank,"rankResponse") || rankText(row.firstRank,"rankResponse");
-          const icon = el("span","hourglass",rank ? "◆" : "⌛");
-          icon.title = rank || "对局进度";
-          score.prepend(icon);
-        }
-        if (!favorites && !row.finished) item.append(el("small", "history-unfinished",
-          row.current ? "当前记录中" : "未确认结束 · 独立分段"));
+        } else item.append(name, el("small", "date", stamp(row.time)), runStatus(row));
         list.append(item);
       }
       sidebar.append(pager(offset, total, start => archive(select, start, false, favorites)));

@@ -71,7 +71,7 @@ function tooltipIcon(name) {
   return image;
 }
 
-function appendEffectText(parent, text) {
+function appendEffectText(parent, text, inferIcons) {
   let cursor = 0;
   for (const match of text.matchAll(tooltipPattern)) {
     parent.append(text.slice(cursor, match.index));
@@ -79,7 +79,7 @@ function appendEffectText(parent, text) {
     const emphasis = element("strong", "effect-term");
     emphasis.style.color = color;
     if (match[2] === "怒火" || match[2] === "暴怒") emphasis.classList.add("rage");
-    if (icon) emphasis.append(tooltipIcon(icon));
+    if (icon && inferIcons) emphasis.append(tooltipIcon(icon));
     emphasis.append(match[0]);
     parent.append(emphasis);
     cursor = match.index + match[0].length;
@@ -88,7 +88,9 @@ function appendEffectText(parent, text) {
 }
 
 // Render only supported TMP markup, and style keywords in the game's plain-text descriptions.
-function rich(text) {
+function rich(text, inferIcons) {
+  // CardTooltipData already positions sprites, sometimes across color/nobr
+  // boundaries from their keywords. Keep those positions and literal signs.
   const fragment = document.createDocumentFragment();
   const stack = [{ node: fragment }];
   for (const token of text.split(/(<[^>]+>)/g)) {
@@ -106,15 +108,15 @@ function rich(text) {
       // Keep tier arrows in the text flow for copy and accessibility.
       parent.append(sprite[1] === "Fusion" ? element("span", "fusion", "››") : tooltipIcon(sprite[1]));
     } else if (!token.startsWith("<")) {
-      appendEffectText(parent, token);
+      appendEffectText(parent, token, inferIcons);
     }
   }
   return fragment;
 }
 
-export function effectLine(text, className = "effect") {
+export function effectLine(text, className = "effect", { inferIcons = true } = {}) {
   const line = element("p", className);
-  line.append(rich(text));
+  line.append(rich(text, inferIcons));
   return line;
 }
 

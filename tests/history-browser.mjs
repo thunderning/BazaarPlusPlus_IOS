@@ -236,8 +236,9 @@ try {
     return window.openHistory();
   });
   assert.equal(await root.locator(".history-run").count(), 3);
-  await root.getByText("当前记录中").waitFor();
-  await root.getByText("未确认结束 · 独立分段").waitFor();
+  assert.equal(await root.locator(".history-hourglass").count(), 2);
+  assert.equal(await root.locator(".history-complete").count(), 1);
+  assert.doesNotMatch(await root.locator(".history-runs").innerText(), /当前记录中|未确认结束|独立分段|胜|负/);
   await page.screenshot({ path: join(output, "segments.png") });
 
   await page.evaluate(() => {
@@ -332,7 +333,7 @@ try {
   await root.getByText("第 7-8 局 · 共 8 局").waitFor();
   await root.getByLabel("英雄筛选").selectOption("Dooley");
   await root.getByText("第 1-4 局 · 共 4 局").waitFor();
-  await root.getByText("未确认结束").first().waitFor();
+  await root.locator(".history-hourglass").first().waitFor();
   await root.getByLabel("英雄筛选").selectOption("");
   await page.evaluate(() => { window.pauseHero = "Dooley"; });
   await root.getByLabel("英雄筛选").selectOption("Dooley");
@@ -341,8 +342,13 @@ try {
   await root.getByText("第 1-4 局 · 共 4 局").waitFor();
   assert.equal(await root.locator(".history-run").filter({ hasText: "杜利" }).count(), 0);
   await root.getByLabel("英雄筛选").selectOption("");
-  await root.locator(".history-run").first().getByText(/排位.*2分05秒/).waitFor();
-  assert.match(await root.locator(".history-run").first().innerText(), /黄金 2.*\+12/);
+  const firstRun = root.locator(".history-run").first();
+  await firstRun.getByText("排位对局 · 12天").waitFor();
+  assert.equal(await root.locator(".history-result.win").count(), 1);
+  assert.equal(await root.locator(".history-result.loss").count(), 4);
+  assert.match(await firstRun.locator(".date").innerText(), /^\d{2}\/\d{2} \d{2}:\d{2}$/);
+  assert.doesNotMatch(await firstRun.innerText(), /观测|分|秒|评分|黄金|胜|负|◆|⌛/);
+  assert.equal(await firstRun.locator(".history-rank.Gold svg").count(), 1);
   await root.getByRole("button", { name: "较早场次" }).click();
   await root.locator(".history-fight").first().getByText(/2天/).waitFor();
   await root.getByRole("button", { name: "较新场次" }).click();
@@ -474,7 +480,7 @@ try {
     window.runs = [{ id: "1", time: 1783803000000, day: 5, hero: "Dooley", finished: true }];
     return window.openHistory();
   });
-  await root.getByText("胜负未知").waitFor();
+  await root.locator(".history-run .history-complete").waitFor();
   await root.getByRole("button", { name: /杜利/ }).first().click();
   await root.getByText(/杜利 · 第 5 天/).waitFor();
   await page.evaluate(() => {
@@ -519,7 +525,7 @@ try {
     assert.deepEqual(await closeSlot(), smallSlot);
     if (expected === "毒素") await inspection.getByText("造成3灼烧").waitFor();
     else {
-      await inspection.getByText("正在读取图鉴…").waitFor();
+      await inspection.getByText("正在读取详情…").waitFor();
       await dismissInspection();
       await root.locator(".history-board .history-card").nth(0).click();
       await inspection.getByText("未知卡牌").waitFor();
@@ -591,7 +597,7 @@ try {
   await page.evaluate(() => window.trimMemory("lobby"));
   await page.evaluate(() => window.openHistory());
   assert.equal(await page.locator("#ten-win-root").isVisible(), false);
-  await root.getByText("胜负未知").waitFor();
+  await root.locator(".history-run .history-complete").waitFor();
   await page.route("**/catalog.json", route => route.abort());
   await page.evaluate(() => window.trimMemory("lobby"));
   await page.evaluate(() => window.openHistory());
@@ -629,6 +635,36 @@ try {
     await page.screenshot({ path: join(output, "duel-" + width + ".png") });
   }
   await page.setViewportSize({ width: 932, height: 430 });
+  // Restorative Angle Grinder Drone. Reconstruct TMP markup across number,
+  // color and keyword boundaries from the 13334 device example.
+  await page.evaluate(() => {
+    window.testCards = { board: [{ id:"c8daaaa2-e652-465a-8d5b-718c33674f0c",
+      size:"Small", tier:"Bronze", enchantment:"Restorative", slot:0, instanceId:"drone",
+      attributes:{ CooldownMax:5000, DamageAmount:10, HealAmount:15 } }], skills:[] };
+    window.duel = false;
+    window.nativeText = [
+      '此物品和一件<color=#9fabed>工具</color>或无人机开始<color=#ffd332>飞行</color>',
+      '造成<nobr><sprite name="Damage"><color=#ff613d>10</color>伤害</nobr>',
+      '获得<sprite name=Health>治疗，等于此物品<sprite name=Damage>伤害',
+      '获得+5治疗，-2伤害，暴击率+10%',
+    ].join("\n");
+    return window.openHistory({ nativeClose:true });
+  });
+  await player.getByText("角磨无人机").click();
+  await inspection.getByText(/获得.*治疗，等于/).waitFor();
+  const nativeLines = inspection.locator(".item-effects .effect");
+  assert.equal(await nativeLines.count(), 4);
+  assert.deepEqual(await nativeLines.evaluateAll(lines => lines.map(line =>
+    Array.from(line.querySelectorAll("img"), img => img.src.split("tooltip-").pop()))),
+    [[], ["Damage.webp"], ["Health.webp", "Damage.webp"], []]);
+  assert.equal(await nativeLines.last().textContent(), "获得+5治疗，-2伤害，暴击率+10%");
+  assert.equal(await inspection.locator("h3, .history-reference").count(), 0);
+  await dismissInspection();
+  await page.evaluate(() => {
+    delete window.testCards;
+    window.duel = true;
+    return window.openHistory({ nativeClose:true });
+  });
   await page.evaluate(() => { window.nativeText = "造成32伤害\n触发减速时，此物品获得2伤害"; });
   await enemy.getByText("皮皮虾").click();
   await inspection.getByText("造成32伤害").waitFor();
@@ -639,7 +675,7 @@ try {
     time:1783803000000, side:"opponent", zone:"board", position:3, instance:"different",
     template:"d5110378-323c-4af3-93e5-dca3451b3ea8",
   });
-  assert.match(await inspection.locator(".history-reference").innerText(), /根据本场记录生成/);
+  assert.equal(await inspection.locator(".history-reference, .enchantment-name").count(), 0);
   await page.screenshot({ path: join(output, "tooltip-mock.png") });
   await dismissInspection();
   await page.evaluate(() => { window.holdTooltip = true; });

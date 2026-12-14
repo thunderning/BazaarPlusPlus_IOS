@@ -43,13 +43,23 @@
 .history-run { position:relative; grid-template-columns: 18% 1fr auto; text-align:left; padding:5px 7px; align-items:center; gap:0 5px; line-height:1.28; }
 .history-portrait { position:relative; display:grid; place-items:center; width:100%; aspect-ratio:1; background:#21150b; border:1px solid #8c6834; border-radius:5px; }
 .history-portrait img { width:100%; height:100%; object-fit:cover; position:absolute; border-radius:4px; }
-.history-run .history-portrait { grid-area:1/1/3; }
+.history-run .history-portrait { grid-area:1/1/3; border-color:#ce9c4c; box-shadow:0 0 0 1px #322011; }
 .history-run strong { grid-area:1/2; }
 .history-run .date { grid-area:2/2; }
 .history-run .mode { grid-area:3/1/4/4; font-size:.85em; }
-.history-score { grid-area:1/3/3; font-size:.8em; color:#f2cb88; }
+/* MIT upstream 7b58e6a, TouchHistoryBadges, equal-width atlas cells. */
+.history-status-icons { grid-area:1/3/3; display:flex; align-items:center; gap:.75em; margin-right:.25em; }
+.history-status-icons > span { width:2em; height:2em; }
+.history-hourglass, .history-complete { background:url(run-state-badges.png) left center/300% 100% no-repeat; }
+.history-hourglass { background-position:right center; }
+.history-rank { display:grid; place-items:center; color:#bd7655; filter:drop-shadow(0 1px 1px #210d07); }
+.history-rank svg { width:100%; height:100%; }
+.history-rank.Silver { color:#b0c8dc; }
+.history-rank.Gold { color:#ffc043; }
+.history-rank.Diamond { color:#70e5fc; }
+.history-rank.Legendary { color:#c686ff; }
 .history-run small { color:var(--muted); }
-.history-meta,.history-unfinished { grid-column:1/-1; }
+.history-meta { grid-column:1/-1; }
 .history-run .history-meta:not(.history-note) { font-size:.76em; }
 .history-star { color:#ffce67; }
 .history-note { white-space:pre-wrap; overflow-wrap:anywhere; max-height:4em; overflow:hidden; }
@@ -64,8 +74,10 @@
 .history-column .history-pages button { min-width:0; height:32px; min-height:32px; }
 .history-fight { justify-items:center; gap:4px; padding:7px 2px 4px; font-size:.84em; }
 .history-fight .history-portrait { grid-row:1; width:60%; }
-.history-portrait b { position:absolute; bottom:-4px; right:-5px; background:#27150b; border:1px solid #bc8743; border-radius:50%; font-size:.85em; padding:0 1px; }
-.history-portrait .rank { left:-6px; top:-6px; right:auto; bottom:auto; color:#deb666; }
+.history-portrait .history-rank { position:absolute; left:-8px; top:-7px; width:53%; height:60%; }
+.history-result { position:absolute; bottom:-5px; right:-8px; width:55%; aspect-ratio:1;
+  background:url(battle-result-badges.png) left center/200% 100% no-repeat; }
+.history-result.loss { background-position:right center; }
 .win { color:#94d67f; } .loss { color:#f37c6b; }
 .history-loadout { grid-template-rows:minmax(0,1fr) minmax(0,1fr) clamp(5px,7vh,34px) 44px; gap:0; padding-bottom:0; }
 .history-side { display:flex; flex-direction:column; min-height:0; min-width:0; }
@@ -271,10 +283,6 @@
 #history-root.write-failed #history-status { display:block; color:#ff8f78; }
 .history-bar.services-open #history-status { display:block; }
 
-.history-run .history-score { display:flex; align-items:center; gap:.5em; }
-.history-score .hourglass { font-size:1.85em; color:#efbf6d; }
-.history-fight .history-portrait .rank { font-size:1.25em; line-height:1; background:#65432e; }
-.history-fight .history-portrait .Silver { color:#d4e2ed; }
 .skill-detail .skill-entry .detail-body { font-size:.8em; }
 .skill-entry .effect-term:has(img[src$="Cooldown.webp"]) { color:#6dd8ef !important; }
 .skill-grid .skill-entry .history-reference { margin:3px 0; }

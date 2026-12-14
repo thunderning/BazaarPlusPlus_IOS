@@ -35,12 +35,14 @@ class HistoryBundleTests(unittest.TestCase):
     def test_rejects_host_without_history_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             panel = Path(tmp)
+            required = ("history-panel.mjs", "history.css", "battle-result-badges.png",
+                        "run-state-badges.png", "history-menu.png", "BazaarPlusPlus-LICENSE.txt")
             for source in (ROOT / "src/panel").iterdir():
-                if source.name not in {"history-panel.mjs", "history.css", "history-menu.png", "BazaarPlusPlus-LICENSE.txt"}:
+                if source.name not in required:
                     (panel / source.name).touch()
             for asset in ("catalog.json", "catalog-shortcut.png"):
                 (panel / asset).touch()
-            for name in ("history-panel.mjs", "history.css", "history-menu.png", "BazaarPlusPlus-LICENSE.txt"):
+            for name in required:
                 with self.assertRaises(FileNotFoundError) as missing:
                     build_plugin.validate_panel(panel, "source")
                 self.assertEqual(missing.exception.args[0], panel / name)
