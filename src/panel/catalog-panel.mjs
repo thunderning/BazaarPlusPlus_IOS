@@ -78,6 +78,7 @@ function appendEffectText(parent, text) {
     const [icon, color] = tooltipEffects.get(match[2]);
     const emphasis = element("strong", "effect-term");
     emphasis.style.color = color;
+    if (match[2] === "怒火" || match[2] === "暴怒") emphasis.classList.add("rage");
     if (icon) emphasis.append(tooltipIcon(icon));
     emphasis.append(match[0]);
     parent.append(emphasis);

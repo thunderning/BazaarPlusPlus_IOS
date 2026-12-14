@@ -172,7 +172,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
           group.append(edit, button("取消收藏", () => dialog("移除本场收藏和备注？原对局不受影响。",
             "确认取消收藏", { action: "remove", ...key }, refresh)));
         } else {
-          const add = button("收藏本场", async () => {
+          const add = button("收藏", async () => {
             if (busy) return;
             const token = generation;
             busy = add.disabled = true;
@@ -193,7 +193,6 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
               }
             }
           });
-          add.textContent = "收藏";
           add.setAttribute("aria-label","收藏本场");
           group.append(add);
         }
@@ -550,10 +549,10 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       target.replaceChildren();
       for (const side of sides) renderSide(target,side,defs,battle,fallback);
       if (later) {
-        const pick = button(phase,() => render(other,phase==="开场" ? "战斗中":"开场"));
-        pick.textContent = phase==="开场" ? "战斗中" : "开场";
+        const next = phase==="开场" ? "战斗中" : "开场";
+        const pick = button(next,() => render(other,next),"phase-switch");
         pick.title = "切换采样时间";
-        info.append(pick);
+        target.append(pick);
       }
       actions(row,battle,entry,info,fallback,() => skillSheet(sides,defs));
       target.append(info);
@@ -1141,8 +1140,13 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       if (generation !== token) return;
       if (!available || !rows.length) {
         const empty = el("div", "history-empty");
-        empty.append(el("h2", "", available ? "此账号尚无已保存的幽灵对战。" : "幽灵同步不可用"),
-          el("p", "", available ? "云端仅返回近 5 天最多 200 场；已保存的本地历史仍可继续浏览。" : "缺少可验证的游戏账号标识。已保存的本地历史仍可继续浏览。"));
+        empty.append(el("h2","","此账号尚无已保存的幽灵对战。"),
+          el("p","","云端仅返回近 5 天最多 200 场；已保存的本地历史仍可继续浏览。"));
+        if (!available) {
+          const filter = root.querySelector(".history-filters > :nth-child(4)");
+          filter.title = "幽灵同步不可用";
+          filter.after(el("small","ghost-status","幽灵同步不可用"));
+        }
         sidebar.replaceChildren();
         content.replaceChildren(sidebar, empty);
         empty.classList.add("history-ghost-empty");

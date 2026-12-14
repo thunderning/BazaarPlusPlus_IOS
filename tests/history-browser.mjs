@@ -56,7 +56,7 @@ try {
             if (!missing) bytes.set([0,0,9,0,2,2,0,0, 0,0,9,0,2,2,0,0, 0,0,16,0,7,0,0,0],8);
             bytes.set([4,0,16,7],bytes.length-16);
           }
-          if (window.corrupt==="death") bytes[bytes.length-6]=9;
+          if (window.corrupt==="death") bytes.set([9,0],bytes.length-6);
           if (window.corrupt==="double") bytes.set([0,0,10,1,0,0,0,0],8);
           if (window.corrupt==="field") bytes[3]=56;
           if (window.corrupt==="template") row.templates={"514":"00000000-0000-0000-0000-000000000000"};

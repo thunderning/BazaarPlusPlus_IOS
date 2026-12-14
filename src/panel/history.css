@@ -284,3 +284,19 @@
   #history-root { --left:max(12px,env(safe-area-inset-left)); }
   .history-ghost-empty { grid-column:1; }
 }
+.history-loadout { position:relative; }
+.phase-switch {
+  position:absolute; right:0; bottom:44px; height:clamp(24px,9vh,40px);
+  border:0; border-radius:4px; padding:0 9px; font-size:.82em; color:#d0b78c; background:#24180d;
+}
+.loading .phase-switch { pointer-events:none; }
+.ghost-status { align-self:center; margin-left:1em; color:var(--muted); }
+@media(max-width:500px) { .ghost-status { display:none; } }
+@media(orientation:landscape) {
+  .skill-grid { row-gap:.5em; }
+  .skill-entry { padding-block:.35em; }
+  .skill-entry .effect { line-height:1.38; margin-bottom:.28em; }
+  .skill-terms { margin-top:.7em; }
+  .skill-terms .effect { margin:.2em 0 .1em; padding-top:.2em; }
+}
+.skill-entry .effect-term.rage::before { content:"◉"; margin-right:.15em; }
