@@ -22,6 +22,7 @@ const heroGlyph = {
 const storageKey = "bazaar.catalog.hero";
 
 const tooltipEffects = new Map([
+  ["怒火", [null, "#ff4568"]], ["暴怒", [null, "#ff4568"]],
   ["武器", [null, "#9fabed"]], ["伤害", ["Damage", "#ff613d"]], ["灼烧", ["Burn", "#ff9b49"]],
   ["剧毒", ["Poison", "#43cd69"]], ["毒素", ["Poison", "#43cd69"]], ["治疗", ["Health", "#aff55a"]],
   ["生命再生量", ["Regen", "#8fe930"]], ["生命再生", ["Regen", "#8fe930"]],

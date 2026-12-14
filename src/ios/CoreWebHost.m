@@ -63,6 +63,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 @interface BPPLoadingCoverView : UIView
 @property(nonatomic) BPPHostPanel panel;
 @property(nonatomic) BOOL contentVisible;
+@property(nonatomic, copy) NSString *historyLayout;
 @property(nonatomic) UIButton *closeButton;
 @property(nonatomic) UILabel *statusLabel;
 @end
@@ -70,6 +71,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 @implementation BPPLoadingCoverView
 - (void)setContentVisible:(BOOL)visible {
     _contentVisible = visible;
+    if (!visible) self.historyLayout = nil;
     self.statusLabel.hidden = visible;
     self.opaque = !visible;
     self.backgroundColor = visible ? UIColor.clearColor : [UIColor colorWithRed:.055 green:.039 blue:.027 alpha:1];
@@ -86,6 +88,21 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     CGRect bounds = self.bounds;
     UIEdgeInsets safe = self.safeAreaInsets;
     self.closeButton.frame = CloseButtonFrame(self.panel, bounds, safe, self.closeButton.titleLabel.font);
+    if (self.panel == BPPHostPanelHistory) {
+        BOOL skills = [self.historyLayout isEqual:@"skills"];
+        BOOL more = [self.historyLayout isEqual:@"more"];
+        BOOL round = [self.historyLayout isEqual:@"detail"];
+        if (skills || more) {
+            CGFloat w = CGRectGetWidth(bounds);
+            CGFloat sheet = MIN(.94*w, skills ? MAX(.42*w,330) : MAX(.68*w,520));
+            self.closeButton.frame = CGRectMake((w+sheet)*.5-51,
+                CGRectGetHeight(bounds)*(skills ? .11 : .04)+7,44,44);
+        }
+        self.closeButton.layer.cornerRadius = round ? 22 : 5;
+        self.closeButton.layer.borderWidth = 1;
+        self.closeButton.layer.borderColor = [UIColor colorWithRed:.60 green:.45 blue:.24 alpha:1].CGColor;
+        self.closeButton.clipsToBounds = YES;
+    }
     CGRect safeRect = UIEdgeInsetsInsetRect(bounds, safe);
     CGSize fit = [self.statusLabel sizeThatFits:CGSizeMake(safeRect.size.width * 0.8, safeRect.size.height)];
     self.statusLabel.frame = CGRectMake(
@@ -593,6 +610,15 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     }
     NSUInteger generation = self.historyGeneration;
     NSString *action = message.body[@"action"];
+    if ([action isEqual:@"closeLayout"]) {
+        id layout = message.body[@"layout"];
+        if ([layout isKindOfClass:NSString.class] && [@[@"skills",@"more",@"detail",@"item",@""] containsObject:layout]) {
+            self.loadingCover.historyLayout = layout;
+            [self.loadingCover setNeedsLayout];
+        }
+        reply(@YES,nil);
+        return;
+    }
     if ([action isEqual:@"traceStatus"] || [action isEqual:@"traceStop"]) {
         reply(BPPHistoryTraceControl(action),nil);
         return;

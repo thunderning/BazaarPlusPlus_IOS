@@ -17,6 +17,7 @@ try {
       catalog: { postMessage(msg) { if (msg.action === "close") window.hidePanels(); } },
       history: { async postMessage({ action, id, offset, limit, hero, index, note, enabled }) {
         if (window.failure) throw Error("read failed");
+        if (action === "closeLayout") { window.layout=arguments[0].layout; return true; }
         if (action === "cancelTooltip") { window.cancelled = true; return {}; }
         if (action === "tooltip") {
           window.lastTooltip = arguments[0];
@@ -55,6 +56,11 @@ try {
             if (!missing) bytes.set([0,0,9,0,2,2,0,0, 0,0,9,0,2,2,0,0, 0,0,16,0,7,0,0,0],8);
             bytes.set([4,0,16,7],bytes.length-16);
           }
+          if (window.corrupt==="death") bytes[bytes.length-6]=9;
+          if (window.corrupt==="double") bytes.set([0,0,10,1,0,0,0,0],8);
+          if (window.corrupt==="field") bytes[3]=56;
+          if (window.corrupt==="template") row.templates={"514":"00000000-0000-0000-0000-000000000000"};
+          if (window.corrupt==="alias") row.templates={"513":"840b6bc5-4786-40bc-b864-cc5c2b78641a"};
           return {...row, battle:window.wrongBattle ?? row.battle, records:btoa(String.fromCharCode(...bytes))};
         }
         if (action === "traceStart") window.tracing = true;
@@ -160,7 +166,17 @@ try {
     assert.ok(script, "UIKit must let the live history document consume × first");
     return page.evaluate(script);
   };
+  const skills = root.getByRole("button",{name:"技能",exact:true});
+  async function openSkills(index) {
+    await skills.click();
+    await root.locator(".skill-group").nth(index).click();
+    await root.locator(".skill-entry").first().waitFor();
+  }
   async function dismissInspection() {
+    if (await root.locator(".skill-detail").count()) {
+      assert.equal(await nativeBack(),true);
+      assert.equal(await root.locator(".skill-overlay").count(),1);
+    }
     if (await close.isVisible()) await close.click();
     else assert.equal(await nativeBack(), true);
     assert.ok(await root.isVisible());
@@ -236,7 +252,9 @@ try {
   assert.doesNotMatch(await root.innerText(), /Common|帧|不可播放|123456|999999|白银|黄金|积分变化|评分/);
   await root.getByRole("button",{name:"开场",exact:true}).click();
   await root.getByText("对手阵容未确认").waitFor();
-  await root.getByText("技能为空").waitFor();
+  await skills.click();
+  await root.getByText("技能为空").first().waitFor();
+  await nativeBack();
   assert.ok(await root.locator(".history-info").evaluate(n => n.scrollWidth <= n.clientWidth));
   await page.screenshot({path:join(output,"history-clean.png")});
   await root.getByText("空中炮塔").click();
@@ -289,7 +307,7 @@ try {
   await root.getByText("便携炉灶").click();
   await stove.getByText("造成3灼烧").waitFor();
   await page.evaluate(() => { window.resumeProbe(); window.probeError = false; });
-  assert.equal(await root.locator("button:visible").count(), 1);
+  assert.equal(await root.getByRole("button",{name:"关闭"}).count(),1);
   assert.equal(await stove.locator(".history-stats").count(), 0);
   await page.evaluate(() => Promise.all([...document.querySelectorAll(".history-inspection img")].map(img => img.decode())));
   await phone.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59, bottom: 21 } });
@@ -309,27 +327,27 @@ try {
     }));
     return window.openHistory();
   });
-  await root.getByText("1–6 / 8").waitFor();
+  await root.getByText("第 1-6 局 · 共 8 局").waitFor();
   await root.getByRole("button", { name: "较早", exact: true }).click();
-  await root.getByText("7–8 / 8").waitFor();
+  await root.getByText("第 7-8 局 · 共 8 局").waitFor();
   await root.getByLabel("英雄筛选").selectOption("Dooley");
-  await root.getByText("1–4 / 4").waitFor();
+  await root.getByText("第 1-4 局 · 共 4 局").waitFor();
   await root.getByText("未确认结束").first().waitFor();
   await root.getByLabel("英雄筛选").selectOption("");
   await page.evaluate(() => { window.pauseHero = "Dooley"; });
   await root.getByLabel("英雄筛选").selectOption("Dooley");
   await root.getByLabel("英雄筛选").selectOption("Vanessa");
   await page.evaluate(() => window.releaseHero());
-  await root.getByText("1–4 / 4").waitFor();
+  await root.getByText("第 1-4 局 · 共 4 局").waitFor();
   assert.equal(await root.locator(".history-run").filter({ hasText: "杜利" }).count(), 0);
   await root.getByLabel("英雄筛选").selectOption("");
   await root.locator(".history-run").first().getByText(/排位.*2分05秒/).waitFor();
   assert.match(await root.locator(".history-run").first().innerText(), /黄金 2.*\+12/);
   await root.getByRole("button", { name: "较早场次" }).click();
-  await root.locator(".history-fight").first().getByText(/第 2 天/).waitFor();
+  await root.locator(".history-fight").first().getByText(/2天/).waitFor();
   await root.getByRole("button", { name: "较新场次" }).click();
   await root.getByText("对手数据未采集").waitFor();
-  await root.getByText("枯萎之怒").waitFor();
+  await skills.waitFor();
   assert.equal(await root.getByText("鹰之护符").count(), 2);
   const inspection = root.getByRole("region", { name: "卡牌详情" });
   async function checkPreview(name, tier, enchantment = "") {
@@ -358,7 +376,7 @@ try {
   assert.equal(wide.area[2], 499);
   assert.ok(wide.art[3] >= 364 && wide.text[3] >= 330);
   assert.deepEqual(await closeSlot(), { ...ready, visibility: "visible" });
-  assert.equal(await root.locator("button:visible").count(), 1);
+  assert.equal(await root.getByRole("button",{name:"关闭"}).count(),1);
   await inspection.locator("h2").click();
   assert.ok(await inspection.isVisible());
   assert.match(await inspection.locator(".frame").getAttribute("src"), /frame-Bronze-Small.webp$/);
@@ -379,12 +397,13 @@ try {
   assert.doesNotMatch(await inspection.innerText(), /永久获得(5|20)%暴击率/);
   await page.setViewportSize({ width: 393, height: 852 });
   await checkPreview("鹰之护符", "黄金", "寒冰");
-  assert.ok(await root.getByText("枯萎之怒").isVisible(), "Rotation should preserve the inspected lineup");
+  assert.ok(await skills.isVisible(), "Rotation should preserve the inspected lineup");
   await page.setViewportSize({ width: 932, height: 430 });
-  await root.getByText("枯萎之怒").click();
+  await openSkills(1);
+  await inspection.getByText("枯萎之怒").waitFor();
   await inspection.getByText(/己方物品获得9剧毒/).waitFor();
   assert.equal(await inspection.locator(".Skill").count(), 1);
-  await inspection.locator(".art").click();
+  await dismissInspection();
   assert.equal(await inspection.isVisible(), false);
   await root.getByText("耗尽装置").click();
   await inspection.getByText("暂无对应品阶的图鉴资料").waitFor();
@@ -393,7 +412,9 @@ try {
   await page.screenshot({ path: join(output, "history.png") });
   await root.getByRole("button", { name: /第 11 天.*未确认/ }).last().click();
   await root.getByText("棋盘未采集").waitFor();
-  await root.getByText("技能未采集").waitFor();
+  await skills.click();
+  await root.getByText("技能未采集").first().waitFor();
+  await nativeBack();
   await root.getByRole("button", { name: /杜利/ }).first().click();
   await root.getByText(/最后一次本方阵容/).waitFor();
   await page.setViewportSize({ width: 667, height: 320 });
@@ -407,7 +428,7 @@ try {
   await first.waitFor();
   await page.screenshot({ path: join(output, "history-list.png") });
   await first.click();
-  await root.getByText("枯萎之怒").waitFor();
+  await skills.waitFor();
   await page.screenshot({ path: join(output, "history-detail.png") });
   await root.getByText("冰淇淋车").click();
   await inspection.getByText("冷却 7 秒").waitFor();
@@ -433,6 +454,7 @@ try {
   await page.evaluate(() => { window.resume(); });
   await root.getByText(/最后一次本方阵容/).waitFor();
   await root.getByRole("button", { name: "返回列表" }).click();
+  await root.getByRole("button", { name: "更多" }).click();
   await root.getByRole("button", { name: "清除记录" }).click();
   await root.getByRole("button", { name: "取消" }).click();
   await first.waitFor();
@@ -589,15 +611,15 @@ try {
   });
   const sides = root.locator(".history-side");
   const enemy = sides.first(), player = sides.last();
-  await enemy.getByText(/对手 ·/).waitFor();
-  assert.match(await root.locator(".history-fight").first().innerText(), /第 5 天 · 3 时.*胜利.*夜航.*麦克.*白银 1/s);
+  await enemy.getByText(/对手阵容 ·/).waitFor();
+  assert.match(await root.locator(".history-fight").first().getAttribute("aria-label"), /第 5 天 · 3 时.*胜利.*夜航.*麦克.*白银 1/s);
   for (const [width, height] of [[932,430],[667,320],[393,852]]) {
     await page.setViewportSize({ width, height });
     if (width === 667) await dooley.click();
     assert.equal(await sides.count(), 2);
     assert.ok((await enemy.boundingBox()).y < (await player.boundingBox()).y);
     for (const side of [enemy, player]) {
-      assert.equal(await side.locator(".history-skills button").count(), 1);
+      assert.equal(await side.locator(".history-skills").count(), 0);
       assert.equal(await side.locator(".history-board button").count(), 5);
       const card = await side.locator(".history-board button").last().boundingBox();
       assert.ok(card.y + card.height <= height, "Both boards fit on screen");
@@ -625,7 +647,7 @@ try {
   await page.waitForFunction(() => !!window.releaseTooltip);
   await dismissInspection();
   await page.evaluate(() => { window.holdTooltip = false; window.nativeText = "己方物品获得13剧毒"; });
-  await player.locator(".history-skills button").first().click();
+  await openSkills(1);
   await inspection.getByText("己方物品获得13剧毒").waitFor();
   await page.evaluate(() => window.releaseTooltip());
   assert.equal(await page.evaluate(() => window.lastTooltip.zone), "skills");
@@ -660,7 +682,7 @@ try {
     const g = await measureInspection(label);
     const slot = await closeSlot();
     const effect = await inspection.getByText(/触发减速时/).boundingBox();
-    assert.equal(await root.locator("button:visible").count(), 0);
+    assert.equal(await root.getByRole("button",{name:"关闭"}).count(),0);
     assert.deepEqual(slot, { x: width - Math.max(12, right) - 44, y: Math.max(8, top),
       width: 44, height: 44, visibility: "hidden" });
     assert.ok(g.title[0] + g.title[2] <= slot.x || g.title[1] >= slot.y + 44);
@@ -678,7 +700,8 @@ try {
   await dismissInspection();
   for (const side of [enemy, player]) {
     for (const area of ["skills", "board"]) {
-      await side.locator(".history-" + area + " button").first().click();
+      if (area==="skills") await openSkills(side===enemy ? 0:1);
+      else await side.locator(".history-board button").first().click();
       await inspection.locator(".effect").first().waitFor();
       assert.equal(await inspection.locator("button, .history-stats, details").count(), 0);
       await dismissInspection();
@@ -702,7 +725,8 @@ try {
     [enemy, "board", "伤害 81"], [player, "board", "伤害 21"],
     [enemy, "skills", "剧毒 17"], [player, "skills", "剧毒 13"],
   ]) {
-    await side.locator(".history-" + area + " button").first().click();
+    if (area==="skills") await openSkills(side===enemy ? 0:1);
+    else await side.locator(".history-board button").first().click();
     const stats = inspection.getByRole("button", { name: /实录/ });
     assert.equal(await inspection.getByText(expected, { exact: true }).isVisible(), false);
     assert.equal(await stats.innerText(), area === "board" ? "取证 · 两帧实录" : "取证 · 实录属性");
@@ -743,8 +767,8 @@ try {
   await page.setViewportSize({ width: 667, height: 320 });
   await page.evaluate(() => { window.late = true; return window.openHistory({ nativeClose: true }); });
   await dooley.click();
-  await root.locator(".history-fight").first().getByText("夜航").waitFor();
-  await enemy.getByText(/对手 · 夜航/).waitFor();
+  assert.match(await root.locator(".history-fight").first().getAttribute("aria-label"),/夜航/);
+  await enemy.getByText(/对手阵容 · 夜航/).waitFor();
   await root.getByRole("button", { name: "开场" }).click();
   await enemy.getByText("棋盘未采集").waitFor();
   assert.equal(await enemy.locator(".history-card").count(), 0);
@@ -758,7 +782,7 @@ try {
       return window.openHistory({ nativeClose: true });
     }, block);
     await dooley.click();
-    assert.equal(await root.locator(".history-actions").getByRole("button",{name:/回放|采录/}).count(),0,entry+suffix);
+    assert.ok(await root.locator(".history-actions").getByRole("button",{name:/回放/}).isDisabled(),entry+suffix);
     assert.ok(await action("收藏本场").isVisible());
   }
   await page.evaluate(() => {
@@ -836,14 +860,14 @@ try {
   });
   assert.ok(await action("当前局不可删").isDisabled());
   await action("较早").click();
-  await root.getByText("7–7 / 7").waitFor();
+  await root.getByText("第 7-7 局 · 共 7 局").waitFor();
   await action("删除本局").click();
   await page.evaluate(() => { window.failure = true; });
   await action("确认删除").click();
   await root.getByText("删除失败，请重试").waitFor();
   await page.evaluate(() => { window.failure = false; });
   await action("确认删除").click();
-  await root.getByText("1–6 / 6").waitFor();
+  await root.getByText("第 1-6 局 · 共 6 局").waitFor();
   assert.ok(await action("当前局不可删").isDisabled());
   await page.setViewportSize({width:667,height:320});
   // Reload the actual host document, then dismiss during a pending history read.
@@ -921,7 +945,15 @@ try {
     await action("返回采录").click();
     await root.locator(".selected-trace").getByText(/v3 .*57 帧/).waitFor();
   }
-  await page.evaluate(() => { window.newTrace=null; window.wrongBattle="B"; });
+  for (const [mode,code] of [["death","J-death"],["double","J-death"],["field","J-decode"],
+      ["template","J-templates"],["alias","J-templates"]]) {
+    await page.evaluate(mode => { window.newTrace="mapped"; window.corrupt=mode; },mode);
+    await inspect.last().click();
+    await root.getByText(code).waitFor();
+    assert.equal(await root.locator(".event-rows").count(),0);
+    await action("返回采录").click();
+  }
+  await page.evaluate(() => { window.corrupt=null; window.newTrace=null; window.wrongBattle="B"; });
   await action("刷新").click();
   await root.getByText(/v2 .*57 帧/).waitFor();
   await inspect.last().click();
@@ -929,6 +961,7 @@ try {
   await action("返回采录").click();
   await page.evaluate(() => { window.wrongBattle=undefined; });
   for (const [issue,text] of [["missing",/已不在最近采录/],["version",/不支持此采录版本/],
+      ["header",/N-header/],["row",/N-row/],["digest",/N-digest/],["templates",/N-templates/],
       ["invalid",/采录校验失败/],["read",/无法读取本机采录/],["closed",/查看已中断/]]) {
     await page.evaluate(issue => { window.traceIssue=issue; },issue);
     await inspect.last().click();

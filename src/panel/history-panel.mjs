@@ -142,11 +142,16 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   clear.onclick = () => dialog("清除本机所有账号的历史对局和采录事件？收藏和备注会保留。此操作无法撤销。",
     "确认清除", { action: "clear" }, open);
 
-  function actions(row, battle, entry, info, fallback) {
+  function actions(row, battle, entry, info, fallback, skills) {
     const { select, offset, favorites } = view;
     const refresh = () => archive(select, offset, !favorites, favorites);
     const group = el("div", "history-actions");
     info.append(group);
+    const replay = button("回放", null);
+    replay.disabled = true;
+    replay.title = "暂不支持棋盘回放，可在更多查看采录事件";
+    replay.append(el("small","","暂未开放"));
+    const controls = [button("技能",skills), replay];
     if (!fallback) {
       const key = { id: row.id, index: battle.index };
       const label = entry.querySelector("span");
@@ -188,18 +193,24 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
               }
             }
           });
+          add.textContent = "收藏";
+          add.setAttribute("aria-label","收藏本场");
           group.append(add);
         }
-        if (!favorites) group.append(remove);
+        if (!favorites) group.prepend(remove);
+        group.append(...controls);
       };
       const remove = deleteButton();
       mark();
-    } else group.append(deleteButton());
+    } else group.append(deleteButton(), ...controls);
 
     function deleteButton() {
       const remove = button(row.current ? "当前局不可删" : "删除本局", () =>
         dialog("删除 " + (heroName(row.hero) ?? "未知英雄") + " " + stamp(row.time) +
           " 的整局、所有场次和采录事件？收藏会保留，删除无法撤销。", "确认删除", { action: "delete", id: row.id }, refresh));
+      remove.classList.add("delete");
+      remove.setAttribute("aria-label",remove.textContent);
+      remove.textContent = "删除";
       remove.disabled = !!row.current;
       return remove;
     }
@@ -229,11 +240,32 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     void request({ action: "cancelTooltip" }).catch(() => {});
   }
 
+  function layer(name = "") {
+    if ((root.dataset.layer ?? "")===name) return;
+    root.dataset.layer = name;
+    if (root.classList.contains("native-close"))
+      void request({action:"closeLayout", layout:name}).catch(() => {});
+  }
+
   function dismissCard() {
+    if (modal) { if (!busy) dismissDialog(); return true; }
+    const sheet = root.querySelector(".skill-overlay, .more-overlay");
+    const skills = root.querySelector(".skill-detail");
+    if (skills) {
+      cancelTooltip();
+      skills.remove();
+      layer("skills");
+      return true;
+    }
+    if (sheet) {
+      sheet.remove();
+      layer();
+      return true;
+    }
     const inspection = content.querySelector(".history-inspection");
     root.classList.remove("inspecting");
-    if (!matchMedia("(max-width: 760px)").matches) returnToList();
-    if (inspection) cancelTooltip();
+    if (inspection && !matchMedia("(max-width: 760px)").matches) returnToList();
+    if (inspection) { cancelTooltip(); layer(); }
     inspection?.remove();
     return !!inspection;
   }
@@ -261,7 +293,19 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     info.after(recordedBody);
   }
 
-  async function inspectCard(card, def, { labels, previews }, skill, source, counterpart, query) {
+  function badges(art, card) {
+    const group = el("span","history-badges");
+    for (const key of ["DamageAmount","BurnApplyAmount","PoisonApplyAmount","ShieldApplyAmount","HealAmount","RegenApplyAmount"]) {
+      const n = card.attributes?.[key];
+      if (!Number.isSafeInteger(n) || n<=0) continue;
+      const badge = el("b",key,String(n));
+      badge.title = statNames.get(key);
+      group.append(badge);
+    }
+    if (group.childElementCount) art.append(group);
+  }
+
+  async function inspectCard(card, def, { labels, previews }, skill, source, counterpart, query, parent) {
     const view = el("section", "history-inspection");
     view.setAttribute("aria-label", "卡牌详情");
     const picture = el("div", "history-picture");
@@ -273,6 +317,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const label = enchantmentLabel(recorded, labels);
     const enchantment = label && label === recorded ? "未知附魔" : label;
     picture.append(def ? snapshotArt(card, def, skill, false) : el("span", "history-placeholder", "暂无卡图"));
+    if (!skill) badges(picture.firstChild,card);
+    else picture.firstChild.classList.toggle("stellar",card.tier==="Diamond" || card.tier==="Legendary");
     head.append(el("h2", "", name));
     const effects = el("div", "item-effects", "正在读取图鉴…");
     const extra = el("div", "");
@@ -292,9 +338,15 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     if (enchantment) extra.append(tag);
     panel.append(head, info);
     view.append(picture, panel);
-    view.onclick = event => { if (!panel.contains(event.target)) dismissCard(); };
-    root.classList.add("show-detail", "inspecting");
-    content.append(view);
+    if (parent) {
+      view.className = "skill-entry";
+      parent.append(view);
+    } else {
+      view.onclick = event => { if (!panel.contains(event.target)) dismissCard(); };
+      root.classList.add("show-detail", "inspecting");
+      layer("item");
+      content.append(view);
+    }
     void offerDiagnostics(view, info, card, source, counterpart);
 
     if (card.instanceId && card.tier && card.attributes) {
@@ -327,7 +379,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     }
 
     if (def && previews) {
-      def = (await previews()).get(card.id);
+      try { def = (await previews()).get(card.id); }
+      catch { def = null; }
       if (!view.isConnected) return;
     }
     const base = def?.preview?.find(row => row.tier === card.tier);
@@ -387,92 +440,156 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     };
   }
 
-  function renderBattle(target, battle, defs, fallback, row, entry) {
-    const later = battle.duringCombat;
-    function render(sample, phase) {
-      const info = el("div", "history-info");
-      if (later) {
-        for (const [frame, label] of [[battle, "开场"], [later, "战斗中"]]) {
-          const pick = button(label, () => render(frame, label));
-          pick.setAttribute("aria-pressed", String(sample === frame));
-          info.append(pick);
-        }
-      } else info.append(el("span", "", fallback ? "没有逐场记录 · 最后一次本方阵容" : "开场"));
-      info.append(el("small", "", sample.time ? stamp(sample.time) : "时间未知"));
-      actions(row, battle, entry, info, fallback);
-      target.replaceChildren(info);
-      const other = sample === battle ? later : battle;
-      const identity = { action: "tooltip", id: row.id, index: fallback ? 0 : battle.index,
-        battle: battle.id ?? "", source: view.favorites ? "favorite" : "run",
-        frame: sample === battle ? "opening" : "duringCombat", time: sample.time };
-      if (sample.opponent) {
-        renderSide(target, sample.opponent, defs, "对手", phase, other?.opponent, { ...identity, side: "opponent" });
-      }
-      renderSide(target, sample, defs, "本方", phase, other, { ...identity, side: "player" });
-      if (!sample.opponent && !fallback) target.append(el("p", "history-opponent", "对手数据未采集"));
-      target.scrollTop = 0;
-    }
-    // Never join cards across frames by slot, template or array position.
-    if (!hasCards(battle.opponent) && hasCards(later?.opponent) && later.cards) render(later, "战斗中");
-    else render(battle, fallback ? "最后采样" : "开场");
+  async function safeDefinitions() {
+    let timer, pending;
+    try {
+      pending = catalog ??= Promise.resolve().then(definitions);
+      const data = await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]);
+      if (data?.rows instanceof Map && data.rows.size) return data;
+    } catch {
+      // A catalog failure must never invalidate verified event bytes.
+    } finally { clearTimeout(timer); }
+    if (catalog===pending) catalog = null;
+    return { rows: new Map() };
   }
 
-  function renderSide(target, sample, defs, side, phase, other, identity) {
-    const section = el("section", "history-side");
-    const header = el("div", "history-side-head");
-    const opponent = identity.side === "opponent";
-    const label = side + " · " + (opponentName(sample) || "阵容");
-    header.append(el("h3", "", label));
-    const attrs = sample.attributes;
-    if ((!opponent || heroName(sample.hero)) && Number.isSafeInteger(attrs?.HealthMax) && attrs.HealthMax > 0)
-      header.append(el("small", "", "生命上限 " + attrs.HealthMax));
-    section.append(header);
+  function portrait(hero) {
+    const icon = el("span","history-portrait");
+    if (heroName(hero)) {
+      const img = el("img","");
+      img.src = "art/hero-" + hero + ".webp";
+      img.alt = "";
+      img.onerror = () => icon.textContent = heroName(hero)[0];
+      icon.append(img);
+    } else icon.textContent = "?";
+    return icon;
+  }
+
+  const terms = [
+    ["剧毒","每秒造成直接伤害。"], ["怒火","怒火达到 100 时进入暴怒状态。"],
+    ["灼烧","每秒造成两次伤害，伤害会逐渐衰减。"], ["暴击率","提高物品触发暴击的概率。"],
+    ["冷却","物品两次自动使用之间需要等待的时间。"], ["加速","使物品的冷却速度加快。"],
+    ["减速","使物品的冷却速度降低。"], ["冻结","暂时阻止物品冷却。"],
+    ["护盾","优先抵挡伤害。"], ["治疗","恢复已损失的生命值。"], ["弹药","使用时消耗，耗尽后需要装填。"],
+  ];
+
+  async function skillDetail(entries) {
+    const overlay = el("section","skill-detail");
+    const grid = el("div","skill-grid");
+    const glossary = el("div","skill-terms");
+    overlay.append(grid,glossary);
+    root.append(overlay);
+    layer("detail");
+    // The native tooltip bridge owns a single selection. Serialize queries.
+    for (const entry of entries) {
+      if (!overlay.isConnected) return;
+      await entry.open(grid);
+      if (!overlay.isConnected) return;
+      const text = [...grid.querySelectorAll(".item-effects")].map(e=>e.textContent).join(" ");
+      glossary.replaceChildren();
+      for (const [term,meaning] of terms) if (text.includes(term))
+        glossary.append(effectLine(term), el("p","",meaning));
+    }
+  }
+
+  function skillSheet(sides,defs) {
+    const overlay = el("div","skill-overlay");
+    const box = el("section","skill-sheet");
+    box.append(el("h2","","技能"));
+    for (const side of sides) {
+      const cards = side.sample?.cards?.skills;
+      const entries = (cards ?? []).map(card => cardEntry(side,card,defs,"skills"));
+      const group = button("",() => skillDetail(entries),"skill-group");
+      group.disabled = !entries.length;
+      group.append(el("strong","",(side.opponent ? "对手" : "你") + " · " + (cards ? cards.length : "未采集")));
+      const tray = el("div","history-skills");
+      for (const {card,def} of entries) {
+        const art = def ? snapshotArt(card,def,true,false) : el("span","history-missing","?");
+        art.title = def?.name ?? "未知技能";
+        art.classList.toggle("stellar",["Diamond","Legendary"].includes(card.tier));
+        tray.append(art);
+      }
+      if (!entries.length) tray.append(cards ? "技能为空" : "技能未采集");
+      group.append(tray);
+      box.append(group);
+    }
+    box.append(el("small","","选择一方查看技能详情。"));
+    overlay.append(box);
+    overlay.onclick = e => { if (e.target===overlay) dismissCard(); };
+    root.append(overlay);
+    layer("skills");
+  }
+
+  function cardEntry({sample,other,phase,identity,opponent},card,defs,key) {
+    const def = defs.rows.get(card.id);
+    const side = opponent ? "对手" : "本方";
+    const cards = sample.cards[key];
+    const id = card.instanceId;
+    const matches = rows => rows?.filter(row => row.instanceId === id) ?? [];
+    let counterpart;
+    if (typeof id==="string" && id.trim() && matches(cards).length===1) {
+      const peers = matches(other?.cards?.[key]);
+      if (peers.length===1 && card.id && peers[0].id===card.id)
+        counterpart = {card:peers[0],source:side + (phase==="开场" ? " · 战斗中" : " · 开场")};
+    }
+    return {card,def,open: parent => inspectCard(card,def,defs,key==="skills",side+" · "+phase,counterpart,{
+      ...identity,side:opponent ? "opponent":"player",zone:key,position:cards.indexOf(card),instance:id,template:card.id,
+    },parent)};
+  }
+
+  function renderBattle(target,battle,defs,fallback,row,entry) {
+    const later = battle.duringCombat;
+    function render(sample,phase) {
+      const info = el("div","history-info");
+      const other = sample===battle ? later : battle;
+      const identity = {action:"tooltip",id:row.id,index:fallback ? 0 : battle.index,
+        battle:battle.id ?? "",source:view.favorites ? "favorite":"run",
+        frame:sample===battle ? "opening":"duringCombat",time:sample.time};
+      const sides = [true,false].map(opponent => ({opponent,phase,identity,
+        sample:opponent ? sample.opponent : sample, other:opponent ? other?.opponent : other}));
+      target.replaceChildren();
+      for (const side of sides) renderSide(target,side,defs,battle,fallback);
+      if (later) {
+        const pick = button(phase,() => render(other,phase==="开场" ? "战斗中":"开场"));
+        pick.textContent = phase==="开场" ? "战斗中" : "开场";
+        pick.title = "切换采样时间";
+        info.append(pick);
+      }
+      actions(row,battle,entry,info,fallback,() => skillSheet(sides,defs));
+      target.append(info);
+    }
+    if (!hasCards(battle.opponent) && hasCards(later?.opponent) && later.cards) render(later,"战斗中");
+    else render(battle,fallback ? "最后采样":"开场");
+  }
+
+  function renderSide(target,side,defs,battle,fallback) {
+    const {opponent,sample} = side;
+    const section = el("section","history-side");
+    const header = el("div","history-side-head",opponent ? "对手阵容 · " +
+      (opponentName(sample) || heroName(sample?.hero) || (sample?.hero==="Common" ? "未识别玩家英雄" : "未知对手")) : "我的阵容 · ");
+    if (!opponent) header.append(el("strong",battle.result,{win:"胜利",loss:"失败"}[battle.result] ?? "未确认"));
+    const board = el("div","history-board");
+    section.append(header,board);
     target.append(section);
-    if (opponent && !heroName(sample.hero) && !hasCards(sample)) {
-      section.append(el("p", "history-placeholder", sample.cards ? "对手阵容未确认" : "对手阵容未采集"));
+    const cards = sample?.cards?.board;
+    if (!defs || !cards?.length) {
+      const missing = !sample ? (fallback ? "没有逐场记录 · 最后一次本方阵容" : "对手数据未采集")
+        : opponent && !heroName(sample.hero) && sample.cards ? "对手阵容未确认" : cards ? "棋盘为空" : "棋盘未采集";
+      board.append(el("p","history-placeholder",defs ? missing : "正在加载预览..."));
       return;
     }
-    for (const [key, label] of [["board", "棋盘"], ["skills", "技能"]]) {
-      const cards = sample.cards?.[key];
-      const area = key === "skills" ? header : section;
-      if (!cards?.length) {
-        area.append(el("p", "history-placeholder", Array.isArray(cards) ? label + "为空" : label + "未采集"));
-        continue;
-      }
-      const tray = el("div", "history-" + key);
-      tray.setAttribute("aria-label", side + label);
-      const skill = key === "skills";
-      let cursor = 0;
-      for (const card of [...cards].sort((a, b) => (a.slot ?? 99) - (b.slot ?? 99))) {
-        const def = defs.rows.get(card.id);
-        const name = def?.name ?? "未知卡牌";
-        const item = button("", () => {
-          // Only compare a unique, case-sensitive instance on the same side and tray.
-          const id = card.instanceId;
-          const matches = rows => rows?.filter(row => row.instanceId === id) ?? [];
-          let counterpart;
-          if (typeof id === "string" && id.trim() && matches(cards).length === 1) {
-            const peers = matches(other?.cards?.[key]);
-            if (peers.length === 1 && card.id && peers[0].id === card.id) {
-              counterpart = { card: peers[0], source: side + (phase === "开场" ? " · 战斗中" : " · 开场") };
-            }
-          }
-          return inspectCard(card, def, defs, skill, side + " · " + phase, counterpart, {
-            ...identity, zone: key, position: cards.indexOf(card), instance: id, template: card.id,
-          });
-        }, "history-card");
-        if (!skill) {
-          const width = { Small: 1, Medium: 2, Large: 3 }[card.size || def?.size] ?? 1;
-          const start = Number.isInteger(card.slot) && card.slot >= cursor && card.slot < 10 ? card.slot : cursor;
-          item.style.gridColumn = (start + 1) + " / span " + width;
-          cursor = start + width;
-        }
-        item.append(def ? snapshotArt(card, def, skill, true) : el("span", "history-missing", "?"));
-        item.append(el("span", "history-name", name));
-        tray.append(item);
-      }
-      area.append(tray);
-    }
+    const sorted = [...cards].sort((a,b) => (a.slot ?? 99)-(b.slot ?? 99));
+    const units = sorted.map(c => ({Small:1,Medium:2,Large:3}[c.size || defs.rows.get(c.id)?.size] ?? 1));
+    board.style.setProperty("--units", Math.max(10,units.reduce((a,b)=>a+b,0)));
+    sorted.forEach((card,i) => {
+      const {def,open} = cardEntry(side,card,defs,"board");
+      const item = button("",() => open(),"history-card");
+      item.style.setProperty("--span",units[i]);
+      const picture = def ? snapshotArt(card,def,false,true) : el("span","history-missing","?");
+      badges(picture,card);
+      item.append(picture,el("span","history-name",def?.name ?? "未知卡牌"));
+      board.append(item);
+    });
   }
 
   function pager(offset, total, go, suffix = "") {
@@ -486,24 +603,30 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const end = Math.min(offset + pageSize, total);
     nav.append(prev, el("span", "", suffix ? (offset / pageSize + 1) + "/" + Math.ceil(total / pageSize)
       : (offset + 1) + "–" + end + " / " + total), next);
+    if (!suffix) {
+      nav.children[1].textContent = "第 " + (offset+1) + "-" + end + " 局 · 共 " + total + " 局";
+      nav.insertBefore(button("最新",() => go(0)),next);
+    }
     return nav;
   }
 
   async function show(row, offset = 0) {
     const token = ++selection;
-    detail.textContent = "正在读取阵容…";
+    const loading = safeDefinitions();
+    detail.classList.add("loading");
+    for (const board of detail.querySelectorAll(".history-board"))
+      board.replaceChildren(el("p","history-placeholder","正在加载预览..."));
     try {
-      catalog ??= definitions();
-      const [{ battles, latest, total }, defs] = await Promise.all([
+      const { battles, latest, total } = await (
         view.favorites ? { battles: [{ ...row.battle, index: row.index, favorite: true, note: row.note }],
-          total: 1 } : request({ action: "detail", id: row.id, offset, limit: pageSize }), catalog,
-      ]);
+          total: 1 } : request({ action: "detail", id: row.id, offset, limit: pageSize }));
+      let defs;
       if (selection !== token) return;
       if (offset && !battles.length) return show(row);
       const column = el("div", "history-column");
       const timeline = el("div", "history-timeline");
       const board = el("div", "history-loadout");
-      column.append(el("h3", "", "PvP · " + total), timeline);
+      column.append(timeline);
       if (total > pageSize) column.append(pager(offset, total, start => show(row, start), "场次"));
       detail.replaceChildren(column, board);
       for (const battle of battles) {
@@ -517,15 +640,23 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         // The profile may arrive after the first frame. Keep rank and name from one sample.
         const opponent = !opening || (!heroName(opening.hero) && heroName(later?.hero)) ||
           (!opponentName(opening) && opponentName(later) && opening.hero === later.hero) ? later : opening;
-        entry.append(el("span", "", (battle.favorite ? "★ " : "") + "第 " + (battle.day ?? "?") + " 天 · " + (battle.hour ?? "?") + " 时"),
-          el("strong", battle.result, result), el("span", "", opponentName(opponent) || "未知对手"),
-          el("small", "", heroName(opponent?.hero) ?? (opponent?.hero === "Common" ? "未识别玩家英雄" : "英雄未知")),
-          el("small", "", heroName(opponent?.hero) ? rankText(opponent, "simOpponent") : ""));
+        const avatar = portrait(opponent?.hero);
+        if (rankText(opponent,"simOpponent")) avatar.append(el("b","rank "+opponent.rank,"◆"));
+        avatar.append(el("b",battle.result,result[0]));
+        entry.append(el("span","",(battle.favorite ? "★ " : "")+(battle.day ?? "?")+"天"),avatar);
+        entry.setAttribute("aria-label",["第 "+battle.day+" 天 · "+battle.hour+" 时",result,
+          opponentName(opponent),heroName(opponent?.hero),rankText(opponent,"simOpponent")].join(" "));
         timeline.append(entry);
       }
       if (battles.length) timeline.firstElementChild.click();
       else renderBattle(board, latest, defs, true, row);
+      defs = await loading;
+      if (selection!==token) return;
+      detail.classList.remove("loading");
+      if (battles.length) timeline.querySelector('[aria-pressed=true]').click();
+      else renderBattle(board,latest,defs,true,row);
     } catch {
+      if (selection === token) detail.classList.remove("loading");
       if (selection === token) detail.replaceChildren(button("详情读取失败，点按重试", () => show(row, offset)));
     }
   }
@@ -543,7 +674,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const duration = Number.isFinite(row.observedDurationMs) && seconds >= 0
       ? "观测 " + Math.floor(seconds / 60) + "分" + String(seconds % 60).padStart(2, "0") + "秒" : "时长未知";
     const mode = row.mode === "Ranked" ? "排位" : row.mode === "Unranked" ? "普通" : "模式未知";
-    const lines = [el("small", "history-meta", mode + " · " + duration)];
+    const lines = duration==="时长未知" ? [] : [el("small", "history-meta", mode + " · " + duration)];
     if (row.mode !== "Ranked") return lines;
     const before = rankText(row.firstRank, "rankResponse");
     const after = row.finished && rankText(row.endRank, "rankResponse");
@@ -558,16 +689,33 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
 
   function tabs(select, section) {
     const filters = el("nav", "history-filters");
-    if (section === "local") filters.append(select);
-    else filters.append(button("全部对局", () => archive(select)));
-    if (section !== "ghost") filters.append(button("幽灵", () => ghosts(select)));
-    if (section !== "saved") filters.append(button("收藏夹", () => archive(select, 0, false, true)));
+    for (const [key,text,name,fn] of [
+      ["local","对局","全部对局",()=>archive(select)],["ghost","幽灵","幽灵",()=>ghosts(select)],
+      ["saved","收藏","收藏夹",()=>archive(select,0,false,true)]]) {
+      const tab = button(text,fn);
+      tab.setAttribute("aria-label",name);
+      tab.setAttribute("aria-pressed",String(section===key));
+      filters.append(tab);
+    }
+    if (section==="local") filters.append(select);
+    else {
+      const filter = button("筛选 ﹀",null);
+      filter.disabled = true;
+      filters.append(filter);
+    }
     filters.append(button("更多", () => services(select)));
-    return filters;
+    root.querySelector(".history-filters")?.remove();
+    root.querySelector(".history-bar").classList.remove("services-open");
+    root.querySelector(".history-bar").append(filters);
   }
 
   function switchSection(message) {
     dismissDialog();
+    root.querySelector(".more-overlay")?.remove();
+    layer();
+    root.querySelector(".history-filters")?.remove();
+    root.classList.remove("write-failed");
+    root.querySelector(".history-bar").classList.add("services-open");
     ++selection;
     returnToList();
     clear.hidden = true;
@@ -607,17 +755,28 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   function eventFrames(data) {
     if (![1,2,3].includes(data.version) || !bounded(data.events,1,32768) || !bounded(data.frames,1,16384) ||
         typeof data.records !== "string" || data.records.length > 349528) throw Error();
-    const bytes = Uint8Array.from(atob(data.records), ch => ch.charCodeAt(0));
+    const binary = atob(data.records);
+    const bytes = new Uint8Array(binary.length);
+    for (let i=0;i<binary.length;i++) bytes[i] = binary.charCodeAt(i);
     if (bytes.length !== data.events * 8) throw Error();
     const view = new DataView(bytes.buffer);
     const groups = [];
+    let deaths = 0;
     for (let i=0; i<bytes.length; i+=8) {
       const index = view.getUint16(i,true);
       const last = groups[groups.length-1];
       if (index >= data.frames || index < last?.index || !bounded(bytes[i+2],1,data.version===1 ? 16 : 22)) throw Error();
+      const kind = bytes[i+2], flags = bytes[i+3], value = view.getInt32(i+4,true);
+      if (kind === 10) deaths++;
+      const limit = data.version===3 ? 55 : 18;
+      if (kind===16 ? flags>7 : kind===10 ? flags>1 || value :
+          kind===17 ? flags>=14 : kind>=18 ? !flags :
+          kind===8 && data.version>=2 ? flags>limit :
+          flags || (value && !(data.version===3 && [1,7,9].includes(kind)))) throw Error("fields");
       if (index !== last?.index) groups.push({index, rows:[]});
-      groups[groups.length-1].rows.push({kind:bytes[i+2], flags:bytes[i+3], value:view.getInt32(i+4,true)});
+      groups[groups.length-1].rows.push({kind,flags,value});
     }
+    if (deaths!==1) throw Error("death");
     return groups;
   }
 
@@ -633,13 +792,15 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   const sideNames = ["本方","对方"];
   const generic = row => row.kind >= 7 && row.kind <= 9 && !row.flags && !row.value;
 
-  function eventSummary(groups, data, catalogRows) {
+  function eventSummary(groups, data) {
     const life = [[],[]], crit = [], reduced = [], deaths = [], effects = [], attributes = [];
     const cards = new Map();
     let total = 0, commands = 0, sources = 0, targets = 0;
     function card(code) {
-      if (!code || code >= 1025) return;
+      if (!code) return;
       const alias = code & 255;
+      if (!alias || code<1 || code>767 || (cards.get(alias)>255 && code>255 && cards.get(alias)!==code))
+        throw Error("alias");
       if (!cards.has(alias) || code > 255) cards.set(alias,code);
     }
     // Store frame positions separately from the original physical frame numbers.
@@ -660,7 +821,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
           if (value >>> 16) targets++;
           if (flags || value) effects.push(i);
           card(value & 65535);
-          card(value >>> 16);
+          if (![1025,1026].includes(value >>> 16)) card(value >>> 16);
         } else if (kind>=17) {
           attributes.push(i);
           if (kind>=18) card(flags);
@@ -669,13 +830,14 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     });
     const names = new Map();
     if (data.version===3) {
+      if (!data.templates || typeof data.templates!=="object" || Array.isArray(data.templates)) throw Error("table");
       for (const [key,id] of Object.entries(data.templates)) {
         const code = Number(key), alias = code & 255;
-        if (!bounded(code,257,767) || !alias || !cards.has(alias) ||
+        if (String(code)!==key || typeof id!=="string" ||
+            !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) || !/[1-9a-f]/i.test(id) ||
+            !bounded(code,257,767) || !alias || !cards.has(alias) ||
             (cards.get(alias)>255 && cards.get(alias)!==code)) throw Error();
         cards.set(alias,code);
-        const name = catalogRows?.get(id)?.name;
-        if (name) names.set(alias,name);
       }
     }
     function actor(code) {
@@ -685,16 +847,19 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       return side + (names.get(alias) || "卡") + " #" + alias;
     }
     const mapped = [...cards.values()].filter(n => n>255).length;
-    let coverage = "v1 旧档缺少来源与目标，未保存动作和属性";
-    if (data.version>=2) {
-      coverage = data.version===2 ? "v2 旧档未保存卡名" :
-        cards.size ? "v3 卡名 " + names.size + "/" + cards.size : "v3 未记录卡号";
-      if (cards.size) coverage += " · 阵营 " + mapped + "/" + cards.size;
-      coverage += total ? " · 动作 " + commands + "/" + total + " · 来源 " + sources + "/" + total +
-        " · 目标 " + targets + "/" + total : " · 无效果执行记录";
-      coverage += " · 属性 " + attributes.length + " 条";
+    function coverage() {
+      let coverage = "v1 旧档缺少来源与目标，未保存动作和属性";
+      if (data.version>=2) {
+        coverage = data.version===2 ? "v2 旧档未保存卡名" :
+          cards.size ? "v3 卡名 " + names.size + "/" + cards.size : "v3 未记录卡号";
+        if (cards.size) coverage += " · 阵营 " + mapped + "/" + cards.size;
+        coverage += total ? " · 动作 " + commands + "/" + total + " · 来源 " + sources + "/" + total +
+          " · 目标 " + targets + "/" + total : " · 无效果执行记录";
+        coverage += " · 属性 " + attributes.length + " 条";
+      }
+      return coverage;
     }
-    return {life,crit,reduced,deaths,effects,attributes,actor,coverage};
+    return {life,crit,reduced,deaths,effects,attributes,actor,coverage,names};
   }
 
   function eventText({kind,flags,value}, version, actor) {
@@ -717,7 +882,10 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   const traceIssues = new Map([
     ["missing", "此场已不在最近采录中，请返回刷新。"],
     ["version", "不支持此采录版本。"],
-    ["invalid", "采录校验失败，无法显示事件。"],
+    ["invalid", "采录校验失败。"],
+    ["header", "采录头或长度异常。"], ["digest", "采录摘要不匹配。"],
+    ["row", "对局身份、时间或战果不符。"], ["templates", "模板表校验失败。"],
+    ["events", "事件字段异常。"], ["death", "阵亡记录不完整。"],
     ["read", "无法读取本机采录，请返回重试。"],
   ]);
   let closeEvents;
@@ -753,24 +921,30 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     } catch { return stop(); }
     if (!current()) return;
     if (document.hidden) return stop();
-    if (!data || data.issue) return stop(traceIssues.get(data?.issue) ?? traceIssues.get("read"));
+    if (!data || data.issue) return stop((traceIssues.get(data?.issue) ?? traceIssues.get("read")) + " [N-" + (traceIssues.has(data?.issue) ? data.issue : "read") + "]");
     if (row.run !== data.run || row.battle !== data.battle || row.time !== data.time ||
         row.frames !== data.frames || row.events !== data.events || row.version !== data.version)
-      return stop("采录与所选场次不符，请返回刷新。");
-    let groups;
+      return stop("采录与所选场次不符，请返回刷新。 [J-row]");
+    let groups, stats, warning = "";
     try { groups = eventFrames(data); }
-    catch { return stop(traceIssues.get("invalid")); }
-    try {
-      let catalogRows;
-      if (data.version===3 && Object.keys(data.templates).length) {
-        catalog ??= definitions();
-        catalogRows = (await catalog)?.rows;
+    catch (e) { return stop(e.message==="death" ? "阵亡记录异常 [J-death]" : "事件解码失败 [J-decode]"); }
+    try { stats = eventSummary(groups,data); }
+    catch { return stop("卡号或模板表异常 [J-templates]"); }
+    if (data.version===3 && Object.keys(data.templates).length) {
+      try {
+        const { rows } = await safeDefinitions();
         if (!current()) return;
         if (document.hidden) return stop();
-      }
-      const stats = eventSummary(groups,data,catalogRows);
+        if (!rows.size) throw Error();
+        for (const [code,id] of Object.entries(data.templates)) {
+          const name = rows.get(id.toLowerCase())?.name;
+          if (typeof name==="string" && name) stats.names.set(code & 255,name);
+        }
+      } catch { warning = " · 图鉴不可用 [J-catalog]"; }
+    }
+    try {
       box.classList.add("event-view");
-      message.textContent = stats.coverage;
+      message.textContent = stats.coverage() + warning;
       body.className = "event-body";
       const summary = el("div","event-summary");
       const detail = el("div","event-detail");
@@ -823,6 +997,10 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       summary.append(el("small","",data.version===1 ? "仅含实录片段，同帧不代表因果。" :
         "同帧不代表因果。卡号仅本场有效，卡名与阵营取自采样。"));
       function move(index,play=false) {
+        try { display(index,play); }
+        catch { stop("事件绘制失败 [J-render]"); }
+      }
+      function display(index,play) {
         if (!current()) return;
         if (document.hidden) return stop();
         clearTimeout(timer);
@@ -862,7 +1040,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         box.scrollTop = 0;
       }
       move(0);
-    } catch { stop(traceIssues.get("invalid")); }
+    } catch { stop("事件绘制失败 [J-render]"); }
   }
 
   async function traceTest(select, action = "traceStatus", focus) {
@@ -912,18 +1090,22 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   }
 
   async function services(select) {
-    const token = switchSection("账号与数据共享");
-    const box = el("section", "history-services");
-    const top = el("div", "history-service-line");
-    top.append(el("h2", "", "更多"), button("回放采录", () => traceTest(select)),
-      button("只读取证", () => probe(select)),
-      button("返回对局", () => archive(select)));
+    root.querySelector(".more-overlay")?.remove();
+    const overlay = el("div","more-overlay");
+    const box = el("section","history-services more-sheet");
     const health = el("p", "", "正在检查本地数据库…");
-    box.append(top, health);
-    content.replaceChildren(box);
+    const tools = el("div","history-service-line tools");
+    tools.append(button("回放采录",()=>traceTest(select)),button("只读取证",()=>probe(select)));
+    const close = button("返回对局",()=>{ dismissCard(); archive(select); });
+    const heading = el("div","history-service-line");
+    heading.append(health,close);
+    box.append(el("h2","","更多"),heading);
+    overlay.append(box);
+    root.append(overlay);
+    layer("more");
     try {
       const { enabled, queue } = await request({action:"services"});
-      if (token !== generation) return;
+      if (!overlay.isConnected) return;
       health.className = "history-online";
       health.textContent = "本地数据库已连接 · 普通对局可离线查看";
       const sharing = el("div", "history-service-line");
@@ -938,29 +1120,30 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         catch { hint.textContent = "请手动在浏览器打开 bazaarplusplus.com/account。"; }
       }));
       box.append(sharing, el("p", "", "上传不可用 · 未发送 · 待处理 " + queue.pending + " · 失败 " + queue.failed),
-        el("p", "", "缺少含结算截图的 V6 对局包和可验证的账号归属。"),
-        el("p", "", "BazaarDB 从 BPP 获取对局包。此偏好仅保存在本机，无法用于绑定 BazaarDB。"),
-        account, hint, el("p", "", "插件内绑定不可用。官方绑定码还需游戏令牌，插件不读取或转发该令牌。"));
+        account, hint);
     } catch {
-      if (token === generation) health.replaceChildren(button("本机设置读取失败，点按重试", () => services(select)));
+      if (overlay.isConnected) health.replaceChildren(button("本机设置读取失败，点按重试", () => services(select)));
     }
+    if (!clear.hidden) tools.append(clear);
+    box.append(tools);
   }
 
   async function ghosts(select, offset = 0) {
     const token = switchSection("幽灵 · 仅显示当前账号");
+    detail.classList.remove("loading");
     const sidebar = el("div", "history-sidebar");
     const list = el("div", "history-runs", "读取缓存…");
-    sidebar.append(tabs(select, "ghost"), list);
+    tabs(select,"ghost");
+    sidebar.append(list);
     content.replaceChildren(sidebar, detail);
     try {
       const { available, rows, total } = await request({action:"ghosts", offset});
       if (generation !== token) return;
       if (!available || !rows.length) {
         const empty = el("div", "history-empty");
-        empty.append(el("h2", "", available ? "暂无幽灵记录" : "幽灵同步不可用"),
-          el("p", "", available ? "本机没有当前账号的缓存。" : "缺少可验证的游戏账号标识。官网登录无法授权插件拉取幽灵。"),
-          button("查看账号说明", () => services(select)));
-        sidebar.replaceChildren(tabs(select, "ghost"));
+        empty.append(el("h2", "", available ? "此账号尚无已保存的幽灵对战。" : "幽灵同步不可用"),
+          el("p", "", available ? "云端仅返回近 5 天最多 200 场；已保存的本地历史仍可继续浏览。" : "缺少可验证的游戏账号标识。已保存的本地历史仍可继续浏览。"));
+        sidebar.replaceChildren();
         content.replaceChildren(sidebar, empty);
         empty.classList.add("history-ghost-empty");
         return;
@@ -1006,9 +1189,11 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     ++selection;
     returnToList();
     detail.replaceChildren();
+    detail.classList.remove("loading");
     const sidebar = el("div", "history-sidebar");
     const list = el("div", "history-runs", "正在读取本机记录…");
-    sidebar.append(tabs(select, favorites ? "saved" : "local"), list);
+    tabs(select, favorites ? "saved" : "local");
+    sidebar.append(list);
     status.textContent = favorites ? "本机收藏 · 按收藏时间排序" : "本机共享 · 保留最近 100 局已结算记录";
     content.replaceChildren(sidebar, detail);
     try {
@@ -1017,6 +1202,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       });
       if (generation !== token) return;
       if (!runs.length && offset) return archive(select, Math.max(0, Math.ceil(total / pageSize) - 1) * pageSize, false, favorites);
+      root.classList.toggle("write-failed",!!writeFailed);
       if (writeFailed) status.textContent = "最近一次保存失败";
       clear.hidden = favorites || (!names.length && !total);
       const hero = select.value;
@@ -1049,13 +1235,22 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         const name = el("strong", "", heroName(row.hero) ?? "未知英雄");
         row.marker = el("span", "history-star", row.favorite || favorites ? "★ " : "");
         name.prepend(row.marker);
+        item.append(portrait(row.hero));
+        if (!favorites) item.append(el("span","mode",({Ranked:"排位对局",Unranked:"普通对局"}[row.mode] ?? "对局")+" · "+row.day+"天"));
         if (favorites) {
           row.preview = el("small", "history-meta history-note", row.note || "暂无备注");
           item.append(name, el("span", "", "第 " + (row.day ?? "?") + " 天"),
             el("small", "history-meta", stamp(row.added) + " 收藏"), row.preview);
         } else item.append(name,
           el("span", "history-score", row.wins == null || row.losses == null ? "胜负未知" : row.wins + "胜 " + row.losses + "负"),
-          el("small", "", stamp(row.time)), el("small", "", "第 " + row.day + " 天"), ...runSummary(row));
+          el("small", "date", stamp(row.time)), ...runSummary(row));
+        if (!favorites) {
+          const score = item.querySelector(".history-score");
+          const rank = rankText(row.endRank,"rankResponse") || rankText(row.firstRank,"rankResponse");
+          const icon = el("span","hourglass",rank ? "◆" : "⌛");
+          icon.title = rank || "对局进度";
+          score.prepend(icon);
+        }
         if (!favorites && !row.finished) item.append(el("small", "history-unfinished",
           row.current ? "当前记录中" : "未确认结束 · 独立分段"));
         list.append(item);
@@ -1075,7 +1270,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   async function open() {
     // WebKit may open a fresh panel before the previous hide callback arrives.
     if (closeEvents) hide();
-    dismissCard();
+    root.classList.remove("write-failed");
+    dismissDialog();
+    while (dismissCard()) {}
     root.hidden = false;
     clear.hidden = true;
     status.textContent = "本机共享 · 保留最近 100 局已结算记录";
@@ -1087,7 +1284,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
 
   function hide() {
     dismissDialog();
-    dismissCard();
+    while (dismissCard()) {}
     generation++;
     closeEvents?.();
     selection++;

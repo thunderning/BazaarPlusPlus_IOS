@@ -5,60 +5,69 @@
 #include <assert.h>
 #include <stddef.h>
 #include <string.h>
+#include <time.h>
 
 struct Il2CppClass { const char *name; ClassInfo *element; };
 struct Il2CppObject {
     ClassInfo *type;
-    int count;
+    _Alignas(16) int count;
     Object *items[4];
 };
-static ClassInfo classes[48];
+static ClassInfo classes[64];
 static int used;
 ClassInfo *FindClass(const char *space, const char *name) {
     (void)space;
     for (int i=0;i<used;i++) if (!strcmp(classes[i].name,name)) return &classes[i];
-    assert(used<48);
+    assert(used<64);
     classes[used].name=name;
     return &classes[used++];
 }
-static ClassInfo *ClassOf(Object *o) { return o->type; }
+static Object *stall;
+static ClassInfo *ClassOf(Object *o) {
+    if (o==stall) {
+        struct timespec pause = {.tv_nsec=12000000};
+        nanosleep(&pause,NULL);
+        stall=NULL;
+    }
+    return o->type;
+}
 static const char *Name(ClassInfo *c) { return c->name; }
 static uint32_t Rank(ClassInfo *c) { return c->element!=NULL; }
 static ClassInfo *Element(ClassInfo *c) { return c->element; }
 static bool Value(ClassInfo *c) {
-    return !strcmp(c->name,"InstanceId") || !strcmp(c->name,"Nullable`1");
+    return !strcmp(c->name,"Entry") || !strcmp(c->name,"InstanceId") || !strcmp(c->name,"Nullable`1");
 }
 static uint32_t Length(Object *o) { return o->count; }
 static uint32_t Offset(void) { return offsetof(Object,items); }
+struct FieldInfo { ClassInfo *type; size_t offset; };
 static FieldInfo *Field(ClassInfo *c,const char *key) {
-    assert(!strcmp(key,"_lastCombatSim"));
-    return (FieldInfo *)c;
-}
-static const Type *FieldType(FieldInfo *f) { return (const Type *)f; }
-static int Flags(FieldInfo *f) { (void)f; return 0; }
-static ClassInfo *Declared(const Type *t) { (void)t; return FindClass("","CombatSim"); }
-UnityApi unity = {
-    .object_get_class=ClassOf,.class_get_name=Name,.class_get_rank=Rank,.class_get_element_class=Element,
-    .class_is_valuetype=Value,.array_length=Length,.array_object_header_size=Offset,
-    .class_get_field_from_name=Field,.field_get_flags=Flags,.field_get_type=FieldType,.class_from_type=Declared
-};
-BOOL UnityReadInt32(Object *o,int32_t *out) {
-    assert(o->type->name[0]=='E');
-    *out=o->count;
-    return YES;
-}
-BOOL UnityFieldInt32(Object *o,const char *key,int32_t *out) {
-    assert(!strcmp(key,"CurrentValue") || !strcmp(key,"_size") || !strcmp(key,"Amount"));
-    *out=o->count;
-    return YES;
-}
-BOOL UnityFieldBool(Object *o,const char *key,BOOL *out) {
-    *out=!strcmp(key,"hasValue") ? o->count : !strcmp(key,"IsCrit");
-    return YES;
-}
-Object *UnityFieldObject(Object *o,const char *key) {
+    static FieldInfo info[128];
+    static unsigned n;
+    assert(n<128);
+    FieldInfo *f=&info[n++];
+    f->type=FindClass("","Object");
+    f->offset=offsetof(Object,items);
+    if (!strcmp(key,"CardInstanceId")) f->type=FindClass("","InstanceId");
+    if (!strcmp(key,"<Value>k__BackingField")) f->type=FindClass("","String");
+    if (!strcmp(key,"_lastCombatSim")) f->type=FindClass("","CombatSim");
+    if (!strcmp(key,"hashCode") || !strcmp(key,"_size") || !strcmp(key,"Amount") ||
+        !strcmp(key,"CurrentValue") || !strcmp(key,"_count") || !strcmp(key,"_freeCount")) {
+        f->type=FindClass("","Int32");
+        f->offset=offsetof(Object,count)+(!strcmp(key,"_freeCount")?4:0);
+        return f;
+    }
+    if (!strcmp(key,"IsCrit") || !strcmp(key,"IsDamageReduced") || !strcmp(key,"hasValue")) {
+        f->type=FindClass("","Boolean");
+        f->offset=!strcmp(key,"hasValue")?offsetof(Object,count):offsetof(Object,items)+(!strcmp(key,"IsCrit")?0:1);
+        return f;
+    }
+    if (!strcmp(c->name,"Entry")) {
+        assert(!strcmp(key,"value"));
+        f->type=c->element;
+        return f;
+    }
     const char *fields[][6] = {
-        {"ReplayState","_combatCollection"},{"ReplayCardCollection","SpawnEvents","DespawnEvents","CardUpdates","Player"},
+        {"Dictionary`2","_entries"},{"ReplayState","_combatCollection"},{"ReplayCardCollection","SpawnEvents","DespawnEvents","CardUpdates","Player"},
         {"SimUpdatePlayer","Attributes"},
         {"GameSimEventCardSpawned","<InstanceId>k__BackingField","<CombatantId>k__BackingField","<TemplateId>k__BackingField"},
         {"Nullable`1","value"},{"InstanceId","<Value>k__BackingField"},
@@ -70,19 +79,36 @@ Object *UnityFieldObject(Object *o,const char *key) {
         {"BoardManager","_lastCombatSim"}, {"List`1","_items"}, {"CombatSim","Winner","Loser","Frames"},
         {"CombatSimFrame","Events","PlayerUpdates","OpponentUpdates","CardUpdates"},
         {"CombatSimPlayerUpdate","HealthAdjustments","Attributes"},
-        {"CombatSimCardUpdate","CardInstanceId","Attributes"},
+        {"CombatSimCardUpdate","CardInstanceId","padding","Attributes"},
         {"CombatSimCardAttributeUpdate","AttributeType"},{"CombatSimPlayerAttributeUpdate","AttributeType"},
         {"CombatSimEventCombatantDied","<CombatantId>k__BackingField"}
     };
     for (unsigned i=0;i<sizeof fields/sizeof *fields;i++)
-        if (!strcmp(fields[i][0],o->type->name))
-            for (int j=1;fields[i][j];j++) if (!strcmp(fields[i][j],key)) return o->items[j-1];
-    abort(); // Access to any other field fails the fixture.
+        if (!strcmp(fields[i][0],c->name))
+            for (int j=1;fields[i][j];j++) if (!strcmp(fields[i][j],key)) {
+                f->offset+=(j-1)*sizeof(void *);
+                return f;
+            }
+    abort();
+}
+static const Type *FieldType(FieldInfo *f) { return (const Type *)f->type; }
+static int Flags(FieldInfo *f) { (void)f; return 0; }
+static size_t FieldOffset(FieldInfo *f) { return f->offset; }
+static ClassInfo *Declared(const Type *t) { return (ClassInfo *)t; }
+static int32_t Stride(ClassInfo *c,uint32_t *a) { assert(Value(c)); *a=8; return 16; }
+UnityApi unity = {
+    .object_get_class=ClassOf,.class_get_name=Name,.class_get_rank=Rank,.class_get_element_class=Element,
+    .class_is_valuetype=Value,.array_length=Length,.array_object_header_size=Offset,
+    .class_get_field_from_name=Field,.field_get_flags=Flags,.field_get_offset=FieldOffset,.class_value_size=Stride,.field_get_type=FieldType,.class_from_type=Declared
+};
+BOOL UnityReadInt32(Object *o,int32_t *out) {
+    assert(o->type->name[0]=='E');
+    *out=o->count;
+    return YES;
 }
 Object *Get(Object *o,const char *key) {
     if (!strcmp(key,"get_IsReplaying")) return o->items[3];
-    assert(!strcmp(key,"get_Count") || !strcmp(key,"get_Values"));
-    return o;
+    abort();
 }
 BOOL UnityUnboxInt32(Object *o,int32_t *value) { *value=o->count; return YES; }
 NSString *UnityManagedString(Object *o) { return o ? (o->count==2 ? @"840b6bc5-4786-40bc-b864-cc5c2b78641a" : o->count ? @"Foo" : @"foo") : nil; }
@@ -97,6 +123,7 @@ int main(void) {
         Object death={CLASS("CombatSimEventCombatantDied"),0,{&q}};
         Object effect={.type=CLASS("CombatSimEventEffectTriggered")};
         Object adjustment={.type=CLASS("CombatSimPlayerHealthAdjustment"),.count=-81};
+        adjustment.items[0]=(Object *)1;
         ClassInfo ea={"events",CLASS("ICombatSimEvent")}, ha={"health",adjustment.type};
         Object ev={&ea,2,{&effect,&death}}, hp={&ha,1,{&adjustment}};
         Object events={CLASS("List`1"),2,{&ev}}, changes={CLASS("List`1"),1,{&hp}};
@@ -124,6 +151,9 @@ int main(void) {
         Object templateID={.type=rawKey.type,.count=2};
         Object spawned={CLASS("GameSimEventCardSpawned"),0,{&rawKey,&p,&templateID}};
         Object dict={CLASS("Dictionary`2"),1,{&spawned}}, update={CLASS("SimUpdatePlayer"),0,{&dict}};
+        ClassInfo se={"Entry",spawned.type}, sar={"Entry[]",&se};
+        Object sarr={&sar,1,{NULL,&spawned}};
+        dict.items[0]=&sarr;
         Object collection={CLASS("ReplayCardCollection"),0,{&dict,&dict,&dict,&update}};
         Object replay={CLASS("ReplayState"),0,{&collection}};
         ev.items[0]=&executed;
@@ -139,7 +169,11 @@ int main(void) {
         Object ammo={.type=CLASS("ECardAttributeType")}, shield={.type=CLASS("EPlayerAttributeType"),.count=19};
         Object ca={CLASS("CombatSimCardAttributeUpdate"),2,{&ammo}}, pa={CLASS("CombatSimPlayerAttributeUpdate"),34,{&shield}};
         Object cd={dict.type,1,{&ca}}, pd={dict.type,1,{&pa}};
-        Object change={CLASS("CombatSimCardUpdate"),0,{&from,&cd}}, updates={dict.type,1,{&change}};
+        Object change={CLASS("CombatSimCardUpdate"),0,{NULL,&rawKey,&cd}}, updates={dict.type,1,{&change}};
+        ClassInfo ce={"Entry",ca.type}, pe={"Entry",pa.type}, ue={"Entry",change.type};
+        ClassInfo car={"Entry[]",&ce}, par={"Entry[]",&pe}, uar={"Entry[]",&ue};
+        Object carr={&car,1,{NULL,&ca}}, parr={&par,1,{NULL,&pa}}, uarr={&uar,1,{NULL,&change}};
+        cd.items[0]=&carr;pd.items[0]=&parr;updates.items[0]=&uarr;
         frame.items[3]=&updates;
         player.items[1]=&pd;
         rich=BPPProjectSim(&sim,&replay,nil,NULL,&count,&won,&why);
@@ -188,6 +222,14 @@ int main(void) {
         rich=BPPProjectSim(&sim,&replay,conflict,&templates,&count,&won,&why);
         assert(rich && !templates.count && (((const BPPTraceEvent *)rich.bytes)->amount & 65535)==1);
         puts("13334 raw command, boxed nullable, missing source, spawn and snapshot join, conflicting template passed");
+        stall=&executed;
+        assert(!BPPProjectSim(&sim,&replay,nil,&templates,&count,&won,&why));
+        assert(!templates && [why isEqual:@"投影超时"]);
+        puts("A stalled base event exceeds the whole projection budget, no partial trace or bindings returned");
+        uarr.count=0;
+        rich=BPPProjectSim(&sim,&replay,nil,NULL,&count,&won,&why);
+        assert(rich.length==4*sizeof(*series) && [why containsString:@"部分跳过"]);
+        uarr.count=1;
         updates.count=129;
         rich=BPPProjectSim(&sim,&replay,nil,NULL,&count,&won,&why);
         assert(rich.length==4*sizeof(*series) && [why containsString:@"部分跳过"]);

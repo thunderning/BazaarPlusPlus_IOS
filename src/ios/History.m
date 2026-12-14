@@ -160,6 +160,7 @@ static void ObserveTrace(GameFrameSnapshot *frame, BOOL playing) {
         ResetTrace(@"未见战后界面");
         return;
     }
+    if (newSim && !frame.isReplay) return;
     Object *board = BPPCombatBoard(frame.now);
     BOOL known;
     Object *sim = BPPBoardSim(board,&known);
@@ -191,7 +192,8 @@ static void ObserveTrace(GameFrameSnapshot *frame, BOOL playing) {
     traceTemplates = templates;
     traceSample = nil;
     if (!projection) {
-        ResetTrace([NSString stringWithFormat:@"拒绝 · %@ · %u 帧",reason,traceFrames]);
+        ResetTrace([NSString stringWithFormat:@"拒绝 · %@ · %u 帧 %.1f ms",reason,traceFrames,
+            (NSProcessInfo.processInfo.systemUptime-start)*1000]);
         return;
     }
     TraceNote(reason);

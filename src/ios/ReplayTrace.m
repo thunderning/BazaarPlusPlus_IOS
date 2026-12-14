@@ -44,7 +44,8 @@ static BOOL Remember(unsigned *codes, unsigned code) {
     return YES;
 }
 
-static BOOL Valid(NSData *events, unsigned frames, BOOL won, unsigned version, NSDictionary *templates) {
+static BOOL Valid(NSData *events, unsigned frames, BOOL won, unsigned version, NSDictionary *templates, NSString **issue) {
+    if (issue) *issue = @"events";
     if (!frames || frames > BPPMaxFrames || events.length % sizeof(BPPTraceEvent) ||
         events.length > BPPMaxEvents * sizeof(BPPTraceEvent)) return NO;
     const BPPTraceEvent *rows = events.bytes;
@@ -72,6 +73,9 @@ static BOOL Valid(NSData *events, unsigned frames, BOOL won, unsigned version, N
             if (e.flags || !Remember(codes,e.amount)) return NO;
         } else if (e.flags || e.amount) return NO;
     }
+    if (issue) *issue = @"death";
+    if (deaths!=1) return NO;
+    if (issue) *issue = @"templates";
     BOOL bound[256] = {0};
     for (NSNumber *key in templates) {
         if (![key isKindOfClass:NSNumber.class]) return NO;
@@ -80,14 +84,14 @@ static BOOL Valid(NSData *events, unsigned frames, BOOL won, unsigned version, N
             !codes[alias] || (codes[alias]>255 && codes[alias]!=code)) return NO;
         bound[alias] = YES;
     }
-    return deaths == 1;
+    return YES;
 }
 
 BOOL BPPTraceSave(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
                   unsigned frames, BOOL won, NSData *events, NSDictionary *templates) {
     unsigned version = templates ? 3 : 2;
     if (!db || !Identifier(run) || !Identifier(battle) || time <= 0 || templates.count>255 ||
-        !Valid(events,frames,won,version,templates)) return NO;
+        !Valid(events,frames,won,version,templates,NULL)) return NO;
     TraceHeader h = {.version=version, .build=13334, .frames=frames, .time=time, .won=won};
     memcpy(h.run,run.UTF8String,36);
     memcpy(h.battle,battle.UTF8String,36);
@@ -137,15 +141,18 @@ static NSData *Load(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
         if (issue && rc!=SQLITE_ROW) *issue = @"read";
         return nil;
     }
+    if (issue) *issue = @"header";
     TraceHeader h;
     unsigned char digest[32];
     if (blob.length <= sizeof h + sizeof digest) return nil;
     NSUInteger size = blob.length - sizeof digest;
     memcpy(&h,blob.bytes,sizeof h);
-    if (h.time!=time || h.won!=won ||
-        memcmp(h.run,run.UTF8String,36) || memcmp(h.battle,battle.UTF8String,36) ||
-        !Digest([blob subdataWithRange:NSMakeRange(0,size)],digest) ||
+    if (issue) *issue = @"digest";
+    if (!Digest([blob subdataWithRange:NSMakeRange(0,size)],digest) ||
         memcmp((const uint8_t *)blob.bytes+size,digest,sizeof digest)) return nil;
+    if (issue) *issue = @"row";
+    if (h.time!=time || h.won!=won ||
+        memcmp(h.run,run.UTF8String,36) || memcmp(h.battle,battle.UTF8String,36)) return nil;
     // Only diagnose a format mismatch after checking identity and checksum.
     if ((h.version<1 || h.version>3) || h.build!=13334) {
         if (issue) *issue = @"version";
@@ -154,6 +161,7 @@ static NSData *Load(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
     NSUInteger offset = sizeof h;
     NSMutableDictionary *cards = nil;
     if (h.version==3) {
+        if (issue) *issue = @"templates";
         uint32_t count;
         if (size-offset<sizeof count) return nil;
         memcpy(&count,(const uint8_t *)blob.bytes+offset,sizeof count);
@@ -170,7 +178,7 @@ static NSData *Load(sqlite3 *db, NSString *run, NSString *battle, int64_t time,
         }
     }
     NSData *events = [blob subdataWithRange:NSMakeRange(offset,size-offset)];
-    if (!Valid(events,h.frames,won,h.version,cards)) return nil;
+    if (!Valid(events,h.frames,won,h.version,cards,issue)) return nil;
     if (templates) {
         NSMutableDictionary *output = [NSMutableDictionary dictionary];
         for (NSNumber *key in cards)
@@ -206,7 +214,7 @@ static NSArray *Read(sqlite3 *db, NSString *selectedRun, NSString *selectedBattl
             NSString *run = [NSString stringWithUTF8String:owner];
             NSString *battle = [NSString stringWithUTF8String:key];
             if (selectedRun && (![run isEqual:selectedRun] || ![battle isEqual:selectedBattle])) continue;
-            if (issue) *issue = @"invalid";
+            if (issue) *issue = @"row";
             int bytes = sqlite3_column_bytes(s,2);
             if (bytes<=0 || bytes>16*1024*1024) continue;
             const void *raw = sqlite3_column_blob(s,2);
@@ -247,7 +255,7 @@ NSArray *BPPTraceRecent(sqlite3 *db) {
 }
 
 NSDictionary *BPPTraceInspect(sqlite3 *db, NSString *run, NSString *battle, NSString **issue) {
-    if (issue) *issue = @"invalid";
+    if (issue) *issue = @"row";
     if (!Identifier(run) || !Identifier(battle)) return nil;
     NSArray *rows = Read(db,run,battle,issue);
     if (!rows && issue) *issue = @"read";
