@@ -292,12 +292,6 @@
   #history-root { --left:max(12px,env(safe-area-inset-left)); }
   .history-ghost-empty { grid-column:1; }
 }
-.history-loadout { position:relative; }
-.phase-switch {
-  position:absolute; right:0; bottom:44px; height:clamp(24px,9vh,40px);
-  border:0; border-radius:4px; padding:0 9px; font-size:.82em; color:#d0b78c; background:#24180d;
-}
-.loading .phase-switch { pointer-events:none; }
 .ghost-status { align-self:center; margin-left:1em; color:var(--muted); }
 @media(max-width:500px) { .ghost-status { display:none; } }
 @media(orientation:landscape) {

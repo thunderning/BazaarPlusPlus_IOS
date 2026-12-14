@@ -140,7 +140,8 @@ try {
             opponent.cards.board[1].state = "<img src=bad>";
             if (window.late) return { replayBlock: window.block, total: 1, battles: [{ trace:window.traceSample, index: 0, favorite: !!window.favorites[id + ":0"], note: window.favorites[id + ":0"]?.note, day, hour: 3, time, result: "win",
               opponent: { hero: "Mak" }, cards, duringCombat: { time: time + 1000, opponent, cards } }] };
-            return { total: 1, battles: [{ id:"battle", index:0, day, hour: 3, time, result: "win", opponent, cards: pair(21,13),
+            return { total: 1, battles: [{ id:"battle", index:0, day, hour: 3, time, result: "win",
+              opponent: window.missingOpeningOpponent ? undefined : opponent, cards: pair(21,13),
               duringCombat: { time: time + 1500, cards: pair(34,15,{ BuyPrice: 19 }),
                 opponent: { ...opponent, cards: pair(95,22,{ CooldownMax: 2500, Haste: 1700, BurnApplyAmount: 99 }) } },
             }] };
@@ -167,6 +168,11 @@ try {
     return page.evaluate(script);
   };
   const skills = root.getByRole("button",{name:"技能",exact:true});
+  async function checkBattleControls() {
+    assert.equal(await root.locator(".phase-switch").count(), 0);
+    assert.equal(await root.getByRole("button", { name: /^(开场|战斗中)$/ }).count(), 0);
+    assert.ok(await root.locator(".history-actions").isVisible());
+  }
   async function openSkills(index) {
     await skills.click();
     await root.locator(".skill-group").nth(index).click();
@@ -251,14 +257,13 @@ try {
   const turret = root.locator(".history-inspection");
   await root.locator(".history-side").first().getByText("空中炮塔").waitFor();
   assert.doesNotMatch(await root.innerText(), /Common|帧|不可播放|123456|999999|白银|黄金|积分变化|评分/);
-  await root.getByRole("button",{name:"开场",exact:true}).click();
-  await root.getByText("对手阵容未确认").waitFor();
+  await checkBattleControls();
   await skills.click();
   await root.getByText("技能为空").first().waitFor();
   await nativeBack();
   assert.ok(await root.locator(".history-info").evaluate(n => n.scrollWidth <= n.clientWidth));
   await page.screenshot({path:join(output,"history-clean.png")});
-  await root.getByText("空中炮塔").click();
+  await root.locator(".history-side").last().getByText("空中炮塔").click();
   await turret.getByText("此物品的冷却时间缩短1秒").waitFor();
   await turret.getByText("冷却 7 秒",{exact:true}).waitFor();
   assert.equal(await turret.getByText("造成15伤害").count(),1);
@@ -268,6 +273,7 @@ try {
   await dismissInspection();
   await page.evaluate(() => { window.noPlayer = true; return window.openHistory({nativeClose:true}); });
   await root.getByText("未识别玩家英雄").waitFor();
+  await root.getByText("对手阵容未确认").waitFor();
   assert.doesNotMatch(await root.innerText(), /Common|白银|1234|帧|不可播放/);
   await page.evaluate(() => { delete window.turret; delete window.noPlayer; });
 
@@ -665,6 +671,7 @@ try {
     window.duel = true;
     return window.openHistory({ nativeClose:true });
   });
+  await checkBattleControls();
   await page.evaluate(() => { window.nativeText = "造成32伤害\n触发减速时，此物品获得2伤害"; });
   await enemy.getByText("皮皮虾").click();
   await inspection.getByText("造成32伤害").waitFor();
@@ -769,6 +776,7 @@ try {
     await stats.click();
     await inspection.getByText(expected, { exact: true }).waitFor();
     if (area === "board") {
+      await inspection.getByText(/战斗中实录/).waitFor();
       await inspection.getByText(side === enemy ? "伤害 95" : "伤害 34").waitFor();
       if (side === enemy) await page.screenshot({ path: join(output, "both-frames.png") });
     }
@@ -781,7 +789,11 @@ try {
   await inspection.getByText("弹药上限 0").waitFor();
   assert.equal(await inspection.locator("img[src=bad]").count(), 0);
   await dismissInspection();
-  await root.getByRole("button", { name: "战斗中" }).click();
+  // Only the later snapshot has an opponent. Both sides must use that frame.
+  await page.evaluate(() => { window.missingOpeningOpponent = true; });
+  await openUnderCover();
+  await checkBattleControls();
+  await page.screenshot({ path: join(output, "auto-during.png") });
   await enemy.getByText("灼烧梭鱼").click();
   await inspection.getByText("弹药 1").waitFor();
   await inspection.getByText("造成3灼烧").waitFor();
@@ -789,6 +801,7 @@ try {
   await inspection.locator(".detail-body:not([hidden])").getByText("冷却 2.5 秒", { exact: true }).waitFor();
   await inspection.getByRole("button", { name: /实录/ }).click();
   await inspection.getByText("加速 1700").waitFor();
+  assert.equal(await page.evaluate(() => window.lastTooltip.frame), "duringCombat");
   await inspection.locator(".detail-body:not([hidden])").getByText("冷却 2.5 秒", { exact: true }).waitFor();
   assert.doesNotMatch(await inspection.innerText(), /造成3灼烧/);
   await inspection.locator('.history-stats img[src$="tooltip-Haste.webp"]').waitFor();
@@ -798,16 +811,16 @@ try {
   await player.getByText("灼烧梭鱼").click();
   await inspection.getByText("冷却 3 秒").waitFor();
   await inspection.getByText("弹药 1").waitFor();
+  assert.equal(await page.evaluate(() => window.lastTooltip.frame), "duringCombat");
   assert.doesNotMatch(await inspection.innerText(), /加速 1700/);
   await dismissInspection();
   await page.setViewportSize({ width: 667, height: 320 });
-  await page.evaluate(() => { window.late = true; return window.openHistory({ nativeClose: true }); });
+  await page.evaluate(() => { delete window.missingOpeningOpponent; window.late = true; return window.openHistory({ nativeClose: true }); });
   await dooley.click();
   assert.match(await root.locator(".history-fight").first().getAttribute("aria-label"),/夜航/);
   await enemy.getByText(/对手阵容 · 夜航/).waitFor();
-  await root.getByRole("button", { name: "开场" }).click();
-  await enemy.getByText("棋盘未采集").waitFor();
-  assert.equal(await enemy.locator(".history-card").count(), 0);
+  await enemy.getByText("皮皮虾").waitFor();
+  await checkBattleControls();
   const action = name => root.getByRole("button", { name, exact: true });
   // All native entries call the same host. Simulate only the native frame facts returned by the bridge.
   for (const [entry, block, suffix] of [["lobby","missing",""], ["settings","transition"," · 场景未就绪"],

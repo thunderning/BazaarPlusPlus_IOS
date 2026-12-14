@@ -542,27 +542,20 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
 
   function renderBattle(target,battle,defs,fallback,row,entry) {
     const later = battle.duringCombat;
-    function render(sample,phase) {
-      const info = el("div","history-info");
-      const other = sample===battle ? later : battle;
-      const identity = {action:"tooltip",id:row.id,index:fallback ? 0 : battle.index,
-        battle:battle.id ?? "",source:view.favorites ? "favorite":"run",
-        frame:sample===battle ? "opening":"duringCombat",time:sample.time};
-      const sides = [true,false].map(opponent => ({opponent,phase,identity,
-        sample:opponent ? sample.opponent : sample, other:opponent ? other?.opponent : other}));
-      target.replaceChildren();
-      for (const side of sides) renderSide(target,side,defs,battle,fallback);
-      if (later) {
-        const next = phase==="开场" ? "战斗中" : "开场";
-        const pick = button(next,() => render(other,next),"phase-switch");
-        pick.title = "切换采样时间";
-        target.append(pick);
-      }
-      actions(row,battle,entry,info,fallback,() => skillSheet(sides,defs));
-      target.append(info);
-    }
-    if (!hasCards(battle.opponent) && hasCards(later?.opponent) && later.cards) render(later,"战斗中");
-    else render(battle,fallback ? "最后采样":"开场");
+    const useLater = !hasCards(battle.opponent) && hasCards(later?.opponent) && !!later.cards;
+    const sample = useLater ? later : battle;
+    const other = useLater ? battle : later;
+    const phase = useLater ? "战斗中" : fallback ? "最后采样" : "开场";
+    const info = el("div","history-info");
+    const identity = {action:"tooltip",id:row.id,index:fallback ? 0 : battle.index,
+      battle:battle.id ?? "",source:view.favorites ? "favorite":"run",
+      frame:useLater ? "duringCombat":"opening",time:sample.time};
+    const sides = [true,false].map(opponent => ({opponent,phase,identity,
+      sample:opponent ? sample.opponent : sample, other:opponent ? other?.opponent : other}));
+    target.replaceChildren();
+    for (const side of sides) renderSide(target,side,defs,battle,fallback);
+    actions(row,battle,entry,info,fallback,() => skillSheet(sides,defs));
+    target.append(info);
   }
 
   function renderSide(target,side,defs,battle,fallback) {
