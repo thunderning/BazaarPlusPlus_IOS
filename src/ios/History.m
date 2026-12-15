@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "History.h"
+#import "NativeReplay.h"
 #import "HistoryValues.h"
 #import "GameFrameCoordinator.h"
 #import "GameEncounters.h"
@@ -64,6 +65,7 @@ static void Checkpoint(BPPCheckpointWriter *writer, NSDictionary *summary, NSDic
         writeFailed = !db || !head || !body || !(link.run ?
             BPPHistorySaveLinked(db,link,identifier,time,done,head.UTF8String,body.UTF8String) :
             BPPHistorySave(db,identifier,time,done,head.UTF8String,body.UTF8String));
+        if (!writeFailed && done) NRPrune(db);
         if (!writeFailed && link.run) {
             link.generation++;
             writer.link = link;
@@ -229,6 +231,7 @@ static const char *replayBlock = "transition";
 static NSString *currentRunID; // main thread only, never supplied by WebKit
 
 void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
+    if (NRRequest(request,TraceBuild(),HistoryQueue(),reply)) return;
     // Inspect persisted scalar rows only. No live Run, menu anchor or Unity tick is needed.
     BOOL inspect = [request[@"action"] isEqual:@"traceInspect"];
     if (inspect && !TraceBuild()) {
@@ -258,6 +261,7 @@ void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
             result = BPPTraceRecent(db);
         } else if (db && [request[@"action"] isEqual:@"clear"]) {
             if (BPPHistoryClear(db)) {
+                NRPrune(db);
                 archive = nil;
                 writeFailed = NO;
                 result = @YES;
@@ -268,6 +272,7 @@ void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
             if ([request[@"action"] isEqual:@"list"]) page[@"writeFailed"] = @(writeFailed);
             if ([request[@"action"] isEqual:@"detail"] || [request[@"action"] isEqual:@"favorites"])
                 page[@"replayBlock"] = blocked;
+            if (page && [request[@"action"] isEqual:@"delete"]) NRPrune(db);
             result = page;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -399,6 +404,9 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         if (state.active) BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
         evidence = (BPPHistoryEvidence){0};
     }
+    if (frame.isLowFreq || (lastFrame && frame.now-lastFrame>3))
+        NRObserve(frame,state.interrupted || !historyHandle || !frame.run ||
+            unity.gchandle_get_target(historyHandle)!=frame.run || (lastFrame && frame.now-lastFrame>3));
     lastFrame = frame.now;
     if (traceUntil && frame.isLowFreq) {
         if (frame.now>=traceUntil) BPPHistoryTraceControl(@"traceStop");
@@ -563,6 +571,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
             row[@"wins"] = wins;
             row[@"losses"] = losses;
             [battles addObject:[row copy]];
+            NRBegin(currentRunID,row[@"id"],frame);
             if (traceUntil>frame.now) {
                 if (traceBattle || !baselineAt || frame.now-baselineAt>15 || !wins || !losses) {
                     TraceNote(baselineFailure ?: @"PvP · 缺战前基线或计分");
@@ -611,6 +620,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         if (end) summary = WithRefreshedRank(summary) ?: summary;
         Checkpoint(writer, summary, latest, [battles copy]);
     }
+    if (play && !state.pending && !end) NRBaseline(frame);
     if (traceUntil>frame.now) {
         if (actions & (BPPHistoryWon | BPPHistoryLost))
             SaveTrace(currentRunID,battles.lastObject,(actions & BPPHistoryWon)!=0);

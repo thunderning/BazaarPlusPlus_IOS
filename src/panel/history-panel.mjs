@@ -1056,6 +1056,47 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     } catch { stop("事件绘制失败 [J-render]"); }
   }
 
+  async function nativeProbe(select, action = "nativeStatus") {
+    const token = switchSection("原生回放探针");
+    const box = el("section", "history-services");
+    const top = el("div", "history-service-line");
+    top.append(el("h2", "", "原生回放探针"), button("返回更多", () => services(select)));
+    const status = el("p", "", "读取本机记录…");
+    box.append(top, status);
+    content.replaceChildren(box);
+    try {
+      const { active, supported, rows, error } = await request({ action });
+      if (generation !== token) return;
+      status.textContent = !supported ? "仅支持 1.0.10 (13334)" :
+        (active ? "已开启 · 最多 6 小时，重启关闭" : "已关闭") + " · " + rows.length + " 场 " + error;
+      if (!supported) return;
+      const controls = el("div", "history-service-line");
+      controls.append(button(active ? "关闭探针" : "开启探针", () => nativeProbe(select, active ? "nativeStop" : "nativeStart")),
+        button("刷新", () => nativeProbe(select)));
+      box.append(controls, el("p", "", "PvP 前开启，战后停留片刻。仅本机保存完整三段消息，可能含玩家信息，删局清理。仅校验，不播放。摘要中 -1 表示空引用。"));
+      for (const row of rows) {
+        const line = el("div", "history-service-line");
+        line.append(el("h3", "", new Date(row.time * 1000).toLocaleString() + " · " + row.battle.slice(0, 8)));
+        const result = el("p", "", row.reason);
+        if (row.packed) line.append(button("重建校验", async e => {
+          const target = e.currentTarget;
+          target.disabled = true;
+          result.textContent = "校验中…";
+          try {
+            const check = await request({ action:"nativeRead", run:row.run, battle:row.battle });
+            result.textContent = check.result + " · 读取 " + check.read + " ms · 重建 " + check.decode + " ms";
+          } catch { result.textContent = "无法重建，请重试"; }
+          finally { target.disabled = false; }
+        }));
+        const raw = row.sizes.reduce((a,b) => a+b, 0);
+        box.append(line, el("p", "", (row.newSim ? "PvP 新对象" : "未确认新对象") + " · " + row.source + " · 观察 " + row.window + " ms"),
+          el("p", "", "开 / 战 / 收 " + (row.sizes.join(" / ") || "—") + " B · 原始 " + raw + " B · gzip " + row.packed +
+            " B · 序列化 " + row.encode + " ms · 写盘 " + row.write + " ms"),
+          el("p", "", Object.entries(row.summary).filter(([k]) => k !== "frameDigest").map(([k,v]) => k + " " + JSON.stringify(v)).join(" · ")), result);
+      }
+    } catch { status.textContent = "无法读取本机探针记录"; }
+  }
+
   async function traceTest(select, action = "traceStatus", focus) {
     const token = switchSection("回放采录 · 仅本机");
     const box = el("section", "history-services");
@@ -1108,7 +1149,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const box = el("section","history-services more-sheet");
     const health = el("p", "", "正在检查本地数据库…");
     const tools = el("div","history-service-line tools");
-    tools.append(button("回放采录",()=>traceTest(select)),button("只读取证",()=>probe(select)));
+    tools.append(button("回放采录",()=>traceTest(select)),button("只读取证",()=>probe(select)),
+      button("原生回放探针",()=>nativeProbe(select)));
     const close = button("返回对局",()=>{ dismissCard(); archive(select); });
     const heading = el("div","history-service-line");
     heading.append(health,close);
