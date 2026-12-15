@@ -139,7 +139,19 @@ void NRBegin(NSString *run,NSString *bid,GameFrameSnapshot *f) {
     else NRObserve(f,NO);
 }
 
+// The coordinator updates the same snapshot every frame. Recheck it after disk I/O.
+static __weak GameFrameSnapshot *observedFrame;
+static BOOL LobbyForRebuild(void) {
+    GameFrameSnapshot *f=observedFrame;
+    return f && Now()-f.now<0.5 && !f.isFallbackTick && !f.changing &&
+        ([f.activeScene isEqual:@"MainMenuScene"] || [f.activeScene isEqual:@"HeroSelectScene"]) &&
+        f.settingsAnchorAvailable && !f.settingsInRun && !f.clockInRun && !f.role &&
+        !f.combat && !f.isInCombat && !f.endOfRun && !f.isReplay &&
+        UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
+}
+
 void NRObserve(GameFrameSnapshot *f,BOOL interrupted) {
+    observedFrame=f;
     if (!until) return;
     if (f.now>=until) until=0;
     if (!until || interrupted || !f.inGameScene || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
@@ -234,6 +246,7 @@ BOOL NRRequest(NSDictionary *r,BOOL supported,dispatch_queue_t queue,void (^repl
     }
     NSString *run=r[@"run"],*bid=r[@"battle"];
     if (!supported || busy || !UUID(run) || !UUID(bid)) { reply(nil,@"版本、场次无效或正在重建"); return YES; }
+    BOOL lobby=LobbyForRebuild();
     busy=YES;
     dispatch_async(queue,^{
         double t=Now();
@@ -256,7 +269,7 @@ BOOL NRRequest(NSDictionary *r,BOOL supported,dispatch_queue_t queue,void (^repl
                 if ([meta isKindOfClass:NSDictionary.class] && [meta[@"summary"] isKindOfClass:NSDictionary.class]) {
                     why=@"Unity 主线程未就绪";
                     if (NSThread.isMainThread && BindUnity() && unity.thread_current())
-                        actual=NRRebuild(parts,meta[@"summary"],&why);
+                        actual=NRRebuild(parts,meta[@"summary"],lobby && LobbyForRebuild(),&why);
                 }
             } @catch (__unused NSException *e) { why=@"重建异常"; }
             busy=NO;

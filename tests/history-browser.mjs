@@ -26,6 +26,9 @@ try {
           if (text === undefined) throw Error("unavailable");
           return text;
         }
+        if (action === "nativeStatus") return { supported:true, active:false, error:"", rows:
+          [128,0].map((packed,i) => ({run:"R",battle:"B"+i,time:1783803000,packed,
+            sizes:[],summary:{},reason:packed ? "已保存" : "未保存"})) };
         if (action === "probeStatus" && window.probeError) throw Error("unavailable");
         if (action === "probeStatus" && window.holdProbe) {
           await new Promise(resolve => { window.resumeProbe = resolve; });
@@ -937,6 +940,12 @@ try {
   assert.equal(await root.locator("input, textarea").count(), 0);
   await page.setViewportSize({width:932,height:430});
   await page.screenshot({path:join(output,"services.png")});
+  await action("原生回放探针").click();
+  await action("重建校验").waitFor();
+  assert.equal(await action("实验播放").count(), 1);
+  assert.equal(await action("实验播放").isDisabled(), true);
+  await root.getByText(/无法排除.*自动推进/).waitFor();
+  await action("返回更多").click();
   await action("回放采录").click();
   await root.getByText(/89 帧.*45 条/).waitFor();
   await root.getByText(/57 帧.*22 条/).waitFor();

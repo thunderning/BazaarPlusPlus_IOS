@@ -287,8 +287,8 @@ NSArray *NREncode(Object *seq,NSDictionary **summary,NSString **why) {
     return [out copy];
 }
 
-NSDictionary *NRRebuild(NSArray *parts,NSDictionary *expected,NSString **why) {
-    double deadline=Now()+0.032;
+NSDictionary *NRRebuild(NSArray *parts,NSDictionary *expected,BOOL lobby,NSString **why) {
+    double deadline=Now()+(lobby ? 2.0 : 0.032);
     Codec c={0};
     if (!Resolve(&c,why)) return nil;
     Object *objects[3]={0};

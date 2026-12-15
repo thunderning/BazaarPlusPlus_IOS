@@ -1088,6 +1088,11 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
           } catch { result.textContent = "无法重建，请重试"; }
           finally { target.disabled = false; }
         }));
+        if (row.packed) {
+          const play = button("实验播放", null);
+          play.disabled = true;
+          line.append(play, el("span", "", "无法排除联网或自动推进，已禁用。最近播放结果：暂无。"));
+        }
         const raw = row.sizes.reduce((a,b) => a+b, 0);
         box.append(line, el("p", "", (row.newSim ? "PvP 新对象" : "未确认新对象") + " · " + row.source + " · 观察 " + row.window + " ms"),
           el("p", "", "开 / 战 / 收 " + (row.sizes.join(" / ") || "—") + " B · 原始 " + raw + " B · gzip " + row.packed +

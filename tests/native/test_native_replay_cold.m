@@ -1,6 +1,7 @@
 // Link NativeReplayCodec.m without Unity. Exercise the public cold rebuild path
 // through Options and None up to the first Deserialize call. No game data needed.
 #import "NativeReplayCodec.h"
+#import <objc/runtime.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,6 +31,9 @@ static MethodInfo methods[]={
     {&serializer,"Serialize",&bytes,true,{&type,&obj,&opts,&token}},
     {&sequence,".ctor",&unit,false,{&game,&game,&combat}},
 };
+typedef __typeof__(NSProcessInfo.processInfo.systemUptime) Uptime;
+static Uptime setupDelay,clockSeconds;
+static Uptime testUptime(id self,SEL cmd) { (void)self; (void)cmd; return clockSeconds; }
 static bool ready,ctorRan,initError,skipInit,noNone;
 static Object *field;
 static unsigned initializations, reads, noneCalls, decodes;
@@ -86,6 +90,7 @@ Object *Call(const MethodInfo *m,void *target,void **args,BOOL *ok) {
     if (m==&methods[2]) {
         assert(!target && args && args[0]==&config && !field && ok);
         initializations++;
+        clockSeconds+=setupDelay;
         *ok=!initError;
         if (*ok && !skipInit && !ctorRan) {
             ready=true;
@@ -115,12 +120,13 @@ BOOL UnityReadInt32(Object *o,int32_t *v) { (void)o;(void)v;abort(); }
 BOOL UnityUnboxInt32(Object *o,int32_t *v) { (void)o;(void)v;abort(); }
 Object *Get(Object *o,const char *n) { (void)o;(void)n;abort(); }
 
-static NSString *rebuild(void) {
+static NSString *rebuildForScene(BOOL lobby) {
     NSString *why=nil;
     NSData *part=[NSData dataWithBytes:"*" length:1];
-    assert(!NRRebuild(@[part,part,part],@{},&why));
+    assert(!NRRebuild(@[part,part,part],@{},lobby,&why));
     return why;
 }
+static NSString *rebuild(void) { return rebuildForScene(YES); }
 static void resetConfig(bool inited) {
     ready=inited;
     ctorRan=initError=skipInit=noNone=false;
@@ -143,8 +149,19 @@ static void coldThenWarm(bool inited) {
 
 int main(void) {
     @autoreleasepool {
+        Method uptime=class_getInstanceMethod(NSProcessInfo.class,@selector(systemUptime));
+        IMP original=method_setImplementation(uptime,(IMP)(void (*)(void))testUptime);
         coldThenWarm(true);  // Metadata ready, static constructor still pending.
         coldThenWarm(false);
+        setupDelay=2;
+        coldThenWarm(false); // Slow cold Options setup still fits a lobby rebuild.
+        resetConfig(false);
+        assert([rebuildForScene(NO) isEqual:@"解码超时"] && !decodes);
+        setupDelay=3;
+        resetConfig(false);
+        assert([rebuild() isEqual:@"解码超时"] && !decodes);
+        setupDelay=0;
+        method_setImplementation(uptime,original);
         resetConfig(false);
         missing=&config;
         assert([rebuild() isEqual:@"缺少 MessagePackConfig 类"]);
