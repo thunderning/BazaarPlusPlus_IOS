@@ -30,8 +30,8 @@ static MethodInfo methods[]={
     {&serializer,"Serialize",&bytes,true,{&type,&obj,&opts,&token}},
     {&sequence,".ctor",&unit,false,{&game,&game,&combat}},
 };
-static bool ready,initError,skipInit,noNone;
-static Object *field=&options;
+static bool ready,ctorRan,initError,skipInit,noNone;
+static Object *field;
 static unsigned initializations, reads, noneCalls, decodes;
 static ClassInfo *missing;
 static bool initialized(const ClassInfo *k) { return k==&config && ready; }
@@ -71,9 +71,9 @@ ClassInfo *FindClass(const char *ns,const char *name) {
 }
 Object *UnityStaticFieldObject(ClassInfo *k,const char *name) {
     // Mirror UnityRuntime's .cctor guard for this class.
-    if (!initialized(k)) return NULL;
-    assert(!strcmp(name,"Options"));
+    assert(k==&config && !strcmp(name,"Options"));
     reads++;
+    if (!initialized(k)) return NULL;
     return field;
 }
 BOOL UnityIsKind(Object *o,ClassInfo *k) { return o && o->type==k; }
@@ -84,10 +84,14 @@ Object *Call(const MethodInfo *m,void *target,void **args,BOOL *ok) {
         return &boxed;
     }
     if (m==&methods[2]) {
-        assert(!target && args && args[0]==&config && !ready && ok);
+        assert(!target && args && args[0]==&config && !field && ok);
         initializations++;
         *ok=!initError;
-        ready=!skipInit && !initError;
+        if (*ok && !skipInit && !ctorRan) {
+            ready=true;
+            ctorRan=true;
+            field=&options;
+        }
         return NULL;
     }
     if (m==&methods[3]) {
@@ -117,14 +121,31 @@ static NSString *rebuild(void) {
     assert(!NRRebuild(@[part,part,part],@{},&why));
     return why;
 }
+static void resetConfig(bool inited) {
+    ready=inited;
+    ctorRan=initError=skipInit=noNone=false;
+    field=NULL;
+    missing=NULL;
+    initializations=reads=noneCalls=decodes=0;
+}
+
+static void coldThenWarm(bool inited) {
+    resetConfig(inited);
+    NSString *why=rebuild();
+    if (!decodes) fprintf(stderr,"%s inited=%d entryCalls=%u reads=%u\n",
+        why.UTF8String,inited,initializations,reads);
+    assert(ctorRan && field==&options && initializations==1 && reads==2);
+    assert(noneCalls==1 && decodes==1 && [why hasPrefix:@"SpawnMessage"]);
+    missing=&helpers; // Hot path must not even require the helper to be available.
+    assert([rebuild() hasPrefix:@"SpawnMessage"]);
+    assert(initializations==1 && reads==3 && noneCalls==2 && decodes==2);
+}
+
 int main(void) {
     @autoreleasepool {
-        for (unsigned i=1;i<=2;i++) {
-            NSString *why=rebuild();
-            assert(initializations==1 && reads==i && noneCalls==i && decodes==i);
-            assert([why hasPrefix:@"SpawnMessage"]); // intentional stop at the first decode
-        }
-        ready=false;
+        coldThenWarm(true);  // Metadata ready, static constructor still pending.
+        coldThenWarm(false);
+        resetConfig(false);
         missing=&config;
         assert([rebuild() isEqual:@"缺少 MessagePackConfig 类"]);
         missing=&opts;
@@ -132,24 +153,35 @@ int main(void) {
         missing=&token;
         assert([rebuild() isEqual:@"缺少 CancellationToken 类型"]);
         missing=&helpers;
-        assert([rebuild() isEqual:@"MessagePackConfig 初始化入口不可用"]);
-        missing=NULL;
-        assert(initializations==1);
+        NSString *why=rebuild();
+        assert([why hasPrefix:@"MessagePackConfig 初始化入口不可用"]);
+        assert([why containsString:@"inited=0 ran=0 ok=0"]);
+        assert(initializations==0 && !decodes);
+
+        resetConfig(true);
         initError=true;
-        assert([rebuild() isEqual:@"MessagePackConfig 初始化失败"]);
-        initError=false;
+        why=rebuild();
+        assert([why hasPrefix:@"MessagePackConfig 初始化失败"]);
+        assert([why containsString:@"inited=1 ran=1 ok=0"]);
+        assert(initializations==1 && !decodes && !ctorRan);
+        resetConfig(false);
         skipInit=true;
-        assert([rebuild() isEqual:@"MessagePackConfig 初始化失败"]);
-        assert(reads==2 && initializations==3);
-        ready=true;
-        field=NULL;
-        assert([rebuild() isEqual:@"MessagePackConfig.Options 为空或不可读"]);
+        assert([rebuild() containsString:@"inited=0 ran=1 ok=1"]);
+        assert(initializations==1 && reads==2 && !decodes);
+
+        resetConfig(true);
+        ctorRan=true; // RuntimeHelpers can return normally without rerunning .cctor.
+        why=rebuild();
+        assert([why hasPrefix:@"MessagePackConfig.Options 为空或不可读"]);
+        assert([why containsString:@"inited=1 ran=1 ok=1"]);
+        assert(initializations==1 && reads==2 && !noneCalls && !decodes);
+        resetConfig(true);
         field=&none;
         assert([rebuild() isEqual:@"MessagePackConfig.Options 类型不符"]);
         field=&options;
         noNone=true;
         assert([rebuild() isEqual:@"CancellationToken.None 不可用"]);
-        assert(initializations==3 && reads==5 && noneCalls==3 && decodes==2);
-        puts("Cold and warm rebuild reached Deserialize with Options and None. Startup failures stopped safely.");
+        assert(!initializations && reads==2 && noneCalls==1 && !decodes);
+        puts("Pending .cctor with either class flag, warm reuse and guarded failures passed.");
     }
 }

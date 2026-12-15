@@ -59,9 +59,8 @@ typedef struct {
 // minimum length 1024. M29516 reaches the same class initializer as the native
 // export, but runtime_invoke gives Call an exception channel. Never invoke the
 // .cctor directly, initialize other game classes or relax UnityRuntime's guard.
-static BOOL PrepareConfig(ClassInfo *config,NSString **why) {
-    if (unity.class_is_inited(config)) return YES;
-    *why=@"MessagePackConfig 初始化入口不可用";
+static BOOL PrepareConfig(ClassInfo *config,BOOL *ran) {
+    *ran=NO;
     ClassInfo *runtime=SYS("RuntimeType"), *handle=SYS("RuntimeTypeHandle");
     ClassInfo *helpers=CLS("System.Runtime.CompilerServices","RuntimeHelpers");
     if (!handle || !unity.class_is_valuetype(handle)) return NO;
@@ -76,9 +75,9 @@ static BOOL PrepareConfig(ClassInfo *config,NSString **why) {
     void *arg=unity.object_unbox(boxed);
     if (!arg) return NO;
     BOOL ok=NO;
+    *ran=YES; // The helper was invoked. It can return without executing .cctor.
     Call(init,NULL,(void *[]){arg},&ok);
-    *why=@"MessagePackConfig 初始化失败";
-    return ok && unity.class_is_inited(config);
+    return ok;
 }
 
 static BOOL Resolve(Codec *c,NSString **why) {
@@ -87,9 +86,20 @@ static BOOL Resolve(Codec *c,NSString **why) {
     ClassInfo *opts=MP("MessagePackSerializerOptions"), *token=CLS("System.Threading","CancellationToken");
     if (!opts) { *why=@"缺少 MessagePackSerializerOptions 类"; return NO; }
     if (!token) { *why=@"缺少 CancellationToken 类型"; return NO; }
-    if (!PrepareConfig(config,why)) return NO;
+    // Metadata readiness does not establish that the static field was populated.
     c->options=UnityStaticFieldObject(config,"Options");
-    if (!c->options) { *why=@"MessagePackConfig.Options 为空或不可读"; return NO; }
+    if (!c->options) {
+        BOOL ran=NO;
+        BOOL ok=PrepareConfig(config,&ran);
+        if (ok) c->options=UnityStaticFieldObject(config,"Options");
+        if (!c->options) {
+            NSString *reason=!ran ? @"MessagePackConfig 初始化入口不可用" :
+                !ok ? @"MessagePackConfig 初始化失败" : @"MessagePackConfig.Options 为空或不可读";
+            *why=[NSString stringWithFormat:@"%@ (inited=%d ran=%d ok=%d，ran 仅指调用入口)",
+                reason,unity.class_is_inited(config),ran,ok];
+            return NO;
+        }
+    }
     if (!UnityIsKind(c->options,opts)) { *why=@"MessagePackConfig.Options 类型不符"; return NO; }
     // M25275 is a static value getter, independent of guarded static field reads.
     *why=@"CancellationToken.None 不可用";
