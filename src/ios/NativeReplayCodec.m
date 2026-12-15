@@ -1,6 +1,10 @@
 #import "NativeReplayCodec.h"
 #import "NativeReplayStore.h"
+#ifdef __APPLE__
 #import <CommonCrypto/CommonDigest.h>
+#else
+#include <openssl/sha.h>
+#endif
 
 #define CLS(ns,n) FindClass(ns,n)
 #define SYS(n) CLS("System",n)
@@ -51,12 +55,47 @@ typedef struct {
     ClassInfo *stream,*bytes;
 } Codec;
 
+// 13334 only. M60683 derives Options from Standard with compression 2 and
+// minimum length 1024. M29516 reaches the same class initializer as the native
+// export, but runtime_invoke gives Call an exception channel. Never invoke the
+// .cctor directly, initialize other game classes or relax UnityRuntime's guard.
+static BOOL PrepareConfig(ClassInfo *config,NSString **why) {
+    if (unity.class_is_inited(config)) return YES;
+    *why=@"MessagePackConfig 初始化入口不可用";
+    ClassInfo *runtime=SYS("RuntimeType"), *handle=SYS("RuntimeTypeHandle");
+    ClassInfo *helpers=CLS("System.Runtime.CompilerServices","RuntimeHelpers");
+    if (!handle || !unity.class_is_valuetype(handle)) return NO;
+    const MethodInfo *getter=Exact(runtime,"get_TypeHandle",NO,handle,0,NULL);
+    const MethodInfo *init=Exact(helpers,"RunClassConstructor",YES,SYS("Void"),1,&handle);
+    if (!getter || !init) return NO;
+    const Type *type=unity.class_get_type(config);
+    Object *reflected=type ? unity.type_get_object(type) : NULL;
+    if (!Is(reflected,runtime)) return NO;
+    Object *boxed=Call(getter,reflected,NULL,NULL);
+    if (!Is(boxed,handle)) return NO;
+    void *arg=unity.object_unbox(boxed);
+    if (!arg) return NO;
+    BOOL ok=NO;
+    Call(init,NULL,(void *[]){arg},&ok);
+    *why=@"MessagePackConfig 初始化失败";
+    return ok && unity.class_is_inited(config);
+}
+
 static BOOL Resolve(Codec *c,NSString **why) {
-    *why=@"缺少 MessagePackConfig.Options 或 CancellationToken.None";
+    ClassInfo *config=CLS("BazaarGameShared","MessagePackConfig");
+    if (!config) { *why=@"缺少 MessagePackConfig 类"; return NO; }
     ClassInfo *opts=MP("MessagePackSerializerOptions"), *token=CLS("System.Threading","CancellationToken");
-    c->options=UnityStaticFieldObject(CLS("BazaarGameShared","MessagePackConfig"),"Options");
+    if (!opts) { *why=@"缺少 MessagePackSerializerOptions 类"; return NO; }
+    if (!token) { *why=@"缺少 CancellationToken 类型"; return NO; }
+    if (!PrepareConfig(config,why)) return NO;
+    c->options=UnityStaticFieldObject(config,"Options");
+    if (!c->options) { *why=@"MessagePackConfig.Options 为空或不可读"; return NO; }
+    if (!UnityIsKind(c->options,opts)) { *why=@"MessagePackConfig.Options 类型不符"; return NO; }
+    // M25275 is a static value getter, independent of guarded static field reads.
+    *why=@"CancellationToken.None 不可用";
+    if (!unity.class_is_valuetype(token)) return NO;
     c->none=Call(Exact(token,"get_None",YES,token,0,NULL),NULL,NULL,NULL);
-    if (!opts || !UnityIsKind(c->options,opts) || !Is(c->none,token) || !unity.class_is_valuetype(token)) return NO;
+    if (!Is(c->none,token)) return NO;
     *why=@"13334 序列化签名 M130208 / M130212 或构造器不匹配";
     if (!SYS("Byte")) return NO;
     Object *array=unity.array_new(SYS("Byte"),0);
@@ -176,16 +215,20 @@ static NSDictionary *Summary(Object *seq,double deadline,NSString **why) {
         }
         [shape appendBytes:counts length:sizeof counts];
     }
-    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    unsigned char hash[32];
+#ifdef __APPLE__
     CC_SHA256(shape.bytes,(CC_LONG)shape.length,hash);
+#else
+    SHA256(shape.bytes,shape.length,hash);
+#endif
     NSMutableDictionary *d=[@{@"帧":@(frames),@"事件":@(events),@"胜方":win ? @"对方" : @"我方",
         @"卡更新":@(cards),@"双方属性更新":@[@(updates[0]),@(updates[1])]} mutableCopy];
-    d[@"frameDigest"]=[[NSData dataWithBytes:hash length:sizeof hash] base64EncodedStringWithOptions:0];
+    [d setObject:[[NSData dataWithBytes:hash length:sizeof hash] base64EncodedStringWithOptions:0] forKey:@"frameDigest"];
     *why=@"字典或集合不可读";
     for (NSString *key in @[@"CardStats",@"VfxKeys",@"PortraitKeys",@"_vfxMap",@"_portraitMap",@"OpponentHealthThresholdsForGold",@"OpponentHealthThresholdsForXp"]) {
         int n=Count(FIELD(sim,key.UTF8String));
         if (n< -1) return nil;
-        d[key]=@(n);
+        [d setObject:@(n) forKey:key];
     }
     ns="BazaarGameShared.Infra.Messages.GameSimEvents";
     for (int i=0;i<=2;i+=2) {
@@ -209,8 +252,8 @@ static NSDictionary *Summary(Object *seq,double deadline,NSString **why) {
         int a=Count(FIELD(player,"Attributes")), b=Count(FIELD(opponent,"Attributes"));
         int changes=Count(FIELD(g,"Cards"));
         if (a< -1 || b< -1 || changes< -1) return nil;
-        d[i ? @"收场" : @"开场"]=@{@"事件":@(n),@"生成":@(spawn),@"技能装备":@(skills),
-            @"双方属性":@[@(a),@(b)],@"卡更新":@(changes)};
+        [d setObject:@{@"事件":@(n),@"生成":@(spawn),@"技能装备":@(skills),
+            @"双方属性":@[@(a),@(b)],@"卡更新":@(changes)} forKey:i ? @"收场" : @"开场"];
     }
     return d;
 }
@@ -241,7 +284,7 @@ NSDictionary *NRRebuild(NSArray *parts,NSDictionary *expected,NSString **why) {
     Object *objects[3]={0};
     for (int i=0;i<3;i++) {
         if (Now()>deadline) { *why=@"解码超时"; return nil; }
-        objects[i]=Decode(&c,parts[i],i);
+        objects[i]=Decode(&c,[parts objectAtIndex:i],i);
         if (!objects[i]) { *why=[NSString stringWithFormat:@"%s 解码异常或类型错误",slots[i]]; return nil; }
     }
     *why=@"T1380 构造或三段引用错误";
@@ -253,7 +296,7 @@ NSDictionary *NRRebuild(NSArray *parts,NSDictionary *expected,NSString **why) {
     if (![actual isEqual:expected]) { *why=@"帧、事件、胜负、属性或集合摘要不一致"; return nil; }
     for (int i=0;i<3;i++) {
         if (Now()>deadline) { *why=@"重建超时"; return nil; }
-        if (![Encode(&c,objects[i]) isEqual:parts[i]]) {
+        if (![Encode(&c,objects[i]) isEqual:[parts objectAtIndex:i]]) {
             *why=[NSString stringWithFormat:@"%s 重编码字节不一致",slots[i]];
             return nil;
         }
