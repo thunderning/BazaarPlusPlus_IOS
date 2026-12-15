@@ -1,4 +1,5 @@
 #import "NativeReplay.h"
+#import "NativeReplayCleanup.h"
 #import "NativeReplayCodec.h"
 #import "NativeReplayStore.h"
 #import "CombatStatus.h"
@@ -22,19 +23,10 @@ static NSString *Path(NSString *run,NSString *battle,NSString *suffix) {
 static double Now(void) { return NSProcessInfo.processInfo.systemUptime; }
 static NSNumber *MS(double start) { return @(round((Now()-start)*10000)/10); }
 
+static NSString *lastError; // main thread
 void NRPrune(sqlite3 *db) {
-    NSFileManager *fm=NSFileManager.defaultManager;
-    NSString *root=Root();
-    if (!root || !db || ![fm fileExistsAtPath:root]) return;
-    sqlite3_stmt *s=NULL;
-    if (sqlite3_prepare_v2(db,"SELECT 1 FROM runs_v2 WHERE id=?",-1,&s,NULL)!=SQLITE_OK) return;
-    for (NSString *run in [fm contentsOfDirectoryAtPath:root error:nil]) {
-        if (!UUID(run)) continue;
-        if (sqlite3_bind_text(s,1,run.UTF8String,-1,SQLITE_TRANSIENT)==SQLITE_OK && sqlite3_step(s)==SQLITE_DONE)
-            [fm removeItemAtPath:[root stringByAppendingPathComponent:run] error:nil];
-        sqlite3_reset(s);
-    }
-    sqlite3_finalize(s);
+    if (!NRPruneAt(db,Root()))
+        dispatch_async(dispatch_get_main_queue(),^{ lastError=@"部分探针文件清理失败"; });
 }
 
 static NSArray *Records(void) {
@@ -64,9 +56,10 @@ static NSArray *Records(void) {
 // Main thread only. A new PvP history UUID, same board, replaced sim and identical
 // message references at two post-combat samples are required.
 static double until,baseline,start;
-static NSString *runID,*battleID,*lastError;
+static NSString *runID,*battleID;
 static GCHandle board,sim,sequence,segments[3];
-static NSNumber *firstMatch;
+static NSNumber *firstReplay,*firstProcessor,*firstMatch;
+static double rewardAt;
 static BOOL replaced,busy;
 static void Release(GCHandle *h) {
     if (*h) unity.gchandle_free(*h);
@@ -77,7 +70,8 @@ static void Reset(void) {
     Release(&sim);
     Release(&sequence);
     for (int i=0;i<3;i++) Release(&segments[i]);
-    firstMatch=nil;
+    firstReplay=firstProcessor=firstMatch=nil;
+    rewardAt=0;
     replaced=NO;
     baseline=0;
     runID=battleID=nil;
@@ -86,8 +80,9 @@ static void Reset(void) {
 static void Finish(NSString *reason,NSArray<NSData *> *parts,NSDictionary *summary,NSNumber *elapsed) {
     if (!battleID) { Reset(); return; }
     NSString *run=runID,*bid=battleID;
-    NSDictionary *info=@{@"time":@(NSDate.date.timeIntervalSince1970),@"source":sequence ?
-        [NSString stringWithFormat:@"F8129 = F7950 · T1380 · 首次 %@ ms",firstMatch] : @"未确认双来源",@"newSim":@(replaced),@"window":MS(start),
+    NSDictionary *info=@{@"time":@(NSDate.date.timeIntervalSince1970),@"source":
+        [NSString stringWithFormat:@"战后首次 F8129 %@ / F7950 %@ / T1380 同一实例 %@ ms",
+         firstReplay ?: @"—",firstProcessor ?: @"—",firstMatch ?: @"—"],@"newSim":@(replaced),@"window":MS(start),
         @"summary":summary ?: @{},@"encode":elapsed ?: @0,@"reason":reason ?: @"",
         @"sizes":parts ? @[@(parts[0].length),@(parts[1].length),@(parts[2].length)] : @[]};
     Reset();
@@ -155,12 +150,16 @@ void NRObserve(GameFrameSnapshot *f,BOOL interrupted) {
         if (baseline && f.now-baseline>15) Reset();
         return;
     }
-    if (f.changing && Now()-start<=300) return;
+    if (Now()-start>300 || (rewardAt && Now()-rewardAt>2)) {
+        Finish(@"战后观察超时",nil,nil,nil);
+        return;
+    }
+    if (f.changing) return;
     NSString *issue=nil;
     @try {
         BOOL known=NO;
         Object *b=BPPCombatBoard(f.now), *s=BPPBoardSim(b,&known);
-        if (Now()-start>300 || !known || b!=unity.gchandle_get_target(board)) issue=@"棋盘变化或过期";
+        if (!known || b!=unity.gchandle_get_target(board)) issue=@"棋盘变化或不可读";
         else if (!f.isReplay && UnityIsKind(f.appState,FindClass("TheBazaar","PVPCombatState")) && !sequence) {
             if (!replaced && s && (!sim || s!=unity.gchandle_get_target(sim))) {
                 Release(&sim);
@@ -175,14 +174,19 @@ void NRObserve(GameFrameSnapshot *f,BOOL interrupted) {
             if (!UnityFieldBool(f.appState,"<IsReplaying>k__BackingField",&playing) || playing ||
                 !UnityFieldBool(f.appState,"_wasPVPCombat",&pvp) || !pvp) issue=@"非 PvP 或正在重播或状态未知";
             else {
+                if (!rewardAt) rewardAt=Now();
                 Object *seq=UnityFieldObject(f.appState,"_sequence");
                 Object *latest=NRLatest();
+                if (seq && !firstReplay) firstReplay=MS(rewardAt);
+                if (latest && !firstProcessor) firstProcessor=MS(rewardAt);
+                // A late slot may appear while rewards settle. Never follow a replacement.
+                if (!sequence && (!seq || !latest) && Now()-rewardAt<1) return;
                 if (!seq) issue=@"F8129 空";
                 else if (!latest) issue=@"F7950 空或来源不可读";
                 else if (latest!=seq) issue=@"F7950 与 F8129 不同";
                 else if (NRCombat(seq)!=s) issue=@"T1380 三段缺失或 Combat.Data 不同场";
                 else if (!sequence) {
-                    firstMatch=MS(start);
+                    firstMatch=MS(rewardAt);
                     sequence=unity.gchandle_new(seq,false);
                     segments[0]=unity.gchandle_new(UnityFieldObject(seq,"SpawnMessage"),false);
                     segments[1]=unity.gchandle_new(UnityFieldObject(seq,"CombatMessage"),false);
