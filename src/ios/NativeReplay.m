@@ -1,4 +1,7 @@
 #import "NativeReplay.h"
+#import "NativeReplayEngine.h"
+#import "NativeReplayOverlay.h"
+#import "CoreWebHost.h"
 #import "NativeReplayCleanup.h"
 #import "NativeReplayCodec.h"
 #import "NativeReplayStore.h"
@@ -46,6 +49,10 @@ static NSArray *Records(void) {
             id row=bytes ? [NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil] : nil;
             if (![row isKindOfClass:NSDictionary.class] || ![row[@"time"] isKindOfClass:NSNumber.class]) continue;
             NSMutableDictionary *entry=[row mutableCopy];
+            if ([entry[@"packed"] boolValue] && ![fm fileExistsAtPath:Path(run,bid,@".mpack.gz")]) {
+                entry[@"packed"]=@0;
+                entry[@"reason"]=@"本机回放文件缺失";
+            }
             entry[@"run"]=run;
             entry[@"battle"]=bid;
             [rows addObject:entry];
@@ -118,7 +125,7 @@ static void Finish(NSString *reason,NSArray<NSData *> *parts,NSDictionary *summa
 }
 
 void NRBaseline(GameFrameSnapshot *f) {
-    if (!until || battleID || f.now>=until || f.changing || f.isReplay) return;
+    if (NativeReplayPlaybackActive() || !until || battleID || f.now>=until || f.changing || f.isReplay) return;
     Reset();
     Object *b=BPPCombatBoard(f.now);
     BOOL known=NO;
@@ -131,7 +138,7 @@ void NRBaseline(GameFrameSnapshot *f) {
 }
 
 void NRBegin(NSString *run,NSString *bid,GameFrameSnapshot *f) {
-    if (!until || f.now>=until || !UUID(run) || !UUID(bid)) return;
+    if (NativeReplayPlaybackActive() || !until || f.now>=until || !UUID(run) || !UUID(bid)) return;
     if (battleID) Finish(@"另一场战斗",nil,nil,nil);
     runID=run;
     battleID=bid;
@@ -153,6 +160,7 @@ static BOOL LobbyForRebuild(void) {
 }
 
 void NRObserve(GameFrameSnapshot *f,BOOL interrupted) {
+    if (NativeReplayPlaybackActive()) return;
     observedFrame=f;
     NRMenuObserve(&menuSamples,f.now,[f.activeScene isEqual:@"MainMenuScene"] && LobbyForRebuild());
     if (!until) return;
@@ -248,11 +256,207 @@ static NSString *DenialText(NRDenial reason) {
     return [NSString stringWithUTF8String:NRDenialMessage(reason)];
 }
 
+static NRSession playback;
+static NRReplayOverlay *overlay;
+static NSDictionary *focus;
+static NSString *lastPlay,*playError;
+static unsigned long generation;
+static double attempt;
+static NRMenuSamples returned;
+static NSMutableArray<NSString *> *timings;
+static dispatch_queue_t logQueue;
+
+BOOL NativeReplayPlaybackActive(void) { return NRGuarded(&playback); }
+
+static NSString *Stage(NRPhase phase) {
+    static NSString *const names[]={@"空闲",@"验读",@"加载游戏",@"过渡场景",@"等待服务",@"建板",@"初始化服务",
+        @"等待棋盘",@"激活场景",@"加载收尾",@"开场注入",@"恢复棋盘",@"我方技能",@"对方技能",@"通知序列",
+        @"进入回放",@"对手皮肤",@"对手立绘",@"绑定血条",@"展示预热",@"启动播放",@"播放中",@"播放结束",@"返回大厅",@"返回超时"};
+    return names[phase];
+}
+
+// Only fixed local labels, numeric durations and codec diagnostics. No file
+// contents, exception descriptions, player names, paths or row identifiers.
+static void Note(NSString *message) {
+    double now=Now();
+    NSString *line=[NSString stringWithFormat:@"%.0f %@ %.0fms 总计%.0fms %@\n",
+        NSDate.date.timeIntervalSince1970,Stage(playback.phase),(now-playback.entered)*1000,(now-attempt)*1000,message];
+    if (!logQueue) return;
+    dispatch_async(logQueue,^{
+        NSURL *cache=[NSFileManager.defaultManager URLForDirectory:NSCachesDirectory
+            inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
+        NSURL *log=[cache URLByAppendingPathComponent:@"BPPNativeReplayPlay.log"];
+        if (!log) return;
+        FILE *fp=fopen(log.fileSystemRepresentation,"a");
+        if (!fp) return;
+        if (!fseek(fp,0,SEEK_END) && ftell(fp)>=128*1024) fp=freopen(log.fileSystemRepresentation,"w",fp);
+        if (fp) { fputs(line.UTF8String,fp); fclose(fp); }
+    });
+}
+static void StageTime(NSString *result) {
+    if (timings.count>=40) [timings removeObjectAtIndex:25];
+    [timings addObject:[NSString stringWithFormat:@"%@ %.0fms",Stage(playback.phase),(Now()-playback.entered)*1000]];
+    Note(result);
+}
+static void Advance(NRPhase next) {
+    StageTime(@"完成");
+    NRMove(&playback,next,Now());
+    [overlay showPhase:next label:Stage(next)];
+}
+static void StopPlayback(NSString *error) {
+    if (!NRGuarded(&playback) || playback.phase>=NRReturning) return;
+    playError=error ? [NSString stringWithFormat:@"%@ · %@",Stage(playback.phase),error] : nil;
+    StageTime(error ?: @"退出");
+    if (!NRStop(&playback,Now())) return;
+    returned=(NRMenuSamples){0};
+    [overlay removeFromSuperview];
+    overlay=nil;
+    @try { BPPCombatExperiment(NO); }
+    @catch (__unused NSException *exception) { Note(@"恢复速度异常"); }
+    @try { NSString *path=NREngineExit(error!=nil); [timings addObject:path]; Note(path); }
+    @catch (__unused NSException *exception) { Note(@"退出异常"); }
+    NREngineRelease();
+}
+static void ReplayAgain(void) {
+    if (!NRCanReplay(&playback)) return;
+    Advance(NRStarting);
+    @try {
+        if (!NREngineReplay()) StopPlayback(@"重播失败");
+    } @catch (__unused NSException *exception) { StopPlayback(@"重播异常"); }
+}
+void NRPlaybackTick(GameFrameSnapshot *frame) {
+    if (!NativeReplayPlaybackActive()) return;
+    double now=Now();
+    observedFrame=frame;
+    NRMenuObserve(&menuSamples,now,[frame.activeScene isEqual:@"MainMenuScene"] && LobbyForRebuild());
+    @try {
+        if (playback.phase>=NRReturning) {
+            BOOL lobby=!frame.isFallbackTick && !frame.changing && !frame.inGameScene &&
+                [frame.activeScene isEqual:@"MainMenuScene"] && !frame.isReplay && !frame.isInCombat &&
+                UIApplication.sharedApplication.applicationState==UIApplicationStateActive && BindUnity() && NREngineLobby();
+            NRMenuObserve(&returned,now,lobby);
+            BOOL stable=NRMenuStable(&returned,now);
+            if (stable) StageTime(@"大厅稳定");
+            BOOL timeout=NRExpired(&playback,now);
+            if (NRRecover(&playback,now,stable)) {
+                lastPlay=[NSString stringWithFormat:@"%@ · %@",playError ?: @"已退出",[timings componentsJoinedByString:@"，"]];
+                [[CoreWebHost sharedHost] openReplayProbe:focus];
+            } else if (timeout) {
+                lastPlay=@"返回大厅超时，请重启游戏";
+                Note(lastPlay);
+                for (UIWindowScene *scene in UIApplication.sharedApplication.connectedScenes) {
+                    if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState!=UISceneActivationStateForegroundActive) continue;
+                    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"回放未能安全退出"
+                        message:@"请关闭后台游戏并重新启动。历史采录已暂停。" preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+                    [scene.keyWindow.rootViewController presentViewController:alert animated:YES completion:nil];
+                    break;
+                }
+            }
+            return;
+        }
+        if (NRExpired(&playback,now)) { StopPlayback(@"等待超时"); return; }
+        if (playback.phase==NRReading || frame.isFallbackTick || !BindUnity()) return;
+        if (overlay && overlay.superview.subviews.lastObject!=overlay)
+            [overlay.superview bringSubviewToFront:overlay];
+        if (playback.phase==NRLoadGame) {
+            NRDenial gate=PlayGate(YES,YES,NO);
+            // A cold decode can span the 500 ms freshness window. Require
+            // another stable sample interval before the first scene mutation.
+            if (gate==NRUnstable && !frame.changing && !NRMenuStable(&menuSamples,now)) return;
+            if (gate!=NRAllowed) { StopPlayback(DenialText(gate)); return; }
+            BPPCombatExperiment(YES);
+        }
+        NSString *failure=nil;
+        NRPhase next=NREngineTick(playback.phase,now-playback.entered,&failure);
+        if (failure) StopPlayback(failure);
+        else if (next!=playback.phase) Advance(next);
+    } @catch (__unused NSException *exception) { StopPlayback(@"游戏接口异常"); }
+}
+
+static NSArray *ReadParts(NSString *run,NSString *bid,NSDictionary **expected) {
+    NRParts p;
+    void *raw=NRLoad(Path(run,bid,@".mpack.gz").fileSystemRepresentation,bid.UTF8String,&p);
+    if (!raw) return nil;
+    NSMutableArray *parts=nil;
+    @try {
+        if (p.size[0]<=65536) {
+            id meta=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:p.data[0] length:p.size[0]]
+                options:0 error:nil];
+            if ([meta isKindOfClass:NSDictionary.class] && [meta[@"summary"] isKindOfClass:NSDictionary.class]) {
+                *expected=meta[@"summary"];
+                parts=[NSMutableArray array];
+                for (int i=1;i<=3;i++) [parts addObject:[NSData dataWithBytes:p.data[i] length:p.size[i]]];
+            }
+        }
+    } @catch (__unused NSException *exception) { parts=nil; }
+    @finally { free(raw); }
+    return parts;
+}
+
+static void StartPlayback(NSDictionary *r,BOOL supported,dispatch_queue_t queue,void (^reply)(id,NSString *)) {
+    double begin=Now();
+    NSString *run=r[@"run"],*bid=r[@"battle"];
+    BOOL row=UUID(run) && UUID(bid);
+    NRDenial gate=PlayGate(supported,row,busy || checking || NativeReplayPlaybackActive());
+    if (gate!=NRAllowed || !NRStart(&playback,begin)) {
+        NSString *reason=DenialText(gate==NRAllowed ? NRBusy : gate);
+        if (row && !NativeReplayPlaybackActive()) {
+            focus=@{@"run":run,@"battle":bid};
+            lastPlay=reason;
+        }
+        unsigned ms=(unsigned)((Now()-begin)*1000);
+        dispatch_async(queue,^{
+            NSURL *cache=[NSFileManager.defaultManager URLForDirectory:NSCachesDirectory
+                inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
+            NRLogDenial([cache URLByAppendingPathComponent:@"BPPNativeReplayPlay.log"].fileSystemRepresentation,gate,ms,ms);
+        });
+        reply(@{@"started":@NO,@"reason":reason},nil);
+        return;
+    }
+    logQueue=queue;
+    unsigned long serial=++generation;
+    NSNumber *position=[r[@"position"] isKindOfClass:NSNumber.class] ? r[@"position"] : @0;
+    focus=@{@"run":run,@"battle":bid,@"position":position};
+    playError=nil;
+    lastPlay=@"准备中";
+    attempt=begin;
+    timings=[NSMutableArray array];
+    [timings addObject:[NSString stringWithFormat:@"门控 %@ms",MS(begin)]];
+    Note(@"门控通过");
+    Reset();
+    reply(@{@"started":@YES},nil);
+    [[CoreWebHost sharedHost] closeAll];
+    overlay=[NRReplayOverlay installWithExit:^{ StopPlayback(nil); } replay:^{ ReplayAgain(); }];
+    if (!overlay) { StopPlayback(@"浮层不可用"); return; }
+    [overlay showPhase:NRReading label:Stage(NRReading)];
+    dispatch_async(queue,^{
+        NSDictionary *expected=nil;
+        NSArray *parts=ReadParts(run,bid,&expected);
+        dispatch_async(dispatch_get_main_queue(),^{
+            if (serial!=generation || playback.phase!=NRReading) return;
+            @try {
+                NRDenial recheck=PlayGate(supported,parts.count==3,NO);
+                if (recheck!=NRAllowed) { StopPlayback(DenialText(recheck)); return; }
+                Note(@"校验通过");
+                Object *sequence=NULL;
+                NSString *why=nil;
+                double decode=Now();
+                if (!NRDecodeSequence(parts,expected,YES,&why,&sequence)) { StopPlayback(why ?: @"解码失败"); return; }
+                [timings addObject:[NSString stringWithFormat:@"解码 %@ms",MS(decode)]];
+                Note(timings.lastObject);
+                if (!NREnginePrepare(sequence)) { StopPlayback(@"原生服务、棋盘引用或回放泛型不可用"); return; }
+                Advance(NRLoadGame);
+            } @catch (__unused NSException *exception) { StopPlayback(@"验读或重建异常"); }
+        });
+    });
+}
+
 static void CheckPlay(NSDictionary *request,BOOL supported,dispatch_queue_t queue,void (^reply)(id,NSString *)) {
     double start=Now();
     NSString *run=request[@"run"],*battle=request[@"battle"];
     BOOL valid=UUID(run) && UUID(battle);
-    BOOL owner=!checking && !busy;
+    BOOL owner=!checking && !busy && !NativeReplayPlaybackActive();
     if (owner) checking=YES;
     NRDenial initial=PlayGate(supported,valid,!owner);
     unsigned gateMS=(unsigned)((Now()-start)*1000);
@@ -272,14 +476,14 @@ static void CheckPlay(NSDictionary *request,BOOL supported,dispatch_queue_t queu
                     if (valid) {
                         lastCheckedRun=[run copy];
                         lastCheckedBattle=[battle copy];
-                        lastCheckResult=reason;
+                        lastCheckResult=result==NRAllowed ? @"可以播放" : reason;
                     }
                 }
-                reply(@{@"reason":reason},nil);
+                reply(@{@"allowed":@(result==NRAllowed),@"reason":reason},nil);
             });
         });
     };
-    if (initial!=NRUnsafeExit) {
+    if (initial!=NRAllowed) {
         finish(initial);
         return;
     }
@@ -293,11 +497,16 @@ static void CheckPlay(NSDictionary *request,BOOL supported,dispatch_queue_t queu
 
 BOOL NRRequest(NSDictionary *r,BOOL supported,dispatch_queue_t queue,void (^reply)(id,NSString *)) {
     NSString *action=r[@"action"];
+    if ([action isEqual:@"nativePlay"]) {
+        StartPlayback(r,supported,queue,reply);
+        return YES;
+    }
     if ([action isEqual:@"nativePlayCheck"]) {
         CheckPlay(r,supported,queue,reply);
         return YES;
     }
     if (![@[@"nativeStatus",@"nativeStart",@"nativeStop",@"nativeRead"] containsObject:action]) return NO;
+    if (NativeReplayPlaybackActive()) { reply(nil,@"正在播放或返回大厅"); return YES; }
     disk=queue;
     if ([action isEqual:@"nativeStart"] && supported && !until) {
         until=Now()+21600;
@@ -315,11 +524,13 @@ BOOL NRRequest(NSDictionary *r,BOOL supported,dispatch_queue_t queue,void (^repl
                 for (NSMutableDictionary *row in rows) {
                     if (!reason && [row[@"packed"] isKindOfClass:NSNumber.class] && [row[@"packed"] boolValue])
                         reason=DenialText(PlayGate(supported,YES,busy || checking));
+                    if ([row[@"run"] isEqual:focus[@"run"]] && [row[@"battle"] isEqual:focus[@"battle"]])
+                        row[@"lastPlay"]=lastPlay;
                     if ([row[@"run"] isEqual:lastCheckedRun] && [row[@"battle"] isEqual:lastCheckedBattle])
                         row[@"lastCheck"]=lastCheckResult;
                 }
                 reply(@{@"supported":@(supported),@"active":@(until>Now()),@"rows":rows,
-                        @"playReason":reason ?: @"",@"error":lastError ?: @""},nil);
+                        @"playAllowed":@(reason && !reason.length),@"playReason":reason ?: @"",@"error":lastError ?: @""},nil);
             });
         });
         return YES;
@@ -330,26 +541,18 @@ BOOL NRRequest(NSDictionary *r,BOOL supported,dispatch_queue_t queue,void (^repl
     busy=YES;
     dispatch_async(queue,^{
         double t=Now();
-        NRParts p;
-        void *raw=NRLoad(Path(run,bid,@".mpack.gz").fileSystemRepresentation,bid.UTF8String,&p);
-        NSDictionary *meta=nil;
-        NSMutableArray *parts=[NSMutableArray array];
-        if (raw && p.size[0]<=65536) {
-            meta=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:p.data[0] length:p.size[0]]
-                options:0 error:nil];
-            for (int i=1;i<=3;i++) [parts addObject:[NSData dataWithBytes:p.data[i] length:p.size[i]]];
-        }
-        free(raw);
+        NSDictionary *expected=nil;
+        NSArray *parts=ReadParts(run,bid,&expected);
         NSNumber *read=MS(t);
         dispatch_async(dispatch_get_main_queue(),^{
             double begin=Now();
             NSString *why=@"文件缺失、头、场次、gzip 或 SHA256 校验失败";
             NSDictionary *actual=nil;
             @try {
-                if ([meta isKindOfClass:NSDictionary.class] && [meta[@"summary"] isKindOfClass:NSDictionary.class]) {
+                if (expected && parts.count==3) {
                     why=@"Unity 主线程未就绪";
                     if (NSThread.isMainThread && BindUnity() && unity.thread_current())
-                        actual=NRRebuild(parts,meta[@"summary"],lobby && LobbyForRebuild(),&why);
+                        actual=NRRebuild(parts,expected,lobby && LobbyForRebuild(),&why);
                 }
             } @catch (__unused NSException *e) { why=@"重建异常"; }
             busy=NO;

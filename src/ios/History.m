@@ -735,6 +735,10 @@ static BPPProbeCode ProfileCandidate(NSData *key) {
 }
 
 void BPPHistoryTick(GameFrameSnapshot *frame) {
+    if (NativeReplayPlaybackActive()) {
+        NRPlaybackTick(frame);
+        return;
+    }
     RecordHistory(frame);
     if (!frame.isLowFreq || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (frame.now >= nextMaintenance) {

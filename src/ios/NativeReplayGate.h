@@ -11,11 +11,10 @@ typedef struct {
     NRFlag transition, combat, resume, sync, waiting;
 } NRPlayFacts;
 
-// Every result is a refusal. This build has no path that authorizes scene changes.
 typedef enum {
     NRVersion, NRInvalidRow, NRBusy, NRStale, NRNotMenu, NRUnstable, NRReplay, NRInRun,
     NRUnavailable, NRState, NRUnknownTransition, NRUnknownCombat, NRResume, NRUnknownResume,
-    NRSync, NRUnknownSync, NRWaiting, NRUnknownWaiting, NRUnsafeExit, NRException
+    NRSync, NRUnknownSync, NRWaiting, NRUnknownWaiting, NRException, NRAllowed
 } NRDenial;
 
 NRDenial NRPlayRejection(NRPlayFacts facts);
@@ -27,3 +26,20 @@ bool NRLogDenial(const char *path, NRDenial reason, unsigned gateMS, unsigned to
 // Main thread only. Re-reads live Unity state after frame checks.
 NRDenial NRCheckLobby(NRPlayFacts frame);
 #endif
+
+typedef enum {
+    NRIdle, NRReading, NRLoadGame, NRLoadScreen, NRManagers, NRBoard, NRInit,
+    NRReady, NRActivate, NRFade, NRInject, NROpening, NRPlayerSkills, NROpponentSkills,
+    NRPublish, NRPush, NRSkin, NRPortrait, NRHealth, NRPresent, NRStarting, NRPlaying, NRFinished,
+    NRReturning, NRStranded
+} NRPhase;
+typedef struct { NRPhase phase; double entered,deadline; } NRSession;
+bool NRGuarded(const NRSession *s);
+bool NRStart(NRSession *s,double now);
+void NRMove(NRSession *s,NRPhase phase,double now);
+bool NRExpired(const NRSession *s,double now);
+bool NRCanReplay(const NRSession *s);
+bool NRStop(NRSession *s,double now);
+bool NRRecover(NRSession *s,double now,bool stableMenu);
+typedef struct { bool replay,exit,clock; } NRControls;
+NRControls NRPlaybackControls(NRPhase phase,bool combatActive);

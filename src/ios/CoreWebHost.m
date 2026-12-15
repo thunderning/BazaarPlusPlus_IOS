@@ -132,6 +132,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 @property(nonatomic) BOOL catalogOpening;
 @property(nonatomic) BOOL tenWinReady;
 @property(nonatomic) BOOL historyOpening;
+@property(nonatomic,copy) NSDictionary *replayFocus;
 @property(nonatomic) NSUInteger historyGeneration;
 @property(nonatomic) NSUInteger historyTooltipGeneration;
 @property(nonatomic) BOOL tenWinOpening;
@@ -555,6 +556,11 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     else if (self.activePanel == BPPHostPanelHistory) [self invokeOpenHistory];
 }
 
+- (void)openReplayProbe:(NSDictionary *)focus {
+    self.replayFocus=focus;
+    [self openHistory];
+}
+
 - (void)openHistory {
     if (!self.window || self.isAnyPanelVisible) return;
     self.activePanel = BPPHostPanelHistory;
@@ -584,8 +590,8 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     NSUInteger generation = self.historyGeneration;
     // WebKit must be able to draw behind the opaque cover while awaiting animation frames.
     [self revealPanelWebView];
-    [self.webView callAsyncJavaScript:@"await globalThis.openHistory({ nativeClose: true });"
-        arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+    [self.webView callAsyncJavaScript:@"await globalThis.openHistory({ nativeClose: true, replayFocus });"
+        arguments:@{@"replayFocus":self.replayFocus ?: NSNull.null} inFrame:nil inContentWorld:WKContentWorld.pageWorld
         completionHandler:^(id value, NSError *error) {
             if (self.historyGeneration != generation) return;
             if (error) {
@@ -593,6 +599,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
                                              error:error fallbackStatus:nil];
                 return;
             }
+            self.replayFocus = nil;
             self.panelRetryCount = 0;
             [UIView performWithoutAnimation:^{
                 self.loadingCover.contentVisible = YES;

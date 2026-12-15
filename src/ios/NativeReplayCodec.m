@@ -288,6 +288,10 @@ NSArray *NREncode(Object *seq,NSDictionary **summary,NSString **why) {
 }
 
 NSDictionary *NRRebuild(NSArray *parts,NSDictionary *expected,BOOL lobby,NSString **why) {
+    return NRDecodeSequence(parts,expected,lobby,why,NULL);
+}
+
+NSDictionary *NRDecodeSequence(NSArray *parts,NSDictionary *expected,BOOL lobby,NSString **why,Object **output) {
     double deadline=Now()+(lobby ? 2.0 : 0.032);
     Codec c={0};
     if (!Resolve(&c,why)) return nil;
@@ -312,5 +316,6 @@ NSDictionary *NRRebuild(NSArray *parts,NSDictionary *expected,BOOL lobby,NSStrin
         }
     }
     if (Now()>deadline) { *why=@"重建超时"; return nil; }
+    if (output) *output=seq;
     return actual;
 }

@@ -9,8 +9,7 @@ int main(void) {
     NRPlayFacts f={.supported=true,.validRow=true,.fresh=true,.menu=true,.stable=true,
         .emptyState=true,.runtime=true,.transition=NRNo,.combat=NRNo,.resume=NRNo,
         .sync=NRNo,.waiting=NRNo};
-    // Even a clean lobby cannot authorize the unisolated exit command.
-    assert(NRPlayRejection(f)==NRUnsafeExit);
+    assert(NRPlayRejection(f)==NRAllowed);
 #define CHECK(field,value,reason) do { NRPlayFacts copy=f; copy.field=value; \
     assert(NRPlayRejection(copy)==reason); } while(0)
     CHECK(supported,false,NRVersion);
@@ -51,15 +50,45 @@ int main(void) {
     assert(mkdtemp(dir) && !chdir(dir));
     assert(!NRLogDenial(NULL,NRBusy,0,0));
     assert(NRLogDenial("private-account-placeholder",NRResume,12,31));
-    assert(NRLogDenial("private-account-placeholder",NRUnsafeExit,4,9));
+    assert(NRLogDenial("private-account-placeholder",NRAllowed,4,9));
     FILE *log=fopen("private-account-placeholder","r");
     char line[256]; long long stamp; int end=0;
     assert(log && fgets(line,sizeof line,log));
     assert(sscanf(line,"%lld gate=resume gate_ms=12 total_ms=31 exit=refused%n",&stamp,&end)==1 && end>0 && !strcmp(line+end,"\n"));
     assert(!strstr(line,"private") && strstr(line,"gate=resume gate_ms=12 total_ms=31 exit=refused\n"));
-    assert(fgets(line,sizeof line,log) && strstr(line,"gate=unsafe_exit "));
+    assert(fgets(line,sizeof line,log) && strstr(line,"gate=ready "));
     assert(!fgets(line,sizeof line,log));
     fclose(log);
     assert(!unlink("private-account-placeholder") && !chdir("/") && !rmdir(dir));
-    puts("Playback rejection branches passed");
+    NRSession session={0};
+    assert(!NRGuarded(&session) && !NRStop(&session,1));
+    assert(NRStart(&session,1) && !NRStart(&session,2));
+    assert(NRGuarded(&session) && !NRCanReplay(&session));
+    assert(!NRExpired(&session,30) && NRExpired(&session,31));
+    assert(NRStop(&session,31) && !NRStop(&session,32));
+    assert(!NRRecover(&session,32,false) && NRRecover(&session,33,true));
+    assert(NRStart(&session,35));
+    NRMove(&session,NRLoadGame,36);
+    assert(NRExpired(&session,96) && NRStop(&session,96));
+    assert(!NRRecover(&session,156,false) && session.phase==NRStranded);
+    assert(NRGuarded(&session) && !NRStart(&session,157));
+    assert(NRRecover(&session,158,true) && !NRGuarded(&session));
+    assert(NRStart(&session,159));
+    NRMove(&session,NRPlaying,160);
+    assert(!NRCanReplay(&session) && !NRExpired(&session,999));
+    NRMove(&session,NRFinished,999);
+    assert(NRCanReplay(&session));
+    NRMove(&session,NRStarting,1000);
+    assert(!NRCanReplay(&session) && NRExpired(&session,1030));
+    assert(NRStop(&session,1030) && NRRecover(&session,1032,true));
+    for (int phase=NRIdle;phase<=NRStranded;phase++) {
+        NRMove(&session,(NRPhase)phase,0);
+        NRControls controls=NRPlaybackControls(session.phase,true);
+        assert(controls.replay==(phase==NRFinished));
+        assert(controls.exit==(phase>NRIdle && phase<NRReturning));
+        assert(controls.clock==(phase==NRPlaying));
+        assert(!NRPlaybackControls(session.phase,false).clock);
+        assert(NRGuarded(&session)==(phase!=NRIdle));
+    }
+    puts("Playback gate, isolation, controls and recovery passed");
 }

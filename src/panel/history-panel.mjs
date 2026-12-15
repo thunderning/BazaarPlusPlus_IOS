@@ -1056,7 +1056,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     } catch { stop("事件绘制失败 [J-render]"); }
   }
 
-  async function nativeProbe(select, action = "nativeStatus") {
+  async function nativeProbe(select, action = "nativeStatus", focus) {
     const token = switchSection("原生回放探针");
     const box = el("section", "history-services");
     const top = el("div", "history-service-line");
@@ -1065,7 +1065,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     box.append(top, status);
     content.replaceChildren(box);
     try {
-      const { active, supported, rows, error, playReason } = await request({ action });
+      const { active, supported, rows, error, playReason, playAllowed } = await request({ action });
       if (generation !== token) return;
       status.textContent = !supported ? "仅支持 1.0.10 (13334)" :
         (active ? "已开启 · 最多 6 小时，重启关闭" : "已关闭") + " · " + rows.length + " 场 " + error;
@@ -1073,7 +1073,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       const controls = el("div", "history-service-line");
       controls.append(button(active ? "关闭探针" : "开启探针", () => nativeProbe(select, active ? "nativeStop" : "nativeStart")),
         button("刷新", () => nativeProbe(select)));
-      box.append(controls, el("p", "", "PvP 前开启，战后停留片刻。仅本机保存完整三段消息，可能含玩家信息，删局清理。仅校验，不播放。摘要中 -1 表示空引用。"));
+      box.append(controls, el("p", "", "PvP 前开启，战后停留片刻。仅本机保存完整三段消息，可能含玩家信息，删局清理。实验播放可能卡住，需重启游戏。摘要中 -1 表示空引用。"));
       for (const row of rows) {
         const line = el("div", "history-service-line");
         line.append(el("h3", "", new Date(row.time * 1000).toLocaleString() + " · " + row.battle.slice(0, 8)));
@@ -1089,9 +1089,29 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
           finally { target.disabled = false; }
         }));
         if (row.packed) {
-          const play = button("实验播放", null);
-          play.disabled = true;
-          const reason = el("span", "", "已禁用 · " + (playReason || "播放条件未知"));
+          const reason = el("span", "", playAllowed === true ? "" : "已禁用 · " + (playReason || "播放条件未知"));
+          const play = button("实验播放", async () => {
+            play.disabled = true;
+            reason.textContent = "正在复核…";
+            try {
+              const answer = await request({action:"nativePlay", run:row.run, battle:row.battle,
+                position:line.getBoundingClientRect().top});
+              if (generation !== token) return;
+              reason.textContent = answer.started ? "正在准备回放…" : "已禁用 · " + (answer.reason || "请刷新后重试");
+            } catch { reason.textContent = "启动失败，请刷新后重试"; }
+          });
+          play.disabled = playAllowed !== true;
+          if (focus?.run === row.run && focus.battle === row.battle) {
+            line.dataset.replayFocus = "true";
+            requestAnimationFrame(() => {
+              if (generation !== token || !line.isConnected) return;
+              line.scrollIntoView({block:"center"});
+              const y = Number(focus.position);
+              let parent = line.parentElement;
+              while (parent && parent !== root && parent.scrollHeight <= parent.clientHeight) parent = parent.parentElement;
+              if (parent && y > 0 && y < innerHeight - 44) parent.scrollTop += line.getBoundingClientRect().top - y;
+            });
+          }
           const recent = el("span", "", "最近检查 · " + (row.lastCheck || "暂无"));
           const check = button("检查播放条件", async () => {
             check.disabled = true;
@@ -1099,13 +1119,14 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
             try {
               const answer = await request({ action:"nativePlayCheck", run:row.run, battle:row.battle });
               if (generation !== token) return;
-              reason.textContent = "已禁用";
-              recent.textContent = "最近检查 · " + (answer.reason || "播放条件未知");
+              play.disabled = answer.allowed !== true;
+              reason.textContent = play.disabled ? "已禁用 · " + (answer.reason || "播放条件未知") : "";
+              recent.textContent = "最近检查 · " + (answer.reason || (answer.allowed === true ? "可以播放" : "播放条件未知"));
             } catch {
               recent.textContent = "检查失败，请刷新后重试";
             } finally { check.disabled = false; }
           });
-          line.append(play, check, reason, recent, el("span", "", "最近播放结果 · 暂无"));
+          line.append(play, check, reason, recent, el("span", "", "最近播放结果 · " + (row.lastPlay || "暂无")));
         }
         const raw = row.sizes.reduce((a,b) => a+b, 0);
         box.append(line, el("p", "", (row.newSim ? "PvP 新对象" : "未确认新对象") + " · " + row.source + " · 观察 " + row.window + " ms"),
@@ -1334,7 +1355,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     }
   }
 
-  async function open() {
+  async function open(replayFocus) {
     // WebKit may open a fresh panel before the previous hide callback arrives.
     if (closeEvents) hide();
     root.classList.remove("write-failed");
@@ -1346,7 +1367,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const select = el("select", "plate");
     select.setAttribute("aria-label", "英雄筛选");
     select.onchange = () => archive(select);
-    await archive(select, 0, true);
+    if (replayFocus?.battle) await nativeProbe(select, "nativeStatus", replayFocus);
+    else await archive(select, 0, true);
   }
 
   function hide() {

@@ -113,6 +113,8 @@ static NSString *FormatElapsedMs(double ms) {
 @end
 
 static CombatStatusController *combatController;
+static BOOL experiment, previousEnabled;
+static float previousSpeed;
 
 static CombatStatusController *SharedController(void) {
     if (!combatController) combatController = [CombatStatusController new];
@@ -410,7 +412,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     if (!_enabled || !_isCombatPlaybackActive || _isPaused) return;
     float desired = _speedMultiplier;
     if (fabsf(desired - 1.0f) <= 0.001f) return;
-    if (!isfinite(speed) || speed > 1.0001f || fabsf(speed - desired) <= 0.001f) return;
+    if (!isfinite(speed) || (!experiment && speed > 1.0001f) || fabsf(speed - desired) <= 0.001f) return;
     int32_t fbState = [self readFinalBlowState];
     if (fbState != 0 && fbState != 5) return;
 
@@ -461,7 +463,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     if (!UnityUnboxFloat(UnityStaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed)) return;
 
     float desired = _speedMultiplier;
-    if (simSpeed <= 1.0001f && fabsf(simSpeed - desired) > 0.001f) {
+    if ((experiment || simSpeed <= 1.0001f) && fabsf(simSpeed - desired) > 0.001f) {
         [self broadcastSpeed:desired now:now];
         return;
     }
@@ -745,7 +747,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 }
 
 - (void)publishStateIfVisibleChanged:(BOOL)hiddenByHud {
-    BOOL visible = _lastEligible && !hiddenByHud && _hasVaultRect;
+    BOOL visible = !experiment && _lastEligible && !hiddenByHud && _hasVaultRect;
     BOOL active = _isCombatPlaybackActive;
     BOOL paused = _isPaused;
     BOOL canToggle = active && (_gsmHandle != 0);
@@ -874,7 +876,7 @@ void BPPCombatStatusCycleSpeed(void) {
         }
     }
     ctrl.speedMultiplier = SpeedSteps[(idx + 1) % count];
-    [NSUserDefaults.standardUserDefaults setFloat:ctrl.speedMultiplier forKey:CombatSpeedPreference];
+    if (!experiment) [NSUserDefaults.standardUserDefaults setFloat:ctrl.speedMultiplier forKey:CombatSpeedPreference];
     if (ctrl.isCombatPlaybackActive && !ctrl.isPaused) {
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
         int32_t fbState = [ctrl readFinalBlowState];
@@ -915,4 +917,27 @@ void BPPCombatStatusTick(BOOL background, BOOL hasPopup, BOOL inspecting, BOOL c
 
 Object *BPPCombatBoard(NSTimeInterval now) {
     return [SharedController() resolveBoardManager:now];
+}
+
+Object *BPPCombatGameService(NSTimeInterval now) {
+    return [SharedController() resolveGameServiceManager:now];
+}
+
+void BPPCombatExperiment(BOOL active) {
+    if (experiment==active) return;
+    CombatStatusController *ctrl=SharedController();
+    experiment=active;
+    if (active) {
+        previousEnabled=ctrl.enabled;
+        previousSpeed=ctrl.speedMultiplier;
+        ctrl.enabled=YES;
+        ctrl.speedMultiplier=1.0f;
+    } else {
+        double now=NSProcessInfo.processInfo.systemUptime;
+        [ctrl resetPlayback:now];
+        [ctrl broadcastSpeed:1.0f now:now];
+        ctrl.enabled=previousEnabled;
+        ctrl.speedMultiplier=previousSpeed;
+        [ctrl publishStateIfVisibleChanged:YES];
+    }
 }

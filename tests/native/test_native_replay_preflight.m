@@ -66,7 +66,7 @@ int main(void) {
         current=&run;
         assert(NRCheckLobby(f)==NRInRun);
         current=&empty;
-        assert(NRCheckLobby(f)==NRUnsafeExit);
+        assert(NRCheckLobby(f)==NRAllowed);
         transition=true;
         assert(NRCheckLobby(f)==NRUnstable);
         transition=false;

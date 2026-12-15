@@ -26,12 +26,16 @@ try {
           if (text === undefined) throw Error("unavailable");
           return text;
         }
+        if (action === "nativePlay") {
+          window.playRequests = [...(window.playRequests || []), arguments[0]];
+          return {started:true};
+        }
         if (action === "nativePlayCheck") {
           if (arguments[0].run !== "R" || arguments[0].battle !== "B0") throw Error("wrong row");
           return {reason:"有可继续的暂存对局"};
         }
         if (action === "nativeStatus") return { supported:true, active:false, error:"",
-          playReason:"原生退出可能发送对局指令，无法排除自动推进", rows:
+          playAllowed:!!window.allowPlay, playReason:window.allowPlay ? "" : "有可继续的暂存对局", rows:
           [128,0].map((packed,i) => ({run:"R",battle:"B"+i,time:1783803000,packed,
             sizes:[],summary:{},reason:packed ? "已保存" : "未保存"})) };
         if (action === "probeStatus" && window.probeError) throw Error("unavailable");
@@ -949,11 +953,25 @@ try {
   await action("重建校验").waitFor();
   assert.equal(await action("实验播放").count(), 1);
   assert.equal(await action("实验播放").isDisabled(), true);
-  await root.getByText(/无法排除.*自动推进/).waitFor();
+  await root.getByText(/已禁用.*暂存对局/).waitFor();
   assert.equal(await action("检查播放条件").count(), 1);
   await action("检查播放条件").click();
   await root.getByText(/最近检查.*有可继续的暂存对局/).waitFor();
   assert.equal(await action("实验播放").isDisabled(), true);
+  await page.evaluate(() => { window.allowPlay = true; });
+  await action("刷新").click();
+  await action("实验播放").waitFor();
+  assert.equal(await action("实验播放").isEnabled(),true);
+  await action("实验播放").click();
+  assert.equal(await action("实验播放").isDisabled(),true);
+  const attempts = await page.evaluate(() => window.playRequests);
+  assert.equal(attempts.length,1);
+  assert.equal(attempts[0].run,"R");
+  assert.equal(attempts[0].battle,"B0");
+  assert.ok(Number.isFinite(attempts[0].position));
+  await page.evaluate(() => window.openHistory({nativeClose:true,replayFocus:{run:"R",battle:"B0",position:0}}));
+  await action("实验播放").waitFor();
+  assert.equal(await root.locator('[data-replay-focus="true"]').count(),1);
   await action("返回更多").click();
   await action("回放采录").click();
   await root.getByText(/89 帧.*45 条/).waitFor();

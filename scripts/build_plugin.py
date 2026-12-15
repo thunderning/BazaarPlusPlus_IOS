@@ -33,6 +33,8 @@ OBJC_SOURCES = (
     "GameEncounters.m",
     "History.m",
     "NativeReplay.m",
+    "NativeReplayEngine.m",
+    "NativeReplayOverlay.m",
     "NativeReplayPreflight.m",
     "NativeReplayCleanup.m",
     "NativeReplayCodec.m",

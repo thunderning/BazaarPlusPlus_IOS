@@ -28,7 +28,7 @@ NRDenial NRPlayRejection(NRPlayFacts f) {
     if (f.sync!=NRNo) return f.sync==NRYes ? NRSync : NRUnknownSync;
     if (f.waiting!=NRNo) return f.waiting==NRYes ? NRWaiting : NRUnknownWaiting;
     if (!f.emptyState) return NRState;
-    return NRUnsafeExit;
+    return NRAllowed;
 }
 
 
@@ -51,7 +51,7 @@ static const struct { const char *code,*message; } denials[]={
     [NRUnknownSync]={"unknown_sync","无法确认对局同步状态"},
     [NRWaiting]={"waiting","正在等待服务器响应"},
     [NRUnknownWaiting]={"unknown_waiting","无法确认服务器等待状态"},
-    [NRUnsafeExit]={"unsafe_exit","原生退出可能发送对局指令，无法排除自动推进"},
+    [NRAllowed]={"ready",""},
     [NRException]={"exception","读取游戏状态异常"}
 };
 
@@ -70,7 +70,45 @@ bool NRLogDenial(const char *path, NRDenial reason, unsigned gateMS, unsigned to
         fp=freopen(path,"w",fp);
         if (!fp) return false;
     }
-    int n=fprintf(fp,"%lld gate=%s gate_ms=%u total_ms=%u exit=refused\n",
-                  (long long)time(NULL),denials[Checked(reason)].code,gateMS,totalMS);
+    int n=fprintf(fp,"%lld gate=%s gate_ms=%u total_ms=%u exit=%s\n",
+                  (long long)time(NULL),denials[Checked(reason)].code,gateMS,totalMS,reason==NRAllowed ? "checked" : "refused");
     return fclose(fp)==0 && n>0;
+}
+
+bool NRGuarded(const NRSession *s) { return s->phase!=NRIdle; }
+bool NRCanReplay(const NRSession *s) { return s->phase==NRFinished; }
+
+void NRMove(NRSession *s,NRPhase phase,double now) {
+    s->phase=phase;
+    s->entered=now;
+    s->deadline=now+((phase>=NRLoadGame && phase<=NRFade) || phase==NRReturning ? 60 : 30);
+}
+
+bool NRExpired(const NRSession *s,double now) {
+    return NRGuarded(s) && s->phase!=NRPlaying && s->phase!=NRFinished &&
+           s->phase!=NRStranded && now>=s->deadline;
+}
+
+bool NRStart(NRSession *s,double now) {
+    if (NRGuarded(s)) return false;
+    NRMove(s,NRReading,now);
+    return true;
+}
+
+bool NRStop(NRSession *s,double now) {
+    if (!NRGuarded(s) || s->phase>=NRReturning) return false;
+    NRMove(s,NRReturning,now);
+    return true;
+}
+
+bool NRRecover(NRSession *s,double now,bool stableMenu) {
+    if (s->phase<NRReturning) return false;
+    if (stableMenu) NRMove(s,NRIdle,now);
+    else if (NRExpired(s,now)) NRMove(s,NRStranded,now);
+    return !NRGuarded(s);
+}
+
+NRControls NRPlaybackControls(NRPhase phase,bool combatActive) {
+    return (NRControls){.replay=phase==NRFinished,.exit=phase>NRIdle && phase<NRReturning,
+                        .clock=phase==NRPlaying && combatActive};
 }
