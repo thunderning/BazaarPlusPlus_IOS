@@ -1065,7 +1065,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     box.append(top, status);
     content.replaceChildren(box);
     try {
-      const { active, supported, rows, error } = await request({ action });
+      const { active, supported, rows, error, playReason } = await request({ action });
       if (generation !== token) return;
       status.textContent = !supported ? "仅支持 1.0.10 (13334)" :
         (active ? "已开启 · 最多 6 小时，重启关闭" : "已关闭") + " · " + rows.length + " 场 " + error;
@@ -1091,7 +1091,21 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         if (row.packed) {
           const play = button("实验播放", null);
           play.disabled = true;
-          line.append(play, el("span", "", "无法排除联网或自动推进，已禁用。最近播放结果：暂无。"));
+          const reason = el("span", "", "已禁用 · " + (playReason || "播放条件未知"));
+          const recent = el("span", "", "最近检查 · " + (row.lastCheck || "暂无"));
+          const check = button("检查播放条件", async () => {
+            check.disabled = true;
+            recent.textContent = "正在检查…";
+            try {
+              const answer = await request({ action:"nativePlayCheck", run:row.run, battle:row.battle });
+              if (generation !== token) return;
+              reason.textContent = "已禁用";
+              recent.textContent = "最近检查 · " + (answer.reason || "播放条件未知");
+            } catch {
+              recent.textContent = "检查失败，请刷新后重试";
+            } finally { check.disabled = false; }
+          });
+          line.append(play, check, reason, recent, el("span", "", "最近播放结果 · 暂无"));
         }
         const raw = row.sizes.reduce((a,b) => a+b, 0);
         box.append(line, el("p", "", (row.newSim ? "PvP 新对象" : "未确认新对象") + " · " + row.source + " · 观察 " + row.window + " ms"),

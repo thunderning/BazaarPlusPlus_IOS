@@ -2,6 +2,7 @@
 #import "NativeReplayCleanup.h"
 #import "NativeReplayCodec.h"
 #import "NativeReplayStore.h"
+#import "NativeReplayGate.h"
 #import "CombatStatus.h"
 #import "ReplayCapture.h"
 #import <UIKit/UIKit.h>
@@ -141,6 +142,7 @@ void NRBegin(NSString *run,NSString *bid,GameFrameSnapshot *f) {
 
 // The coordinator updates the same snapshot every frame. Recheck it after disk I/O.
 static __weak GameFrameSnapshot *observedFrame;
+static NRMenuSamples menuSamples;
 static BOOL LobbyForRebuild(void) {
     GameFrameSnapshot *f=observedFrame;
     return f && Now()-f.now<0.5 && !f.isFallbackTick && !f.changing &&
@@ -152,6 +154,7 @@ static BOOL LobbyForRebuild(void) {
 
 void NRObserve(GameFrameSnapshot *f,BOOL interrupted) {
     observedFrame=f;
+    NRMenuObserve(&menuSamples,f.now,[f.activeScene isEqual:@"MainMenuScene"] && LobbyForRebuild());
     if (!until) return;
     if (f.now>=until) until=0;
     if (!until || interrupted || !f.inGameScene || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
@@ -223,8 +226,77 @@ void NRObserve(GameFrameSnapshot *f,BOOL interrupted) {
     Finish(issue,nil,nil,nil);
 }
 
+static BOOL checking;
+static NSString *lastCheckedRun,*lastCheckedBattle,*lastCheckResult;
+
+static NRDenial PlayGate(BOOL supported,BOOL validRow,BOOL occupied) {
+    NRPlayFacts facts={.supported=supported,.validRow=validRow,.busy=occupied};
+    @try {
+        GameFrameSnapshot *f=observedFrame;
+        double age=Now()-f.now;
+        facts.fresh=f && age>=0 && age<0.5 && !f.isFallbackTick && NSThread.isMainThread &&
+            UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
+        facts.menu=[f.activeScene isEqual:@"MainMenuScene"];
+        facts.replay=f.isReplay;
+        facts.inRun=f.settingsInRun || f.clockInRun || f.role || f.combat || f.isInCombat || f.endOfRun;
+        facts.stable=!f.changing && f.settingsAnchorAvailable && NRMenuStable(&menuSamples,Now());
+        return NRCheckLobby(facts);
+    } @catch (__unused NSException *e) { return NRException; }
+}
+
+static NSString *DenialText(NRDenial reason) {
+    return [NSString stringWithUTF8String:NRDenialMessage(reason)];
+}
+
+static void CheckPlay(NSDictionary *request,BOOL supported,dispatch_queue_t queue,void (^reply)(id,NSString *)) {
+    double start=Now();
+    NSString *run=request[@"run"],*battle=request[@"battle"];
+    BOOL valid=UUID(run) && UUID(battle);
+    BOOL owner=!checking && !busy;
+    if (owner) checking=YES;
+    NRDenial initial=PlayGate(supported,valid,!owner);
+    unsigned gateMS=(unsigned)((Now()-start)*1000);
+
+    void (^finish)(NRDenial)=^(NRDenial result) {
+        unsigned totalMS=(unsigned)((Now()-start)*1000);
+        dispatch_async(queue,^{
+            NSURL *cache=[NSFileManager.defaultManager URLForDirectory:NSCachesDirectory
+                inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
+            NSURL *log=[cache URLByAppendingPathComponent:@"BPPNativeReplayPlay.log"];
+            BOOL logged=NRLogDenial(log.fileSystemRepresentation,result,gateMS,totalMS);
+            dispatch_async(dispatch_get_main_queue(),^{
+                NSString *reason=DenialText(result);
+                if (!logged) reason=[reason stringByAppendingString:@"（日志写入失败）"];
+                if (owner) {
+                    checking=NO;
+                    if (valid) {
+                        lastCheckedRun=[run copy];
+                        lastCheckedBattle=[battle copy];
+                        lastCheckResult=reason;
+                    }
+                }
+                reply(@{@"reason":reason},nil);
+            });
+        });
+    };
+    if (initial!=NRUnsafeExit) {
+        finish(initial);
+        return;
+    }
+    // Only a clean lobby needs a file presence check. No decoding or scene changes.
+    dispatch_async(queue,^{
+        NSString *path=Path(run,battle,@".mpack.gz");
+        BOOL exists=path && [NSFileManager.defaultManager fileExistsAtPath:path];
+        dispatch_async(dispatch_get_main_queue(),^{ finish(PlayGate(supported,exists,busy)); });
+    });
+}
+
 BOOL NRRequest(NSDictionary *r,BOOL supported,dispatch_queue_t queue,void (^reply)(id,NSString *)) {
     NSString *action=r[@"action"];
+    if ([action isEqual:@"nativePlayCheck"]) {
+        CheckPlay(r,supported,queue,reply);
+        return YES;
+    }
     if (![@[@"nativeStatus",@"nativeStart",@"nativeStop",@"nativeRead"] containsObject:action]) return NO;
     disk=queue;
     if ([action isEqual:@"nativeStart"] && supported && !until) {
@@ -239,13 +311,21 @@ BOOL NRRequest(NSDictionary *r,BOOL supported,dispatch_queue_t queue,void (^repl
         dispatch_async(queue,^{
             NSArray *rows=Records();
             dispatch_async(dispatch_get_main_queue(),^{
-                reply(@{@"supported":@(supported),@"active":@(until>Now()),@"rows":rows,@"error":lastError ?: @""},nil);
+                NSString *reason=nil;
+                for (NSMutableDictionary *row in rows) {
+                    if (!reason && [row[@"packed"] isKindOfClass:NSNumber.class] && [row[@"packed"] boolValue])
+                        reason=DenialText(PlayGate(supported,YES,busy || checking));
+                    if ([row[@"run"] isEqual:lastCheckedRun] && [row[@"battle"] isEqual:lastCheckedBattle])
+                        row[@"lastCheck"]=lastCheckResult;
+                }
+                reply(@{@"supported":@(supported),@"active":@(until>Now()),@"rows":rows,
+                        @"playReason":reason ?: @"",@"error":lastError ?: @""},nil);
             });
         });
         return YES;
     }
     NSString *run=r[@"run"],*bid=r[@"battle"];
-    if (!supported || busy || !UUID(run) || !UUID(bid)) { reply(nil,@"版本、场次无效或正在重建"); return YES; }
+    if (!supported || busy || checking || !UUID(run) || !UUID(bid)) { reply(nil,@"版本、场次无效或正在重建"); return YES; }
     BOOL lobby=LobbyForRebuild();
     busy=YES;
     dispatch_async(queue,^{

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYLIB_INSTALL_NAME = "@rpath/BazaarPlusPlus.dylib"
 DEFAULT_SDK_VERSION = "26.2.0"
 
-C_SOURCES = ("UnityRuntimeCache.c", "GameFrameSchedule.c", "HistoryState.c", "HistoryStore.c", "NativeReplayStore.c")
+C_SOURCES = ("UnityRuntimeCache.c", "GameFrameSchedule.c", "HistoryState.c", "HistoryStore.c", "NativeReplayStore.c", "NativeReplayGate.c")
 OBJC_SOURCES = (
     "Launcher.m",
     "PluginBundle.m",
@@ -33,6 +33,7 @@ OBJC_SOURCES = (
     "GameEncounters.m",
     "History.m",
     "NativeReplay.m",
+    "NativeReplayPreflight.m",
     "NativeReplayCleanup.m",
     "NativeReplayCodec.m",
     "HistoryValues.m",
