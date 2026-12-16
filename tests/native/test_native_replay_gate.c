@@ -26,8 +26,8 @@ int main(void) {
     CHECK(transition,NRUnknown,NRUnknownTransition);
     CHECK(combat,NRYes,NRInRun);
     CHECK(combat,NRUnknown,NRUnknownCombat);
-    CHECK(resume,NRYes,NRResume);
-    CHECK(resume,NRUnknown,NRUnknownResume);
+    CHECK(resume,NRYes,NRAllowed);
+    CHECK(resume,NRUnknown,NRAllowed);
     CHECK(sync,NRYes,NRSync);
     CHECK(sync,NRUnknown,NRUnknownSync);
     CHECK(waiting,NRYes,NRWaiting);
@@ -49,13 +49,13 @@ int main(void) {
     char dir[]="/tmp/gate-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
     assert(!NRLogDenial(NULL,NRBusy,0,0));
-    assert(NRLogDenial("private-account-placeholder",NRResume,12,31));
+    assert(NRLogDenial("private-account-placeholder",NRSync,12,31));
     assert(NRLogDenial("private-account-placeholder",NRAllowed,4,9));
     FILE *log=fopen("private-account-placeholder","r");
     char line[256]; long long stamp; int end=0;
     assert(log && fgets(line,sizeof line,log));
-    assert(sscanf(line,"%lld gate=resume gate_ms=12 total_ms=31 exit=refused%n",&stamp,&end)==1 && end>0 && !strcmp(line+end,"\n"));
-    assert(!strstr(line,"private") && strstr(line,"gate=resume gate_ms=12 total_ms=31 exit=refused\n"));
+    assert(sscanf(line,"%lld gate=sync gate_ms=12 total_ms=31 exit=refused%n",&stamp,&end)==1 && end>0 && !strcmp(line+end,"\n"));
+    assert(!strstr(line,"private") && strstr(line,"gate=sync gate_ms=12 total_ms=31 exit=refused\n"));
     assert(fgets(line,sizeof line,log) && strstr(line,"gate=ready "));
     assert(!fgets(line,sizeof line,log));
     fclose(log);

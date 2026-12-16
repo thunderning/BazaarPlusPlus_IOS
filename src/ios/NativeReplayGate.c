@@ -28,7 +28,6 @@ NRDenial NRPlayRejection(NRPlayFacts f) {
     if (!f.runtime) return NRUnavailable;
     if (f.transition!=NRNo) return f.transition==NRYes ? NRUnstable : NRUnknownTransition;
     if (f.combat!=NRNo) return f.combat==NRYes ? NRInRun : NRUnknownCombat;
-    if (f.resume!=NRNo) return f.resume==NRYes ? NRResume : NRUnknownResume;
     if (f.sync!=NRNo) return f.sync==NRYes ? NRSync : NRUnknownSync;
     if (f.waiting!=NRNo) return f.waiting==NRYes ? NRWaiting : NRUnknownWaiting;
     if (!f.emptyState) return NRState;
@@ -49,8 +48,6 @@ static const struct { const char *code,*message; } denials[]={
     [NRState]={"state","未确认大厅空闲状态"},
     [NRUnknownTransition]={"unknown_transition","无法确认转场已结束"},
     [NRUnknownCombat]={"unknown_combat","无法确认战斗已结束"},
-    [NRResume]={"resume","有可继续的暂存对局"},
-    [NRUnknownResume]={"unknown_resume","无法确认是否有暂存对局"},
     [NRSync]={"sync","正在同步对局"},
     [NRUnknownSync]={"unknown_sync","无法确认对局同步状态"},
     [NRWaiting]={"waiting","正在等待服务器响应"},

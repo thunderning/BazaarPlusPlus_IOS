@@ -33,12 +33,13 @@ try {
         }
         if (action === "nativePlayCheck") {
           if (arguments[0].run !== "R" || arguments[0].battle !== "B0") throw Error("wrong row");
-          return {reason:"有可继续的暂存对局 · scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=false"};
+          if (window.allowPlay) return {allowed:true};
+          return {reason:"正在等待服务器响应 · scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=true"};
         }
         if (action === "nativeStatus") return { supported:true, active:false, error:"",
-          playAllowed:!!window.allowPlay, playReason:window.allowPlay ? "" : "有可继续的暂存对局", rows:
+          playAllowed:!!window.allowPlay, playReason:window.allowPlay ? "" : "正在等待服务器响应", rows:
           [128,0].map((packed,i) => ({run:"R",battle:"B"+i,time:1783803000,packed,
-            sizes:[],summary:{},reason:packed ? "已保存" : "未保存"})) };
+            lastPlay:"未启动 · " + "超长状态".repeat(30),sizes:[],summary:{},reason:packed ? "已保存" : "未保存"})) };
         if (action === "probeStatus" && window.probeError) throw Error("unavailable");
         if (action === "probeStatus" && window.holdProbe) {
           await new Promise(resolve => { window.resumeProbe = resolve; });
@@ -954,14 +955,34 @@ try {
   await action("重建校验").waitFor();
   assert.equal(await action("实验播放").count(), 1);
   assert.equal(await action("实验播放").isDisabled(), true);
-  await root.getByText(/已禁用.*暂存对局/).waitFor();
+  await root.getByText(/已禁用.*等待服务器响应/).waitFor();
   assert.equal(await action("检查播放条件").count(), 1);
   await action("检查播放条件").click();
-  await root.getByText(/最近检查.*有可继续的暂存对局/).waitFor();
+  await root.getByText(/最近检查.*正在等待服务器响应/).waitFor();
   assert.equal(await action("实验播放").isDisabled(), true);
-  await root.getByText(/最近检查.*scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=false/).waitFor();
+  await root.getByText(/最近检查.*scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=true/).waitFor();
+  for (const [width,height] of [[667,375], [844,390], [932,430]]) {
+    await page.setViewportSize({width,height});
+    const row = action("实验播放").locator("xpath=ancestor::*[contains(@class,'history-service-line')][1]");
+    assert.equal(await row.locator("button").count(),3);
+    assert.ok(await row.evaluate(line => {
+      const fits = e => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1;
+      const bounds = line.parentElement.getBoundingClientRect();
+      return fits(line) && [...line.querySelectorAll("button")].every(b => fits(b) &&
+        b.getBoundingClientRect().left >= bounds.left && b.getBoundingClientRect().right <= bounds.right + 1);
+    }));
+    for (const prefix of ["已禁用 · 正在等待服务器响应", "最近检查 · 正在等待服务器响应", "最近播放结果 · 未启动"]) {
+      const paragraph = root.locator("p").filter({hasText:prefix});
+      assert.equal(await paragraph.count(),1);
+      assert.ok(await paragraph.evaluate(p => p.clientWidth >= p.parentElement.clientWidth * 0.7 &&
+        p.scrollWidth <= p.clientWidth + 1 && p.scrollHeight <= p.clientHeight + 1 &&
+        !p.textContent.includes("�") && getComputedStyle(p).display === "block"));
+    }
+  }
   await page.evaluate(() => { window.allowPlay = window.denyPlayback = true; });
-  await action("刷新").click();
+  await action("检查播放条件").click();
+  await root.getByText("最近检查 · 可以播放").waitFor();
+  assert.equal(await action("实验播放").isEnabled(),true);
   await action("实验播放").click();
   await root.getByText(/已禁用.*scene=HeroSelectScene state=\? trans=false run=false hdl=\? sync=\? wait=false/).waitFor();
   await page.evaluate(() => { window.denyPlayback = false; window.playRequests = []; });

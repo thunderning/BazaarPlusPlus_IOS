@@ -37,6 +37,16 @@ static BOOL ReadStatic(ClassInfo *owner,const char *name,ClassInfo *type,void *o
     return YES;
 }
 
+// Resume is diagnostic only. 13334 HasActiveRun dereferences RunConfig + 20.
+static NRFlag ResumeFlag(ClassInfo *data) {
+    @try {
+        Object *config=UnityStaticFieldObject(FindClass("TheBazaar","ClientCache"),"RunConfig");
+        if (UnityIsKind(config,FindClass("TheBazaar","RunConfigurationCache")))
+            return ReadFlag(data,"get_HasActiveRun");
+    } @catch (NSException *e) { (void)e; }
+    return NRUnknown;
+}
+
 static BOOL ReadLive(NRPlayFacts *facts,NSString **snapshot) {
     ClassInfo *app=FindClass("TheBazaar","AppState");
     ClassInfo *data=FindClass("TheBazaar","Data");
@@ -49,10 +59,6 @@ static BOOL ReadLive(NRPlayFacts *facts,NSString **snapshot) {
     facts->menu=NRLobbyName(scene) && NRSceneLoaded(NRLobbyScene)==NRYes &&
         NRSceneLoaded(NRGameScene)==NRNo && NRSceneLoaded(NRGameplayLoading)==NRNo;
     facts->combat=ReadFlag(data,"get_IsInCombat");
-    // 13334 HasActiveRun dereferences RunConfig + 20. A missing cache is unknown.
-    Object *config=UnityStaticFieldObject(FindClass("TheBazaar","ClientCache"),"RunConfig");
-    if (UnityIsKind(config,FindClass("TheBazaar","RunConfigurationCache")))
-        facts->resume=ReadFlag(data,"get_HasActiveRun");
     // The getter runs the normal class constructor if needed. Its success
     // bit distinguishes an unset CurrentState from an invocation failure.
     BOOL read=NO;
@@ -85,6 +91,7 @@ static BOOL ReadLive(NRPlayFacts *facts,NSString **snapshot) {
     facts->inRun=UnityIsKind(state,FindClass("TheBazaar","RunAppState")) ||
                  UnityIsKind(state,FindClass("TheBazaar","StartRunAppState"));
     if (snapshot) {
+        facts->resume=ResumeFlag(data);
         NSString *stateName=read ? @"null" : @"?";
         if (read && state) {
             const char *name=unity.class_get_name(unity.object_get_class(state));
@@ -112,5 +119,5 @@ NRDenial NRCheckLobby(NRPlayFacts facts,NSString **snapshot) {
 bool NRLiveLobby(void) {
     NRPlayFacts f={0};
     return ReadLive(&f,NULL) && f.menu && f.emptyState && f.transition==NRNo &&
-        f.combat==NRNo && f.resume==NRNo && f.sync==NRNo && f.waiting==NRNo;
+        f.combat==NRNo && f.sync==NRNo && f.waiting==NRNo;
 }

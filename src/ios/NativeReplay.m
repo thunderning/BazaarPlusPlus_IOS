@@ -239,7 +239,8 @@ static NSString *lastCheckedRun,*lastCheckedBattle,*lastCheckResult;
 
 static NSString *DenialText(NRDenial reason,NSString *snapshot) {
     if (reason==NRAllowed) return @"";
-    return [NSString stringWithFormat:@"%s · %@",NRDenialMessage(reason),
+    NSString *message=[NSString stringWithUTF8String:NRDenialMessage(reason)] ?: @"";
+    return [NSString stringWithFormat:@"%@ · %@",message,
             snapshot ?: @"scene=? state=? trans=? run=? hdl=? sync=? wait=?"];
 }
 

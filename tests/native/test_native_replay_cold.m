@@ -141,7 +141,7 @@ static void coldThenWarm(bool inited) {
     if (!decodes) fprintf(stderr,"%s inited=%d entryCalls=%u reads=%u\n",
         why.UTF8String,inited,initializations,reads);
     assert(ctorRan && field==&options && initializations==1 && reads==2);
-    assert(noneCalls==1 && decodes==1 && [why hasPrefix:@"SpawnMessage"]);
+    assert(noneCalls==1 && decodes==1 && [why isEqual:@"SpawnMessage 解码异常或类型错误"]);
     missing=&helpers; // Hot path must not even require the helper to be available.
     assert([rebuild() hasPrefix:@"SpawnMessage"]);
     assert(initializations==1 && reads==3 && noneCalls==2 && decodes==2);

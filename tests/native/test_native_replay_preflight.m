@@ -8,7 +8,7 @@ struct Il2CppObject { const char *name; bool value; };
 static Object yes={"Boolean",true},no={"Boolean",false},handler={"GameSimHandler",false},
     config={"RunConfigurationCache",false},empty={"EmptyState",false},replay={"ReplayState",false},run={"StartRunAppState",false};
 static Object *current,*resume,*sync;
-static bool hasConfig,hasHandler,handling,transition,wrongScene,initialized,missingField,failedState,failedSyncField;
+static bool failedResume,combat,waiting,hasConfig,hasHandler,handling,transition,wrongScene,initialized,missingField,failedState,failedSyncField;
 static Object scene={"SceneID",false};
 static bool loaded=true,gameLoaded,failedLoad,skippedRead,skippedInit;
 static NSString *alias=@"HeroSelectScene";
@@ -69,8 +69,13 @@ Object *UnityStaticGetter(ClassInfo *type,const char *method) {
     (void)type;
     if (!strcmp(method,"get_IsTransitioning")) return transition ? &yes : &no;
     if (!strcmp(method,"get_ActiveScene")) return &scene;
-    if (!strcmp(method,"get_IsInCombat") || !strcmp(method,"get_IsWaitingForServerResponse")) return &no;
-    if (!strcmp(method,"get_HasActiveRun")) { assert(hasConfig); return resume; }
+    if (!strcmp(method,"get_IsInCombat")) return combat ? &yes : &no;
+    if (!strcmp(method,"get_IsWaitingForServerResponse")) return waiting ? &yes : &no;
+    if (!strcmp(method,"get_HasActiveRun")) {
+        assert(hasConfig);
+        if (failedResume) [NSException raise:@"Read" format:@"failed"];
+        return resume;
+    }
     if (!strcmp(method,"get_IsSyncingRun")) { return sync; }
     assert(!strcmp(method,"get_CurrentState"));
     return current;
@@ -81,13 +86,27 @@ int main(void) {
         NRPlayFacts f={.supported=true,.validRow=true,.menu=true,.fresh=true,.stable=true,.busy=true};
         assert(NRCheckLobby(f,&snapshot)==NRBusy && !bound);
         f.busy=false;
-        assert(NRCheckLobby(f,&snapshot)==NRUnknownResume);
+        sync=&no;
+        assert(NRCheckLobby(f,&snapshot)==NRAllowed && NRLiveLobby() && [snapshot containsString:@"run=?"]);
         hasConfig=true;
-        assert(NRCheckLobby(f,&snapshot)==NRUnknownResume);
+        assert(NRCheckLobby(f,&snapshot)==NRAllowed && NRLiveLobby() && [snapshot containsString:@"run=?"]);
         resume=&empty;
-        assert(NRCheckLobby(f,&snapshot)==NRUnknownResume);
+        assert(NRCheckLobby(f,&snapshot)==NRAllowed && NRLiveLobby() && [snapshot containsString:@"run=?"]);
+#ifdef __EXCEPTIONS
+        failedResume=true;
+        assert(NRCheckLobby(f,&snapshot)==NRAllowed && NRLiveLobby() && [snapshot containsString:@"run=?"]);
+        failedResume=false;
+#endif
         resume=&yes;
-        assert(NRCheckLobby(f,&snapshot)==NRResume);
+        assert(NRCheckLobby(f,&snapshot)==NRAllowed && NRLiveLobby());
+        assert([snapshot isEqual:@"scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=false"]);
+        combat=true;
+        assert(NRCheckLobby(f,&snapshot)==NRInRun && !NRLiveLobby());
+        combat=false; waiting=true;
+        NRDenial denied=NRCheckLobby(f,&snapshot);
+        assert(denied==NRWaiting && !NRLiveLobby());
+        assert([[NSString stringWithUTF8String:NRDenialMessage(denied)] isEqual:@"正在等待服务器响应"]);
+        waiting=false; sync=NULL;
         resume=&no;
         assert(NRCheckLobby(f,&snapshot)==NRUnknownSync);
         sync=&no;
@@ -127,6 +146,9 @@ int main(void) {
         assert(NRCheckLobby(f,&snapshot)==NRReplay);
         current=&run;
         assert(NRCheckLobby(f,&snapshot)==NRInRun);
+        Object active={"RunAppState",false};
+        current=&active;
+        assert(NRCheckLobby(f,&snapshot)==NRInRun && !NRLiveLobby());
         current=&empty;
         assert(NRCheckLobby(f,&snapshot)==NRAllowed);
         assert([snapshot containsString:@"state=EmptyState"]);

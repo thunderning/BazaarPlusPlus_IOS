@@ -278,7 +278,7 @@ NSArray *NREncode(Object *seq,NSDictionary **summary,NSString **why) {
         if (Now()>deadline) { *why=@"序列化超时"; return nil; }
         NSData *part=Encode(&c,FIELD(seq,slots[i]));
         if (!part || (total+=part.length)>NRLimit-65536) {
-            *why=[NSString stringWithFormat:@"%s 序列化异常、AOT 不可用或超限",slots[i]];
+            *why=[NSString stringWithFormat:@"%@ 序列化异常、AOT 不可用或超限",[NSString stringWithUTF8String:slots[i]] ?: @""];
             return nil;
         }
         [out addObject:part];
@@ -299,7 +299,7 @@ NSDictionary *NRDecodeSequence(NSArray *parts,NSDictionary *expected,BOOL lobby,
     for (int i=0;i<3;i++) {
         if (Now()>deadline) { *why=@"解码超时"; return nil; }
         objects[i]=Decode(&c,[parts objectAtIndex:i],i);
-        if (!objects[i]) { *why=[NSString stringWithFormat:@"%s 解码异常或类型错误",slots[i]]; return nil; }
+        if (!objects[i]) { *why=[NSString stringWithFormat:@"%@ 解码异常或类型错误",[NSString stringWithUTF8String:slots[i]] ?: @""]; return nil; }
     }
     *why=@"T1380 构造或三段引用错误";
     Object *seq=Construct(GAME("CombatSequenceMessages"),c.sequenceCtor,(void *[]){objects[0],objects[2],objects[1]});
@@ -311,7 +311,7 @@ NSDictionary *NRDecodeSequence(NSArray *parts,NSDictionary *expected,BOOL lobby,
     for (int i=0;i<3;i++) {
         if (Now()>deadline) { *why=@"重建超时"; return nil; }
         if (![Encode(&c,objects[i]) isEqual:[parts objectAtIndex:i]]) {
-            *why=[NSString stringWithFormat:@"%s 重编码字节不一致",slots[i]];
+            *why=[NSString stringWithFormat:@"%@ 重编码字节不一致",[NSString stringWithUTF8String:slots[i]] ?: @""];
             return nil;
         }
     }

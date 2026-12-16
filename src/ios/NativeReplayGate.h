@@ -16,7 +16,7 @@ typedef struct {
 
 typedef enum {
     NRVersion, NRInvalidRow, NRBusy, NRStale, NRNotMenu, NRUnstable, NRReplay, NRInRun,
-    NRUnavailable, NRState, NRUnknownTransition, NRUnknownCombat, NRResume, NRUnknownResume,
+    NRUnavailable, NRState, NRUnknownTransition, NRUnknownCombat,
     NRSync, NRUnknownSync, NRWaiting, NRUnknownWaiting, NRException, NRAllowed
 } NRDenial;
 
