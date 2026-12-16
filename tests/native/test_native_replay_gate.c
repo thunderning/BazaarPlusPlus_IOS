@@ -60,6 +60,12 @@ int main(void) {
     assert(!fgets(line,sizeof line,log));
     fclose(log);
     assert(!unlink("private-account-placeholder") && !chdir("/") && !rmdir(dir));
+    assert(NRLobbyScene==2 && NRGameScene==0 && NRGameplayLoading==10);
+    assert(NRIdleState(false,true,NRNo,NRNo));
+    assert(!NRIdleState(false,true,NRUnknown,NRNo));
+    assert(!NRIdleState(false,true,NRNo,NRYes));
+    assert(!NRIdleState(false,false,NRNo,NRNo));
+    assert(NRIdleState(true,false,NRYes,NRYes));
     NRSession session={0};
     assert(!NRGuarded(&session) && !NRStop(&session,1));
     assert(NRStart(&session,1) && !NRStart(&session,2));

@@ -14,7 +14,11 @@ static Object board={"BoardManager"},controller={"BoardRecapReplayButtonsControl
     exitButton={"ExitButton"},continueButton={"Button"},done={"Boolean"},off={"Boolean"},
     task={"Task"},rm={"RunManager"},handler={"GameSimHandler"},token={"CancellationToken"};
 static BOOL playing,exposed,blocked,completed,faulted,reset,returnedToMenu,loadedMenu;
-static int calls,disabled,hidden;
+static int calls,disabled,hidden,initializations;
+static BOOL liveLobby,handlerReady;
+static Object proc={"NetMessageProcessor"},shared={"SharedVariablesSO"},instance={"GameInstance"};
+bool NRLiveLobby(void) { return liveLobby; }
+NRFlag NRSceneLoaded(int sceneID) { return sceneID==NRGameScene ? NRYes : NRNo; }
 static ClassInfo *ObjectClass(Object *obj) { return (ClassInfo *)obj->kind; }
 static Object *Unroot(GCHandle h) { return (Object *)h; }
 static void Free(GCHandle h) { (void)h; }
@@ -28,9 +32,10 @@ BOOL UnityIsKind(Object *o,ClassInfo *k) { return k && UnityIsClass(o,(const cha
 BOOL UnityUnboxBool(Object *value) { return value==&done; }
 Object *BPPCombatBoard(NSTimeInterval now) { return &board; }
 Object *BPPCombatGameService(NSTimeInterval now) { return &service; }
-Object *UnityStaticGetter(ClassInfo *k,const char *method) { return !strcmp(method,"get_CurrentState") ? &state : NULL; }
-Object *UnityStaticFieldObject(ClassInfo *k,const char *field) { return !strcmp(field,"_serviceMap") ? &rm : !strcmp(field,"_gameSimHandler") ? &handler : NULL; }
+Object *UnityStaticGetter(ClassInfo *k,const char *method) { return !strcmp(method,"get_CurrentState") ? &state : !strcmp(method,"get_Instance") ? &instance : NULL; }
+Object *UnityStaticFieldObject(ClassInfo *k,const char *field) { return !strcmp(field,"_serviceMap") ? &rm : !strcmp(field,"_gameSimHandler") && handlerReady ? &handler : !strcmp(field,"_messageProcessor") && handlerReady ? &proc : NULL; }
 Object *UnityFieldObject(Object *o,const char *field) {
+    if (o==&instance && !strcmp(field,"_sharedVariablesSo")) return &shared;
     if (o==&board && !strcmp(field,"boardRecapReplayButtonsController")) return &controller;
     if (o==&controller && (!strcmp(field,"ContinueClicked") || !strcmp(field,"ExitClicked"))) return exposed ? &handler : NULL;
     if (o==&controller && !strcmp(field,"ContinueButton")) return &continueButton;
@@ -62,13 +67,17 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (ok) *ok=m!=NULL;
     if (!m) return NULL;
     const char *name=(const char *)m;
+    if (!strcmp(name,"Initialize")) {
+        assert(!o && args[0]==&shared && args[1]==&proc);
+        initializations++; handlerReady=YES;
+    }
     if (!strcmp(name,"get_Item")) return &rm;
     if (!strcmp(name,"Replay")) { assert(!exposed); calls++; exposed=YES; }
     if (!strcmp(name,"DisableButton")) disabled++;
     if (!strcmp(name,"ResetRunData")) reset=YES;
     if (!strcmp(name,"ReturnToMainMenu")) returnedToMenu=YES;
     if (!strcmp(name,"get_None")) return &token;
-    if (!strcmp(name,"LoadScene")) { assert(*(int *)args[0]==2); loadedMenu=YES; return &task; }
+    if (!strcmp(name,"LoadScene")) { assert(*(int *)args[0]==NRLobbyScene && NRLobbyScene==2); loadedMenu=YES; return &task; }
     return NULL;
 }
 const MethodInfo *Overload(ClassInfo *c,const char *n,int count,unsigned i,ClassInfo *k) { return NULL; }
@@ -83,6 +92,14 @@ void UnityGCWriteBarrierSet(Object *o,void **slot,void *v) { abort(); }
 int main(void) {
     @autoreleasepool {
         NSString *failure=nil;
+        assert(!NREngineLobby());
+        liveLobby=YES;
+        assert(NREngineLobby());
+        processor=(GCHandle)&proc;
+        assert(EnsureHandler() && initializations==1 && handlerReady);
+        assert(EnsureHandler() && initializations==1);
+        processor=0;
+        assert(!EnsureHandler());
         exposed=YES;
         assert(NREngineReplay() && !exposed && disabled && hidden && calls==1);
         playing=YES;

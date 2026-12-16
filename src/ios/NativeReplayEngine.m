@@ -53,8 +53,19 @@ static Object *Skills(int side) {
 }
 static Object *Handler(void) { return UnityStaticFieldObject(APP,"_gameSimHandler"); }
 static BOOL Flag(Object *o,const char *name) { return UnityUnboxBool(Get(o,name)); }
-static BOOL Loaded(int scene) {
-    return UnityUnboxBool(Call(Method(LOADER,"IsSceneLoaded",1),NULL,(void *[]){&scene},NULL));
+// Cold lobby precedes GameInstance.StartNewRun. Use its existing shared
+// variables and the local message processor, without starting a run.
+static BOOL EnsureHandler(void) {
+    Object *proc=Target(processor);
+    if (!proc) return NO;
+    if (!Handler()) {
+        Object *shared=UnityStaticFieldObject(APP,"_sharedVariablesSo");
+        if (!shared) shared=FIELD(UnityStaticGetter(GAME("GameInstance"),"get_Instance"),"_sharedVariablesSo");
+        if (!UnityIsKind(shared,GAME("SharedVariablesSO")) ||
+            !Static(APP,"Initialize",2,(void *[]){shared,proc})) return NO;
+    }
+    return UnityIsKind(Handler(),GAME("GameSimHandler")) &&
+           UnityStaticFieldObject(APP,"_messageProcessor")==proc;
 }
 static Object *Scene(const char *name,int scene) {
     Object *token=Call(Method(FindClass("System.Threading","CancellationToken"),"get_None",0),NULL,NULL,NULL);
@@ -94,13 +105,14 @@ static Object *Registered(ClassInfo *type) {
 BOOL NREnginePrepare(Object *sequence) {
     ClassInfo *run=FindClass("","RunManager");
     Object *rm=Registered(run);
-    Object *proc=UnityStaticFieldObject(APP,"_messageProcessor");
+    Object *existing=UnityStaticFieldObject(APP,"_messageProcessor");
     pushReplay=ReplayMethod();
     ClassInfo *network=FindClass("Networking","NetworkManager");
-    Object *instance=network && unity.class_is_inited(network) ? UnityStaticGetter(network,"GetInstance") : NULL;
-    if (FIELD(instance,"_netMessageProcessor")!=proc) return NO;
+    Object *instance=Call(Method(network,"GetInstance",0),NULL,NULL,NULL);
+    Object *proc=FIELD(instance,"_netMessageProcessor");
+    if (existing && existing!=proc) return NO;
     if (!pushReplay || !UnityIsKind(rm,run) || !UnityIsKind(proc,GAME("NetMessageProcessor")) ||
-        !FIELD(rm,"_baseBoardReference") || !Handler() || Loaded(0) || Loaded(10)) return NO;
+        !FIELD(rm,"_baseBoardReference") || !NRLiveLobby()) return NO;
     saved=unity.gchandle_new(sequence,false);
     manager=unity.gchandle_new(rm,false);
     processor=unity.gchandle_new(proc,false);
@@ -379,12 +391,15 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,NSString **failure) {
         case NRLoadGame:
             dirty=YES;
             REQUIRE(Static(DATA,"ResetRunData",0,NULL),@"重置局内数据失败");
-            REQUIRE(Await(Scene("LoadScene",0)),@"加载游戏场景失败");
+            REQUIRE(Await(Scene("LoadScene",NRGameScene)),@"加载游戏场景失败");
             return NRLoadScreen;
-        case NRLoadScreen:
-            REQUIRE(Loaded(0),@"游戏场景未加载");
-            if (!Loaded(10)) REQUIRE(Await(Scene("LoadSceneAdditive",10)),@"加载过渡场景失败");
+        case NRLoadScreen: {
+            REQUIRE(NRSceneLoaded(NRGameScene)==NRYes,@"游戏场景未加载");
+            NRFlag screen=NRSceneLoaded(NRGameplayLoading);
+            REQUIRE(screen!=NRUnknown,@"无法确认过渡场景状态");
+            if (screen==NRNo) REQUIRE(Await(Scene("LoadSceneAdditive",NRGameplayLoading)),@"加载过渡场景失败");
             return NRManagers;
+        }
         case NRManagers:
             if (!Service()) return phase;
             return NRBoard;
@@ -403,13 +418,18 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,NSString **failure) {
             return NRReady;
         }
         case NRReady:
-            if (!Flag(board,"get_IsInitialized") || !Flag(Service(),"get_IsInitialized") || !Handler()) return phase;
-            REQUIRE(Await(Scene("SetActiveScene",0)),@"切换活动场景失败");
+            REQUIRE(EnsureHandler(),@"初始化开场处理器失败");
+            if (NRSceneLoaded(NRGameScene)!=NRYes || !Flag(board,"get_IsInitialized") ||
+                !Flag(Service(),"get_IsInitialized") || !Handler()) return phase;
+            REQUIRE(Await(Scene("SetActiveScene",NRGameScene)),@"切换活动场景失败");
             return NRActivate;
-        case NRActivate:
+        case NRActivate: {
             REQUIRE(Static(LOADER,"LoadingComplete",0,NULL),@"加载收尾失败");
-            if (Loaded(10)) REQUIRE(Await(Scene("UnloadScene",10)),@"卸载过渡场景失败");
+            NRFlag screen=NRSceneLoaded(NRGameplayLoading);
+            REQUIRE(screen!=NRUnknown,@"无法确认过渡场景状态");
+            if (screen==NRYes) REQUIRE(Await(Scene("UnloadScene",NRGameplayLoading)),@"卸载过渡场景失败");
             return NRFade;
+        }
         case NRFade:
             REQUIRE(Trigger("LoadingScreenFadeOut"),@"解除加载静音失败");
             return NRInject;
@@ -494,12 +514,7 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,NSString **failure) {
 #undef REQUIRE
 }
 
-BOOL NREngineLobby(void) {
-    Object *changing=UnityStaticGetter(LOADER,"get_IsTransitioning");
-    return UnityIsClass(changing,"Boolean") && !UnityUnboxBool(changing) &&
-        [UnityEnumName(UnityStaticGetter(LOADER,"get_ActiveScene")) isEqual:@"MainMenuScene"] &&
-        UnityIsKind(Current(),GAME("EmptyState")) && !Loaded(0) && !Loaded(10);
-}
+BOOL NREngineLobby(void) { return NRLiveLobby(); }
 NSString *NREngineExit(BOOL failed) {
     Drop(&pending);
     if (!dirty) return @"未切场";
@@ -524,7 +539,7 @@ NSString *NREngineExit(BOOL failed) {
         Static(APP,"Reset",0,NULL);
         Static(DATA,"ResetRunData",0,NULL);
     }
-    return Scene("LoadScene",2) ? @"回退加载大厅" : @"回退失败";
+    return Scene("LoadScene",NRLobbyScene) ? @"回退加载大厅" : @"回退失败";
 }
 void NREngineRelease(void) {
     Drop(&pending); Drop(&manager); Drop(&processor); Drop(&saved); Drop(&previous);

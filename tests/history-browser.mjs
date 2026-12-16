@@ -28,11 +28,12 @@ try {
         }
         if (action === "nativePlay") {
           window.playRequests = [...(window.playRequests || []), arguments[0]];
+          if (window.denyPlayback) return {started:false,reason:"无法确认对局同步状态 · scene=HeroSelectScene state=? trans=false run=false hdl=? sync=? wait=false"};
           return {started:true};
         }
         if (action === "nativePlayCheck") {
           if (arguments[0].run !== "R" || arguments[0].battle !== "B0") throw Error("wrong row");
-          return {reason:"有可继续的暂存对局"};
+          return {reason:"有可继续的暂存对局 · scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=false"};
         }
         if (action === "nativeStatus") return { supported:true, active:false, error:"",
           playAllowed:!!window.allowPlay, playReason:window.allowPlay ? "" : "有可继续的暂存对局", rows:
@@ -958,7 +959,12 @@ try {
   await action("检查播放条件").click();
   await root.getByText(/最近检查.*有可继续的暂存对局/).waitFor();
   assert.equal(await action("实验播放").isDisabled(), true);
-  await page.evaluate(() => { window.allowPlay = true; });
+  await root.getByText(/最近检查.*scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=false/).waitFor();
+  await page.evaluate(() => { window.allowPlay = window.denyPlayback = true; });
+  await action("刷新").click();
+  await action("实验播放").click();
+  await root.getByText(/已禁用.*scene=HeroSelectScene state=\? trans=false run=false hdl=\? sync=\? wait=false/).waitFor();
+  await page.evaluate(() => { window.denyPlayback = false; window.playRequests = []; });
   await action("刷新").click();
   await action("实验播放").waitFor();
   assert.equal(await action("实验播放").isEnabled(),true);

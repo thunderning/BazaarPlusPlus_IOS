@@ -12,6 +12,10 @@ bool NRMenuStable(const NRMenuSamples *s,double now) {
     return s->since>0 && s->last-s->since>=0.5 && now>=s->last && now-s->last<0.5;
 }
 
+bool NRIdleState(bool empty,bool nullState,NRFlag handler,NRFlag initialized) {
+    return empty || (nullState && handler==NRNo && initialized==NRNo);
+}
+
 NRDenial NRPlayRejection(NRPlayFacts f) {
     if (!f.supported) return NRVersion;
     if (!f.validRow) return NRInvalidRow;

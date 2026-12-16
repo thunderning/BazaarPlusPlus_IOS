@@ -6,6 +6,9 @@ void NRMenuObserve(NRMenuSamples *samples,double now,bool idle);
 bool NRMenuStable(const NRMenuSamples *samples,double now);
 
 typedef enum { NRUnknown, NRNo, NRYes } NRFlag;
+// 13334 SceneID.HeroSelectScene and SceneID.MainMenuScene are aliases.
+enum { NRGameScene=0, NRLobbyScene=2, NRGameplayLoading=10 };
+bool NRIdleState(bool empty,bool nullState,NRFlag handler,NRFlag initialized);
 typedef struct {
     bool supported, validRow, busy, fresh, menu, stable, replay, inRun, runtime, emptyState;
     NRFlag transition, combat, resume, sync, waiting;
@@ -24,7 +27,11 @@ bool NRLogDenial(const char *path, NRDenial reason, unsigned gateMS, unsigned to
 
 #ifdef __OBJC__
 // Main thread only. Re-reads live Unity state after frame checks.
-NRDenial NRCheckLobby(NRPlayFacts frame);
+@class NSString;
+bool NRLobbyName(NSString *name);
+NRFlag NRSceneLoaded(int scene);
+bool NRLiveLobby(void);
+NRDenial NRCheckLobby(NRPlayFacts frame,NSString **snapshot);
 #endif
 
 typedef enum {

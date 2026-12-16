@@ -8,11 +8,46 @@ struct Il2CppObject { const char *name; bool value; };
 static Object yes={"Boolean",true},no={"Boolean",false},handler={"GameSimHandler",false},
     config={"RunConfigurationCache",false},empty={"EmptyState",false},replay={"ReplayState",false},run={"StartRunAppState",false};
 static Object *current,*resume,*sync;
-static bool hasConfig,hasHandler,handling,transition,wrongScene;
+static bool hasConfig,hasHandler,handling,transition,wrongScene,initialized,missingField,failedState,failedSyncField;
+static Object scene={"SceneID",false};
+static bool loaded=true,gameLoaded,failedLoad,skippedRead,skippedInit;
+static NSString *alias=@"HeroSelectScene";
+static const char *ClassName(ClassInfo *k) { return (const char *)k; }
+static ClassInfo *ObjectClass(Object *o) { return (ClassInfo *)o->name; }
+static bool inited(const ClassInfo *k) { return !!k; }
+static FieldInfo *field(ClassInfo *k,const char *n) {
+    assert(!strcmp(ClassName(k),"AppState"));
+    return missingField ? NULL : (FieldInfo *)n;
+}
+static int flags(FieldInfo *f) { (void)f; return 16; }
+static const Type *fieldType(FieldInfo *f) {
+    return (const Type *)(!strcmp((const char *)f,"_gameSimHandler") ? "GameSimHandler" : "Boolean");
+}
+static ClassInfo *fromType(const Type *t) { return (ClassInfo *)t; }
+static void readField(FieldInfo *f,void *dest) {
+    if (!strcmp((const char *)f,"_gameSimHandler")) {
+        if (!skippedRead) *(Object **)dest=hasHandler ? &handler : NULL;
+    }
+    else { assert(!strcmp((const char *)f,"_isInitialized")); if (!skippedInit) *(bool *)dest=initialized; }
+}
+static const MethodInfo *lookup(ClassInfo *k,const char *n,int count) { (void)k;(void)count;return (const MethodInfo *)n; }
+Object *Call(const MethodInfo *m,void *target,void **args,BOOL *ok) {
+    assert(!target);
+    if (!strcmp((const char *)m,"get_CurrentState")) { *ok=!failedState;return current; }
+    assert(!strcmp((const char *)m,"IsSceneLoaded"));
+    if (failedLoad) return NULL;
+    int sceneID=*(int *)args[0];
+    if (sceneID==2) return loaded ? &yes : &no;
+    if (sceneID==0) return gameLoaded ? &yes : &no;
+    assert(sceneID==10);
+    return &no;
+}
 static unsigned bound;
 static void *thread(void) { return &bound; }
 static void *unbox(Object *value) { return &value->value; }
-UnityApi unity={.thread_current=thread,.object_unbox=unbox};
+UnityApi unity={.thread_current=thread,.object_unbox=unbox,.class_is_inited=inited,
+    .object_get_class=ObjectClass,.class_get_name=ClassName,.class_get_method_from_name=lookup,.class_get_field_from_name=field,
+    .field_get_flags=flags,.field_get_type=fieldType,.class_from_type=fromType,.field_static_get_value=readField};
 BOOL BindUnity(void) { bound++; return YES; }
 ClassInfo *FindClass(const char *ns,const char *name) { (void)ns; return (ClassInfo *)name; }
 ClassInfo *FindClassIn2(const char *a,const char *b,const char *name) { (void)b; return FindClass(a,name); }
@@ -27,50 +62,79 @@ Object *UnityStaticFieldObject(ClassInfo *type,const char *field) {
 BOOL UnityFieldBool(Object *o,const char *field,BOOL *out) {
     assert(o==&handler && !strcmp(field,"<IsHandlingRunSync>k__BackingField"));
     *out=handling;
-    return YES;
+    return !failedSyncField;
 }
-NSString *UnityEnumName(Object *o) { (void)o; return wrongScene ? @"GameScene" : @"MainMenuScene"; }
+NSString *UnityEnumName(Object *o) { (void)o; return wrongScene ? @"GameScene" : alias; }
 Object *UnityStaticGetter(ClassInfo *type,const char *method) {
     (void)type;
     if (!strcmp(method,"get_IsTransitioning")) return transition ? &yes : &no;
-    if (!strcmp(method,"get_ActiveScene")) return &empty;
+    if (!strcmp(method,"get_ActiveScene")) return &scene;
     if (!strcmp(method,"get_IsInCombat") || !strcmp(method,"get_IsWaitingForServerResponse")) return &no;
     if (!strcmp(method,"get_HasActiveRun")) { assert(hasConfig); return resume; }
-    if (!strcmp(method,"get_IsSyncingRun")) { assert(hasHandler); return sync; }
+    if (!strcmp(method,"get_IsSyncingRun")) { return sync; }
     assert(!strcmp(method,"get_CurrentState"));
     return current;
 }
 int main(void) {
     @autoreleasepool {
+        NSString *snapshot=nil;
         NRPlayFacts f={.supported=true,.validRow=true,.menu=true,.fresh=true,.stable=true,.busy=true};
-        assert(NRCheckLobby(f)==NRBusy && !bound);
+        assert(NRCheckLobby(f,&snapshot)==NRBusy && !bound);
         f.busy=false;
-        assert(NRCheckLobby(f)==NRUnknownResume);
+        assert(NRCheckLobby(f,&snapshot)==NRUnknownResume);
         hasConfig=true;
-        assert(NRCheckLobby(f)==NRUnknownResume);
+        assert(NRCheckLobby(f,&snapshot)==NRUnknownResume);
         resume=&empty;
-        assert(NRCheckLobby(f)==NRUnknownResume);
+        assert(NRCheckLobby(f,&snapshot)==NRUnknownResume);
         resume=&yes;
-        assert(NRCheckLobby(f)==NRResume);
+        assert(NRCheckLobby(f,&snapshot)==NRResume);
         resume=&no;
-        assert(NRCheckLobby(f)==NRUnknownSync);
-        hasHandler=true;
-        assert(NRCheckLobby(f)==NRUnknownSync);
+        assert(NRCheckLobby(f,&snapshot)==NRUnknownSync);
         sync=&no;
+        assert(NRCheckLobby(f,&snapshot)==NRAllowed && NRLiveLobby());
+        assert([snapshot isEqual:@"scene=HeroSelectScene state=null trans=false run=false hdl=false sync=false wait=false"]);
+        alias=@"MainMenuScene";
+        assert(NRCheckLobby(f,&snapshot)==NRAllowed);
+        alias=@"HeroSelectScene";
+        gameLoaded=true;
+        assert(!NRLiveLobby());
+        gameLoaded=false;
+        loaded=false;
+        assert(NRCheckLobby(f,&snapshot)==NRNotMenu && !NRLiveLobby());
+        loaded=true; failedLoad=true;
+        assert(NRCheckLobby(f,&snapshot)==NRNotMenu && !NRLiveLobby());
+        failedLoad=false; failedState=true;
+        assert(NRCheckLobby(f,&snapshot)==NRState && [snapshot containsString:@"state=?"]);
+        failedState=false; missingField=true;
+        assert(NRCheckLobby(f,&snapshot)==NRUnknownSync && [snapshot containsString:@"hdl=?"]);
+        missingField=false; skippedRead=true;
+        assert(NRCheckLobby(f,&snapshot)==NRUnknownSync && !NRLiveLobby());
+        skippedRead=false; skippedInit=true;
+        assert(NRCheckLobby(f,&snapshot)==NRState && !NRLiveLobby());
+        skippedInit=false; initialized=true;
+        assert(NRCheckLobby(f,&snapshot)==NRState);
+        hasHandler=true; sync=NULL;
+        assert(NRCheckLobby(f,&snapshot)==NRUnknownSync);
+        sync=&no;
+        failedSyncField=true;
+        assert(NRCheckLobby(f,&snapshot)==NRUnknownSync);
+        failedSyncField=false;
         handling=true;
-        assert(NRCheckLobby(f)==NRSync);
+        assert(NRCheckLobby(f,&snapshot)==NRSync);
         handling=false;
-        assert(NRCheckLobby(f)==NRState);
+        assert(NRCheckLobby(f,&snapshot)==NRState);
         current=&replay;
-        assert(NRCheckLobby(f)==NRReplay);
+        assert(NRCheckLobby(f,&snapshot)==NRReplay);
         current=&run;
-        assert(NRCheckLobby(f)==NRInRun);
+        assert(NRCheckLobby(f,&snapshot)==NRInRun);
         current=&empty;
-        assert(NRCheckLobby(f)==NRAllowed);
+        assert(NRCheckLobby(f,&snapshot)==NRAllowed);
+        assert([snapshot containsString:@"state=EmptyState"]);
+        assert(NRLiveLobby());
         transition=true;
-        assert(NRCheckLobby(f)==NRUnstable);
+        assert(NRCheckLobby(f,&snapshot)==NRUnstable);
         transition=false;
         wrongScene=true;
-        assert(NRCheckLobby(f)==NRNotMenu);
+        assert(NRCheckLobby(f,&snapshot)==NRNotMenu);
     }
 }
