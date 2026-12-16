@@ -1,0 +1,27 @@
+name: Build BPP iOS Shortcut
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Generate and sign 更新BPP
+        run: |
+          set -euo pipefail
+          python3 -B scripts/build_shortcut.py --output out/ota/更新BPP.unsigned.shortcut
+          shortcuts sign --mode anyone --input out/ota/更新BPP.unsigned.shortcut --output out/ota/更新BPP.shortcut
+          test -s out/ota/更新BPP.shortcut
+          test "$(head -c 4 out/ota/更新BPP.shortcut)" = AEA1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BPP-iOS-Shortcut
+          path: out/ota/更新BPP.shortcut
+          if-no-files-found: error

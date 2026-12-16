@@ -90,44 +90,29 @@ python3 -B scripts/publish_ota.py "$build" --full --notes '整包替换，勿扁
 - `--upload-full` 在增量旁附完整包，主入口仍为 patch。`--full` 仅发完整 plugin.zip，入口为 full。`--repo` 锁定上述私仓。标签由版本和构建来源前九位组成，如 `v0.6.0-f2b40c4c0`。同标签只补缺失资产，已有同名文件须大小、SHA-256 一致。若冲突，换新源码提交重新构建。脚本从 Release API 核对精确资产 URL、状态及摘要，再用 [Contents API](https://docs.github.com/en/rest/repos/contents) 更新默认分支根目录 latest.json，最后推送。若中途失败，检查远端 Release 与 latest 后再重试，不要并行发布。
 - 验收后将已安装构建目录下的 `BPPCatalog.bundle/panel-inputs.json` 复制到上例 `$base`（先 `mkdir -p "$(dirname "$base")"`）。仅上传成功时不要移动基线。
 
-#### iPhone 一次性配置单仓只读 PAT
+#### iPhone 三步配置「更新BPP」
 
-在 GitHub 头像 → Settings → Developer settings → Personal access tokens → [Fine-grained tokens](https://github.com/settings/personal-access-tokens) → Generate new token，填写名字和短有效期。Resource owner 选 `thunderning`，Repository access 选 **Only select repositories**，只勾选 `bpp-ios-private-transfer`。Permissions → Repository permissions → **Contents → Read-only**，保留自动要求的 Metadata 只读，其余不开。生成后仅复制到自己的快捷指令请求头。看不到该仓库时先核对账号和授权资格。参见 [GitHub 令牌管理](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)。
+1. **导入签名件。** 在 GitHub Actions 手动运行 [Build BPP iOS Shortcut](../.github/workflows/build-shortcut.yml)，下载 `BPP-iOS-Shortcut`，解压后在 iPhone 打开 **更新BPP.shortcut**。也可按下方命令在 Mac 签名后传到手机。保留名称「更新BPP」，核对来源和两个请求地址。未签名文件只供构建。
+2. **粘贴只读 PAT。** 在 [GitHub Fine-grained tokens](https://github.com/settings/personal-access-tokens) 生成短期令牌，Resource owner 选 `thunderning`，Only select repositories 仅勾 `bpp-ios-private-transfer`，仅授予 **Contents → Read-only** 和必需的 Metadata 读取权限。粘贴到导入问题，若未弹出或日后换令牌，编辑首个「文本」。令牌明文可见，注意 iCloud 同步，切勿分享已配置的指令、截图或重新签名上传，泄露立即撤销。
+3. **选两个目录。** 编辑指令，按底部注释依次将两个「存储文件」设为「我的 iPhone/LiveContainer/Tweaks/bazaar」及其 **BPPCatalog.bundle** 子目录，两处均关闭「询问存储位置」、开启「覆盖现有文件」。保留上方完整包的询问开关。目录授权无法随文件分发，未选好不要运行。
 
-快捷指令里的令牌可被有编辑权限的人看到，留意 iCloud 同步，勿分享指令、导出、截图、显示令牌或拼入 URL。过期时换新，泄露即撤销。PAT 不交给 Bark 或发布脚本。
+每次先退出游戏和 LiveContainer，备份旧两件套。首次手动运行并授权，之后可点 Bark。核对版本、模式和说明再确认。旧通知会停止，手动运行可取最新。**full** 请选择 Tweaks 外的暂存目录保存 BPP.zip，在「文件」App 手动解压，移走旧两件，换入新 dylib 和整个 bundle（含 art 和 _framework）。**patch** 只覆盖清单中的插件与资源，保留卡图和 WASM。更新后核对目录、build.json，冷启动检查面板、卡图和十胜数据，再更新发布机基线。
 
-#### 搭建快捷指令「更新BPP」
+<details>
+<summary>Mac 签名、实现依据与首测边界</summary>
 
-在「快捷指令」点 +，改名「更新BPP」。下列变量均用动作输出的魔法变量，动作名随系统语言可能略有不同。参见 Apple 的 [URL 调用](https://support.apple.com/guide/shortcuts/run-a-shortcut-from-a-url-apd624386f42/ios) 与 [获取 URL 内容](https://support.apple.com/guide/shortcuts/request-your-first-api-apd58d46713f/ios)。
+在仓库根目录使用 Python 3 和带「快捷指令」的 macOS。Apple 签名时会接收模板副本，仅使用未填令牌的模板。
 
-1. 加「如果」→ 选择「快捷指令输入」→「有任何值」，无输入时设置为继续。Bark 的 `shortcuts://run-shortcut?name=…&input=text&text=…` 已传入解码后的资产地址。有输入分支用「获取文本」取原文为 `传入地址`，**先按下方规则验证**，失败用「显示提醒」+「停止此快捷指令」。不要尝试打开原文。无输入分支将 `传入地址` 设为空文本。
-2. 在「结束如果」之后加「URL」写死 `https://api.github.com/repos/thunderning/bpp-ios-private-transfer/contents/latest.json`。加「获取 URL 内容」→ GET → 展开请求头，按下表 latest 列填。接「从输入中获取字典」，用多个「获取字典值」取 `assetUrl`、`mode`、`assetName`、`assetSha256`、`build`、`notes`。缺字段、类型异常、非 patch/full、非预期 ZIP 名均停止。两入口都查一次固定清单，以识别完整包和过期通知。
-3. 手动运行取 `assetUrl` 为候选地址。若 `传入地址` 有值，先要求它与最新 `assetUrl` 完全相等，否则提示「旧通知，请手动更新」并停止，相等时直接用传入值。对候选地址再次执行下方验证。用「显示提醒」显示 build、模式和说明，开启取消按钮，确认手机为此次基线且已退出游戏。
-4. 加「URL」填**按验证结果重新构造**的地址，「获取 URL 内容」→ GET，填资产列请求头。用「设定名称」将二进制结果命名为 `BPP.zip`，不要先转文本。「生成哈希」选 SHA-256，输入为 ZIP 文件，转小写后与 `assetSha256` 比较，不等即停止。后面的提取或存储均引用 ZIP 魔法变量，不要引用哈希文本。
-
-| 请求头 | latest | [Release 资产](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) |
-| --- | --- | --- |
-| Authorization | `Bearer <PAT>` | `Bearer <PAT>` |
-| Accept | `application/vnd.github.raw+json` | `application/octet-stream` |
-| X-GitHub-Api-Version | `2022-11-28` | `2022-11-28` |
-
-**验证动作必须在向候选地址附 PAT 前完成**。加「匹配文本」，开启区分大小写，输入为未经裁剪的单个纯文本，正则如下。加「计数」要求匹配结果恰好一个，再用「从匹配文本中获取组」取第 1 组，作为文本保留。用「文本」写死 `https://api.github.com/repos/thunderning/bpp-ios-private-transfer/releases/assets/` 并仅在末尾插入该组。任何不匹配、额外行、空白、端口、用户信息、查询、片段、编码或其它仓库均停止。不能只检查开头，也不能把浏览器下载链接交给带 PAT 的动作。
-
-```regex
-\Ahttps://api\.github\.com/repos/thunderning/bpp-ios-private-transfer/releases/assets/([0-9]+)\z
+```bash
+python3 -B scripts/build_shortcut.py --output out/ota/更新BPP.unsigned.shortcut
+shortcuts sign --mode anyone --input out/ota/更新BPP.unsigned.shortcut --output out/ota/更新BPP.shortcut
 ```
 
-资产 API 可能返回 200 或 302。仅让系统处理 HTTPS 下载，不手动向重定向目标转发 PAT。遇到 401/403/404、返回 JSON 错误、重定向失败或无法验证哈希就停止，核查令牌、资产和系统权限。
+- Apple 说明了 [命令行签名](https://support.apple.com/guide/shortcuts-mac/run-shortcuts-from-the-command-line-apd455c82f02/mac)、[导入问题](https://support.apple.com/guide/shortcuts/add-import-questions-to-shared-shortcuts-apdf330fd3a0/ios)、[URL 传入文本](https://support.apple.com/guide/shortcuts/run-a-shortcut-from-a-url-apd624386f42/ios) 和 [获取 URL 内容](https://support.apple.com/guide/shortcuts/request-your-first-api-apd58d46713f/ios)。plist 结构、客户端元数据和参数参考 [Cherri 结构记录](https://github.com/electrikmilk/cherri/blob/c50f7fca4ad075878e4c52cba999b7328ad432ae/.claude/skills/shortcut-format/SKILL.md)、[shortcut.go](https://github.com/electrikmilk/cherri/blob/c50f7fca4ad075878e4c52cba999b7328ad432ae/shortcut.go)、[动作定义](https://github.com/electrikmilk/cherri/tree/c50f7fca4ad075878e4c52cba999b7328ad432ae/actions) 和 [ScPL 旧版动作元数据](https://github.com/pfgithub/scpl/blob/master/src/Data/OutActions.json)。这些社区资料不能证明各 iOS 版本兼容。
+- 通知地址和清单地址均须完整匹配目标仓库的资产 API。指令只向固定 latest.json API 和用数字 ID 重拼的资产 API 添加授权，验证 ZIP 的 SHA-256 后才存储或解压。[资产 API](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 可返回 302，重定向由系统处理，指令不会另行给外域加授权。WSL 无法验证系统的跨域请求头处理。不要手动转发 PAT。
+- 本地仅检查二进制 plist 和离线逻辑。`AEA1` 只是文件头检查。托管 Mac 的签名权限、iOS 17/18/26 导入、Bark 跳转、目录选择及覆盖均待实测。若「文件」无法展开 bundle、返回路径无法核验或权限不足，停止并走 USB。保存后才可核对路径后缀和返回文件摘要，无法辨别同名目录或保证原子替换。若误选目录、写入中断或校验失败，先检查错误位置、恢复备份或重装完整包，再启动游戏。
 
-#### 解压与目录分流
-
-1. 加「如果 mode 为 full」→「存储文件」将 ZIP 放在「我的 iPhone」独立暂存目录 →「显示提醒」提示整包替换 →「停止此快捷指令」。用「文件」点 ZIP 解压，确认 bundle 内含 `art/` 和 `_framework/`，把旧两件套移到 Tweaks 外，再将新 dylib 和**整个** `BPPCatalog.bundle` 放到「我的 iPhone/LiveContainer/Tweaks/bazaar/」。不要把外层目录或散开的图像、WASM 放进去。需从 patch 切换全量时，优先用 `--full` 更新入口后手动运行，或走 USB。
-2. patch 分支加「提取归档」，输入为校验过的 ZIP。若输出是文件夹，用「获取文件夹内容」打开递归，若输出是混合列表，用「重复每一项」展开其中的文件夹并收集普通文件。不要对文件夹本身执行存储。系统若把 bundle 当作不可展开的包、无法看到内部文件或无法选中 LiveContainer 目录，停止并走 USB。
-3. 第一遍「重复每一项」→「获取文件的详细信息」取完整名称（确认含扩展名，若系统隐藏扩展名，用名称和文件扩展名还原一次）。检查有且仅有一份 `patch.json`、`plugin.json`、`BazaarPlusPlus.dylib`、`build.json`、`panel-inputs.json`。从 patch.json 获取字典，核对 build 与 latest 一致，取 files 的所有键。逐个文件以第 4 步对应的相对路径查键，缺键、重名或普通文件总数不等于键数加一时停止。这样即使系统展开后只剩文件名也能核对清单。
-4. 第二遍「重复每一项」嵌套「如果」，每个「存储文件」输入都选**重复项目文件本身**，关闭「询问存储位置」，开启「覆盖现有文件」。首次用文件夹选择器固定两个目标，不用外部传入的路径。
-   - `patch.json` 和 `plugin.json` 是根目录元数据，跳过存储。`BazaarPlusPlus.dylib` 是根目录文件，存到 `LiveContainer/Tweaks/bazaar/`。
-   - 其余文件的清单键为 `BPPCatalog.bundle/` 加完整文件名，逐个存到 `LiveContainer/Tweaks/bazaar/BPPCatalog.bundle/`。包括前端文件、许可证、build.json、panel-inputs.json，以及随包提供的两份数据。**不替换 bundle 目录**，保留约 47 MB 卡图与 11 MB WASM。
-5. 任一写入失败都不要启动游戏，恢复备份或走全量。完成后核对两处文件和 build.json，冷启动检查面板、卡图、十胜数据。首次先手动运行授权，再测试点击 Bark。通知未跳转时手动运行即可。
+</details>
 
 ## 单独打包桌面注入工具
 
