@@ -95,6 +95,7 @@ int main(void) {
         assert(controls.clock==(phase==NRPlaying));
         assert(!NRPlaybackControls(session.phase,false).clock);
         assert(NRGuarded(&session)==(phase!=NRIdle));
+        assert(NRReducedFrame(session.phase)==(phase>=NRLoadScreen && phase<=NRFinished));
     }
     assert(NRBarHit(10,4,10,4,300,48));
     assert(NRBarHit(309,51,10,4,300,48));

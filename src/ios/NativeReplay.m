@@ -275,6 +275,7 @@ static NSMutableArray<NSString *> *timings;
 static dispatch_queue_t logQueue;
 
 BOOL NativeReplayPlaybackActive(void) { return NRGuarded(&playback); }
+BOOL NativeReplayReducedFrame(void) { return NRReducedFrame(playback.phase); }
 
 static NSString *Stage(NRPhase phase) {
     static NSString *const names[]={@"空闲",@"验读",@"加载游戏",@"过渡场景",@"等待服务",@"建板",@"初始化服务",
@@ -335,8 +336,10 @@ static void ReplayAgain(void) {
 void NRPlaybackTick(GameFrameSnapshot *frame) {
     if (!NativeReplayPlaybackActive()) return;
     double now=Now();
-    observedFrame=frame;
-    NRMenuObserve(&menuSamples,now,LobbyForRebuild() && NRSceneLoaded(NRLobbyScene)==NRYes);
+    if (!NativeReplayReducedFrame()) {
+        observedFrame=frame;
+        NRMenuObserve(&menuSamples,now,LobbyForRebuild() && NRSceneLoaded(NRLobbyScene)==NRYes);
+    }
     @try {
         if (playback.phase>=NRReturning) {
             BOOL lobby=!frame.isFallbackTick && !frame.changing && !frame.inGameScene &&
@@ -363,9 +366,10 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
             }
             return;
         }
+        if (NREngineTakeExit()) { StopPlayback(nil); return; }
         if (NRExpired(&playback,now)) { StopPlayback(@"等待超时"); return; }
         if (playback.phase==NRReading || frame.isFallbackTick || !BindUnity()) return;
-        if (overlay && overlay.superview.subviews.lastObject!=overlay)
+        if (frame.isLowFreq && overlay && overlay.superview.subviews.lastObject!=overlay)
             [overlay.superview bringSubviewToFront:overlay];
         if (playback.phase==NRLoadGame) {
             NSString *reason=nil;
@@ -377,7 +381,7 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
             BPPCombatExperiment(YES);
         }
         NSString *failure=nil;
-        NRPhase next=NREngineTick(playback.phase,now-playback.entered,&failure);
+        NRPhase next=NREngineTick(playback.phase,now-playback.entered,frame.isLowFreq,&failure);
         if (failure) StopPlayback(failure);
         else if (next!=playback.phase) Advance(next);
     } @catch (__unused NSException *exception) { StopPlayback(@"游戏接口异常"); }

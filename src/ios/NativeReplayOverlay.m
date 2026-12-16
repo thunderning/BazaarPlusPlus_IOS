@@ -1,16 +1,18 @@
 #import "NativeReplayOverlay.h"
 #import "CombatStatus.h"
+#import "NativeReplayOverlayState.h"
 
 @interface NRReplayOverlay ()
 @property(nonatomic) UIStackView *bar;
 @property(nonatomic) UILabel *status;
 @property(nonatomic) UIButton *again,*pause,*speed,*leaveButton;
 @property(nonatomic,copy) dispatch_block_t exitAction,replayAction;
-@property(nonatomic) NRPhase phase;
 @property(nonatomic) NSDictionary *clock;
 @end
 
-@implementation NRReplayOverlay
+@implementation NRReplayOverlay {
+    NRBarState _display;
+}
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     (void)event;
     CGRect r=self.bar.frame;
@@ -36,8 +38,8 @@
     view.status.adjustsFontSizeToFitWidth=YES;
     view.status.minimumScaleFactor=0.65;
     view.again=[view control:@"重播" selector:@selector(replay)];
-    view.pause=[view control:@"暂停" selector:@selector(pauseGame)];
-    view.speed=[view control:@"1×" selector:@selector(cycle)];
+    view.pause=[view control:nil selector:@selector(pauseGame)];
+    view.speed=[view control:nil selector:@selector(cycle)];
     view.leaveButton=[view control:@"退出" selector:@selector(leave)];
     UIStackView *bar=[[UIStackView alloc] initWithArrangedSubviews:@[view.status,view.pause,view.speed,view.again,view.leaveButton]];
     view.bar=bar;
@@ -57,13 +59,13 @@
         [view.status.widthAnchor constraintGreaterThanOrEqualToConstant:75],
     ]];
     [NSNotificationCenter.defaultCenter addObserver:view selector:@selector(clockChanged:)
-        name:BPPCombatClockChanged object:nil];
+        name:BPPReplayClockChanged object:nil];
     return view;
 }
 - (UIButton *)control:(NSString *)text selector:(SEL)selector {
     UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
     b.tintColor=[UIColor colorWithRed:1 green:0.82 blue:0.46 alpha:1];
-    [b setTitle:text forState:UIControlStateNormal];
+    if (text) [b setTitle:text forState:UIControlStateNormal];
     [b addTarget:self action:selector forControlEvents:UIControlEventTouchUpInside];
     [b.widthAnchor constraintGreaterThanOrEqualToConstant:46].active=YES;
     [b.heightAnchor constraintEqualToConstant:44].active=YES;
@@ -75,18 +77,16 @@
 - (void)pauseGame { if (self.pause.enabled) BPPCombatStatusTogglePause(); }
 - (void)clockChanged:(NSNotification *)note {
     self.clock=note.userInfo;
-    [self showPhase:self.phase label:self.status.text];
+    [self showPhase:_display.phase label:nil];
 }
 - (void)showPhase:(NRPhase)phase label:(NSString *)label {
-    self.phase=phase;
-    NRControls controls=NRPlaybackControls(phase,[self.clock[@"active"] boolValue]);
-    self.pause.enabled=controls.clock;
-    self.speed.enabled=controls.clock;
-    self.again.enabled=controls.replay;
-    self.leaveButton.enabled=controls.exit;
-    [self.pause setTitle:[self.clock[@"paused"] boolValue] ? @"继续" : @"暂停" forState:UIControlStateNormal];
-    [self.speed setTitle:self.clock[@"speed"] ?: @"1×" forState:UIControlStateNormal];
-    self.status.text=phase==NRPlaying ? self.clock[@"time"] ?: @"播放中" : label;
-    [self.superview bringSubviewToFront:self];
+    unsigned changes=NRBarUpdate(&_display,phase,self.clock,label);
+    if (changes & NRClockEnabled) self.pause.enabled=self.speed.enabled=_display.controls.clock;
+    if (changes & NRReplayEnabled) self.again.enabled=_display.controls.replay;
+    if (changes & NRExitEnabled) self.leaveButton.enabled=_display.controls.exit;
+    if (changes & NRPauseTitle) [self.pause setTitle:_display.pauseTitle forState:UIControlStateNormal];
+    if (changes & NRSpeedTitle) [self.speed setTitle:_display.speedTitle forState:UIControlStateNormal];
+    if (changes & NRStatusText) self.status.text=_display.status;
+    if (changes & NRFront) [self.superview bringSubviewToFront:self];
 }
 @end

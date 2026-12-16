@@ -7,4 +7,5 @@ void NRBaseline(GameFrameSnapshot *frame);
 void NRBegin(NSString *run,NSString *battle,GameFrameSnapshot *frame);
 void NRObserve(GameFrameSnapshot *frame,BOOL interrupted);
 BOOL NativeReplayPlaybackActive(void);
+BOOL NativeReplayReducedFrame(void);
 void NRPlaybackTick(GameFrameSnapshot *frame);

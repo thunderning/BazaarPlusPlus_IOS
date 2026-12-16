@@ -1,9 +1,11 @@
 #import "CombatStatus.h"
+#import "NativeReplayGate.h"
 #import "GameFrameSchedule.h"
 #import "UnityRuntime.h"
 #import <UIKit/UIKit.h>
 #import <math.h>
 
+NSNotificationName const BPPReplayClockChanged = @"BPPReplayClockChanged";
 NSNotificationName const BPPCombatClockChanged = @"BPPCombatClockChanged";
 
 static NSString *const CombatEnabledPreference = @"BPP.CombatStatus.Enabled";
@@ -58,6 +60,7 @@ static NSString *FormatElapsedMs(double ms) {
 @property(nonatomic) double logicalElapsedMs;
 @property(nonatomic) double lastCombatElapsedMs;
 @property(nonatomic) BOOL wasInCombat;
+@property(nonatomic) double nextReplayClock;
 @property(nonatomic) NSTimeInterval lastBeforeCanvasNow;
 @property(nonatomic) int32_t lastTimeFrameCount;
 @property(nonatomic) NSTimeInterval lastFallbackTickNow;
@@ -785,8 +788,9 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
         @"speed": speedText,
         @"vaultRect": [NSValue valueWithCGRect:vault],
     };
+    NSNotificationName name=experiment ? BPPReplayClockChanged : BPPCombatClockChanged;
     dispatch_block_t post = ^{
-        [NSNotificationCenter.defaultCenter postNotificationName:BPPCombatClockChanged object:nil userInfo:info];
+        [NSNotificationCenter.defaultCenter postNotificationName:name object:nil userInfo:info];
     };
     if (NSThread.isMainThread) post();
     else dispatch_async(dispatch_get_main_queue(), post);
@@ -825,7 +829,9 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     _lastEligible = eligible;
     _lastHiddenByHud = hiddenByHud;
 
-    if (eligible && !hiddenByHud) {
+    // The experiment has its own UIKit bar. Event and control changes publish immediately.
+    if (experiment && !NRClockDue(&_nextReplayClock,now)) return;
+    if (!experiment && eligible && !hiddenByHud) {
         [self observeVaultAtNow:now appearing:!wasEligibleAndVisible];
     }
     [self publishStateIfVisibleChanged:hiddenByHud];
@@ -927,6 +933,8 @@ void BPPCombatExperiment(BOOL active) {
     if (experiment==active) return;
     CombatStatusController *ctrl=SharedController();
     experiment=active;
+    ctrl.nextReplayClock=0;
+    ctrl.hasLastUi=NO;
     if (active) {
         previousEnabled=ctrl.enabled;
         previousSpeed=ctrl.speedMultiplier;

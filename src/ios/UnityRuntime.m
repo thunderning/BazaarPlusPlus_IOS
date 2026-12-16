@@ -587,6 +587,21 @@ Object *UnityCreateInvokeDelegate(ClassInfo *delegateType, int invokeArity,
     return BuildPatchedDelegate(delegateType, init, placeholder, callback);
 }
 
+Object *UnityCreateSessionAction(uintptr_t key,void (*callback)(uintptr_t,const MethodInfo *)) {
+    // 13334 Action.Invoke, Continue and Exit pass Delegate.method_code in x0.
+    // This IntPtr belongs to our new Action, never a game-owned listener.
+    static const uint32_t expected[5]={0xf9400c02,0xf9402008,0xf9401401,0xaa0803e0,0xd61f0040};
+    ClassInfo *base=FindClass("System","Delegate");
+    FieldInfo *code=base ? unity.class_get_field_from_name(base,"method_code") : NULL;
+    const Type *type=code ? unity.field_get_type(code) : NULL;
+    ClassInfo *intptr=FindClass("System","IntPtr");
+    if (!key || !type || !intptr || unity.field_get_offset(code)!=0x40 ||
+        unity.class_from_type(type)!=intptr) return NULL;
+    Object *action=UnityCreateInvokeDelegate(FindClass("System","Action"),0,expected,(void *)callback);
+    if (action) memcpy((uint8_t *)action+0x40,&key,sizeof(key));
+    return action;
+}
+
 Object *UnityCreateTriggerDelegate(ClassInfo *delegateType, const MethodInfo *trigger,
                                      size_t offsetInsns, const uint32_t *expected,
                                      size_t expectedCount, void *callback, NSString **outError) {

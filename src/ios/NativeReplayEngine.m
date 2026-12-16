@@ -144,23 +144,78 @@ static void DisableExit(Object *buttons) {
     if (Flag(exit,"get_IsEnabled")) Invoke(exit,"DisableButton",0,NULL);
     Hide(exit);
 }
-static BOOL Suppress(Object *board) {
+// Only our own Action is rooted. Never chain or restore the live run listeners.
+static GCHandle exitActionHandle,exitController;
+static uintptr_t exitSerial,exitKey;
+static BOOL requested,exitEnabledForPlayback,actionAttempted;
+static NRPhase lastPhase;
+static double lastCheck;
+
+static void ContinuePlaybackExit(uintptr_t key,const MethodInfo *method) {
+    (void)method;
+    if (NSThread.isMainThread && key && key==exitKey && exitEnabledForPlayback) requested=YES;
+}
+
+// Drain on the next tick, outside Unity's button dispatch stack.
+BOOL NREngineTakeExit(void) {
+    if (!requested) return NO;
+    requested=exitEnabledForPlayback=NO;
+    return YES;
+}
+
+static void SetContinue(Object *button,bool on) {
+    if (!button) return;
+    Object *go=Get(button,"get_gameObject");
+    if (Flag(button,"get_interactable")!=on) UnitySetArg(button,"set_interactable",&on);
+    if (go && Flag(go,"get_activeSelf")!=on) UnitySetArg(go,"SetActive",&on);
+}
+
+static void DetachContinue(void) {
+    exitKey=0;
+    requested=exitEnabledForPlayback=actionAttempted=NO;
+    Object *c=Target(exitController),*action=Target(exitActionHandle);
+    if (c && action) {
+        SetContinue(FIELD(c,"ContinueButton"),false);
+        if (FIELD(c,"ContinueClicked")==action) UnitySetObjectField(c,"ContinueClicked",NULL);
+        if (FIELD(c,"ExitClicked")==action) UnitySetObjectField(c,"ExitClicked",NULL);
+    }
+    Drop(&exitController);
+    Drop(&exitActionHandle);
+}
+
+static BOOL ReplaceAction(Object *c,const char *name,Object *value) {
+    return FIELD(c,name)==value || UnitySetObjectField(c,name,value);
+}
+
+static BOOL Suppress(Object *board,BOOL finished) {
     Object *c=FIELD(board,"boardRecapReplayButtonsController");
-    bool off=false;
+    if (exitController && Target(exitController)!=c) DetachContinue();
+    BOOL safe=YES;
     if (c) {
-        const char *events[]={"ContinueClicked","ExitClicked"};
-        for (unsigned i=0;i<2;i++)
-            if (FIELD(c,events[i]) && !UnitySetObjectField(c,events[i],NULL)) return NO;
+        if (!actionAttempted) {
+            actionAttempted=YES;
+            exitController=unity.gchandle_new(c,false);
+            exitKey=++exitSerial;
+            Object *action=exitController ? UnityCreateSessionAction(exitKey,ContinuePlaybackExit) : NULL;
+            if (action) exitActionHandle=unity.gchandle_new(action,false);
+        }
+        Object *action=Target(exitActionHandle);
+        BOOL owned=action && ReplaceAction(c,"ContinueClicked",action) && ReplaceAction(c,"ExitClicked",action);
+        if (!owned) {
+            BOOL cleared=ReplaceAction(c,"ContinueClicked",NULL);
+            safe=ReplaceAction(c,"ExitClicked",NULL) && cleared;
+            exitKey=0;
+            Drop(&exitActionHandle);
+        }
+        exitEnabledForPlayback=owned && finished;
         Object *button=FIELD(c,"ContinueButton"),*shown=Get(c,"get_ShownContinue");
-        if (shown) UnitySetArg(shown,"set_interactable",&off);
-        if (button && button!=shown) UnitySetArg(button,"set_interactable",&off);
-        Hide(button);
-        if (shown!=button) Hide(shown);
+        SetContinue(button,exitEnabledForPlayback);
+        if (shown!=button) SetContinue(shown,exitEnabledForPlayback);
     }
     DisableExit(Get(board,"get_ActiveBoardButtons"));
     DisableExit(FIELD(board,"defaultCombatBoardButtons"));
     DisableExit(FIELD(board,"defaultMerchantBoardButtons"));
-    return YES;
+    return safe;
 }
 static BOOL ToggleBoard(Object *board,bool show) {
     bool deactivate=!show;
@@ -168,8 +223,8 @@ static BOOL ToggleBoard(Object *board,bool show) {
     // Replay normally shows the controls itself. Do not reset an open recap.
     Object *controller=FIELD(board,"boardRecapReplayButtonsController");
     if (show && (Get(controller,"get_ShownBack") || Get(controller,"get_ShownReplay")))
-        return Suppress(board);
-    return Invoke(board,"ShowReplayAndRecapButtons",2,(void *[]){&show,&deactivate}) && Suppress(board);
+        return Suppress(board,show);
+    return Invoke(board,"ShowReplayAndRecapButtons",2,(void *[]){&show,&deactivate}) && Suppress(board,show);
 }
 
 static Object *CollectionItem(Object *list,int index) {
@@ -505,16 +560,25 @@ static BOOL Ready(Object *board) {
 }
 BOOL NREngineReplay(void) {
     Object *state=Current(),*b=Board();
-    if (!b || !UnityIsKind(state,GAME("ReplayState")) || Flag(state,"get_IsReplaying")) return NO;
+    if (!b || !UnityIsKind(state,GAME("ReplayState"))) return NO;
+    // A native replay may already have started before the next low-frequency poll.
+    if (Flag(state,"get_IsReplaying")) return lastPhase==NRFinished && Suppress(b,NO);
     HidePicker();
     Trigger("TryRefillOpponentHealthBar");
-    return ToggleBoard(b,false) && Invoke(state,"Replay",0,NULL) && Suppress(b);
+    return ToggleBoard(b,false) && Invoke(state,"Replay",0,NULL) && Suppress(b,NO);
 }
 
-NRPhase NREngineTick(NRPhase phase,double elapsed,NSString **failure) {
+NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failure) {
 #define REQUIRE(x,why) do { if (!(x)) { *failure=why; return phase; } } while (0)
-    Object *board=phase>=NRBoard ? Board() : NULL;
-    if (board) REQUIRE(Suppress(board),@"无法禁用战后按钮");
+    BOOL changed=phase!=lastPhase;
+    lastPhase=phase;
+    BOOL playback=phase>=NRStarting && phase<=NRFinished;
+    if (playback && !changed && !lowFreq) return phase;
+    BOOL inspect=changed || (lowFreq && (elapsed<lastCheck || elapsed-lastCheck>=0.25));
+    if (inspect) lastCheck=elapsed;
+    Object *board=phase>=NRBoard && (!playback || inspect) ? Board() : NULL;
+    // Init installs the live run listeners. Bind only once that task has finished.
+    if (board && inspect && phase>=NRActivate) REQUIRE(Suppress(board,phase==NRFinished),@"无法隔离原生退出委托");
     Object *result=NULL;
     if (pending) {
         Object *task=Target(pending);
@@ -641,9 +705,12 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,NSString **failure) {
             Object *playing=Get(state,"get_IsReplaying");
             REQUIRE(UnityIsClass(playing,"Boolean"),@"无法读取播放状态");
             // The Unity Replay button starts playback directly, without ReplayAgain.
-            if (UnityUnboxBool(playing)) return NRPlaying;
+            if (UnityUnboxBool(playing)) {
+                if (phase==NRFinished) REQUIRE(Suppress(board ?: Board(),NO),@"重播控制接管失败");
+                return NRPlaying;
+            }
             if (phase==NRPlaying) {
-                REQUIRE(ToggleBoard(board,true),@"无法显示原生重播和战报");
+                REQUIRE(ToggleBoard(board ?: Board(),true),@"无法显示原生重播和战报");
                 HidePicker();
                 return NRFinished;
             }
@@ -656,6 +723,7 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,NSString **failure) {
 
 BOOL NREngineLobby(void) { return NRLiveLobby(); }
 NSString *NREngineExit(BOOL failed) {
+    DetachContinue();
     Drop(&pending);
     if (!dirty) return @"未切场";
     Object *portrait=Target(portraitHandle);
@@ -682,6 +750,8 @@ NSString *NREngineExit(BOOL failed) {
     return Scene("LoadScene",NRLobbyScene) ? @"回退加载大厅" : @"回退失败";
 }
 void NREngineRelease(void) {
+    DetachContinue();
+    lastPhase=NRIdle; lastCheck=0;
     Drop(&pending); Drop(&manager); Drop(&processor); Drop(&saved); Drop(&previous);
     Drop(&portraitHandle); Drop(&skillLists[0]); Drop(&skillLists[1]);
     recordedOpening=nil;

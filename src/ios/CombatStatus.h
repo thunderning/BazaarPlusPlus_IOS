@@ -4,6 +4,7 @@
 Object *BPPCombatBoard(NSTimeInterval now);
 
 extern NSNotificationName const BPPCombatClockChanged;
+extern NSNotificationName const BPPReplayClockChanged;
 
 BOOL BPPCombatStatusIsEnabled(void);
 void BPPCombatStatusSetEnabled(BOOL enabled);

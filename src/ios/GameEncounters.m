@@ -1,5 +1,6 @@
 #import "GameEncounters.h"
 #import "HistoryArchive.h"
+#import "NativeReplay.h"
 #import "HistoryValues.h"
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
@@ -290,7 +291,7 @@ static NSArray *TenWinShop(ClassInfo *data, ClassInfo *item) {
 
 NSDictionary *ReadTenWinRun(void) {
     NSDictionary *empty = @{@"hero": NSNull.null, @"board": @[], @"stash": @[], @"shop": @[]};
-    if (!BindUnity()) return empty;
+    if (NativeReplayPlaybackActive() || !BindUnity()) return empty;
     NSString *role = EncounterRole();
     if (!role || [role isEqual:@"combat"]) return empty;
     ClassInfo *data = FindClass("TheBazaar", "Data");
@@ -2470,7 +2471,9 @@ static void DeferTooltipFade(Object *controller, const MethodInfo *method) {
         if (nativeFades[i].type != type) continue;
         NativeTooltipFade start = nativeFades[i].start;
         @autoreleasepool {
-            if (![encounterTooltip deferFade:controller method:method start:start]) start(controller, method);
+            // Replay skips the encounter layout pass, so let Unity present long-press details directly.
+            if (NativeReplayPlaybackActive() || ![encounterTooltip deferFade:controller method:method start:start])
+                start(controller, method);
         }
         return;
     }

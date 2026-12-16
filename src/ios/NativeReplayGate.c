@@ -117,3 +117,14 @@ NRControls NRPlaybackControls(NRPhase phase,bool combatActive) {
 bool NRBarHit(double x,double y,double left,double top,double width,double height) {
     return x>=left && y>=top && x<left+width && y<top+height;
 }
+
+bool NRClockDue(double *next,double now) {
+    if (now+1e-6<*next) return false;
+    *next=now+0.1;
+    return true;
+}
+
+bool NRReducedFrame(NRPhase phase) {
+    // The pre-load gate and return confirmation still require the full lobby sample.
+    return phase>NRLoadGame && phase<NRReturning;
+}

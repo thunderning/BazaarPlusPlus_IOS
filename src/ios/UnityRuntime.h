@@ -111,6 +111,7 @@ BOOL UnitySetObjectField(Object *target, const char *name, Object *value);
 BOOL UnityHasGCWriteBarrier(void);
 void UnityGCWriteBarrierSet(Object *object, void **slot, void *value);
 
+Object *UnityCreateSessionAction(uintptr_t key,void (*callback)(uintptr_t,const MethodInfo *));
 Object *UnityCreateInvokeDelegate(ClassInfo *delegateType, int invokeArity,
                                     const uint32_t expected[5], void *callback);
 Object *UnityCreateTriggerDelegate(ClassInfo *delegateType, const MethodInfo *trigger,

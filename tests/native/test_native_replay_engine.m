@@ -13,8 +13,18 @@ static Object board={"BoardManager"},controller={"BoardRecapReplayButtonsControl
     state={"ReplayState"},service={"GameServiceManager"},buttons={"BoardButtonsManager"},
     exitButton={"ExitButton"},continueButton={"Button"},done={"Boolean"},off={"Boolean"},
     task={"Task"},rm={"RunManager"},handler={"GameSimHandler"},token={"CancellationToken"};
-static BOOL recap,playing,exposed,blocked,completed,faulted,reset,returnedToMenu,loadedMenu;
-static int shows;
+static BOOL recap,playing,blocked,completed,faulted,reset,returnedToMenu,loadedMenu;
+static int shows,roots,reads,bindings,writes,searches,boardReads;
+static Object action={"Action"},*continueAction,*exitAction;
+static BOOL activeButton=YES,interactable=YES,exitEnabled=YES,exitVisible=YES,failAction,failBind;
+static uintptr_t callbackToken;
+static void (*tap)(uintptr_t,const MethodInfo *);
+Object *UnityCreateSessionAction(uintptr_t key,void (*callback)(uintptr_t,const MethodInfo *)) {
+    callbackToken=key;
+    tap=callback;
+    return failAction ? NULL : &action;
+}
+static GCHandle RootObject(Object *o,bool pinned) { roots++; return (GCHandle)o; }
 static Object player={"Player"},hand={"Hand"},container={"SocketedContainer"},skills={"List"},
     item={"ItemCard"},skill={"SkillCard"},updates={"Dictionary"},update={"SimUpdateCard"},
     stats={"Stats"},attrs={"Attributes"},optional={"Nullable"},enumBox={"Enum"},tags={"HashSet"};
@@ -32,23 +42,24 @@ bool NRLiveLobby(void) { return liveLobby; }
 NRFlag NRSceneLoaded(int sceneID) { return sceneID==NRGameScene ? NRYes : NRNo; }
 static ClassInfo *ObjectClass(Object *obj) { return (ClassInfo *)obj->kind; }
 static Object *Unroot(GCHandle h) { return (Object *)h; }
-static void Free(GCHandle h) { (void)h; }
+static void Free(GCHandle h) { if ((Object *)h==&controller || (Object *)h==&action) roots--; }
 static Object *TypeObjectStub(const Type *t) { return &rm; }
 static const Type *ClassType(ClassInfo *k) { return (const Type *)k; }
 static void *Unbox(Object *o) { return o; }
-UnityApi unity={.string_new=String,.object_new=Allocate,.method_get_param=Param,.class_from_type=FromType,.type_get_object=TypeObjectStub,.class_get_type=ClassType,.object_get_class=ObjectClass,.gchandle_get_target=Unroot,.gchandle_free=Free,.object_unbox=Unbox};
+UnityApi unity={.gchandle_new=RootObject,.string_new=String,.object_new=Allocate,.method_get_param=Param,.class_from_type=FromType,.type_get_object=TypeObjectStub,.class_get_type=ClassType,.object_get_class=ObjectClass,.gchandle_get_target=Unroot,.gchandle_free=Free,.object_unbox=Unbox};
 ClassInfo *FindClass(const char *ns,const char *name) { return (ClassInfo *)name; }
 BOOL UnityIsClass(Object *o,const char *name) { return o && !strcmp(o->kind,name); }
 BOOL UnityIsKind(Object *o,ClassInfo *k) { return k && UnityIsClass(o,(const char *)k); }
 BOOL UnityUnboxBool(Object *value) { return value==&done; }
-Object *BPPCombatBoard(NSTimeInterval now) { return &board; }
+Object *BPPCombatBoard(NSTimeInterval now) { boardReads++; return &board; }
 Object *BPPCombatGameService(NSTimeInterval now) { return &service; }
-Object *UnityStaticGetter(ClassInfo *k,const char *method) { return !strcmp(method,"get_CurrentState") ? &state : !strcmp(method,"get_Instance") ? &instance : NULL; }
+Object *UnityStaticGetter(ClassInfo *k,const char *method) { if (!strcmp(method,"get_CurrentState")) reads++; return !strcmp(method,"get_CurrentState") ? &state : !strcmp(method,"get_Instance") ? &instance : NULL; }
 Object *UnityStaticFieldObject(ClassInfo *k,const char *field) { return !strcmp(field,"_serviceMap") ? &rm : !strcmp(field,"_gameSimHandler") && handlerReady ? &handler : !strcmp(field,"_messageProcessor") && handlerReady ? &proc : NULL; }
 Object *UnityFieldObject(Object *o,const char *field) {
     if (o==&instance && !strcmp(field,"_sharedVariablesSo")) return &shared;
     if (o==&board && !strcmp(field,"boardRecapReplayButtonsController")) return &controller;
-    if (o==&controller && (!strcmp(field,"ContinueClicked") || !strcmp(field,"ExitClicked"))) return exposed ? &handler : NULL;
+    if (o==&controller && !strcmp(field,"ContinueClicked")) return continueAction;
+    if (o==&controller && !strcmp(field,"ExitClicked")) return exitAction;
     if (o==&controller && (!strcmp(field,"ReplayClicked") || !strcmp(field,"RecapClicked") ||
                            !strcmp(field,"BackClicked"))) return &handler;
     if (o==&controller && (!strcmp(field,"ReplayButton") || !strcmp(field,"RecapButton") ||
@@ -58,10 +69,13 @@ Object *UnityFieldObject(Object *o,const char *field) {
     return NULL;
 }
 BOOL UnitySetObjectField(Object *o,const char *name,Object *value) {
-    assert(o==&controller && !value);
+    assert(o==&controller && (!value || value==&action));
     assert(!strcmp(name,"ContinueClicked") || !strcmp(name,"ExitClicked"));
-    if (!blocked) exposed=NO;
-    return !blocked;
+    bindings++;
+    if (blocked || (failBind && value && !strcmp(name,"ExitClicked"))) return NO;
+    if (!strcmp(name,"ContinueClicked")) continueAction=value;
+    else exitAction=value;
+    return YES;
 }
 Object *Get(Object *o,const char *method) {
     if (!o) return NULL;
@@ -76,14 +90,23 @@ Object *Get(Object *o,const char *method) {
     if (o==&controller && !strcmp(method,"get_ShownBack") && recap) return &done;
     if (o==&controller && !strcmp(method,"get_ShownContinue")) return &continueButton;
     if (o==&done && !strcmp(method,"get_interactable")) return &done;
-    if (o==&exitButton && !strcmp(method,"get_IsEnabled")) return &done;
+    if (o==&continueButton && !strcmp(method,"get_gameObject")) return o;
+    if (o==&continueButton && !strcmp(method,"get_activeSelf")) return activeButton ? &done : &off;
+    if (o==&continueButton && !strcmp(method,"get_interactable")) return interactable ? &done : &off;
+    if (o==&exitButton && !strcmp(method,"get_IsEnabled")) return exitEnabled ? &done : &off;
     if (o==&exitButton && !strcmp(method,"get_gameObject")) return &exitButton;
-    if (o==&exitButton && !strcmp(method,"get_activeSelf")) return &done;
+    if (o==&exitButton && !strcmp(method,"get_activeSelf")) return exitVisible ? &done : &off;
     return NULL;
 }
 void UnitySetArg(Object *o,const char *method,void *arg) {
     assert(o!=&done);
-    if (o==&exitButton || o==&continueButton) { assert(!*(bool *)arg); hidden++; }
+    if (o==&exitButton) { assert(!*(bool *)arg); hidden++; exitVisible=NO; }
+    if (o==&continueButton) {
+        writes++;
+        if (!strcmp(method,"SetActive")) activeButton=*(bool *)arg;
+        else if (!strcmp(method,"set_interactable")) interactable=*(bool *)arg;
+        else abort();
+    }
 }
 const MethodInfo *Method(ClassInfo *k,const char *name,int arity) { return k ? (const MethodInfo *)name : NULL; }
 Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
@@ -123,15 +146,15 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
         initializations++; handlerReady=YES;
     }
     if (!strcmp(name,"get_Item")) return &rm;
-    if (!strcmp(name,"Replay")) { assert(!exposed); calls++; exposed=YES; }
-    if (!strcmp(name,"DisableButton")) disabled++;
+    if (!strcmp(name,"Replay")) { assert(continueAction==&action && exitAction==&action); calls++; continueAction=&handler; }
+    if (!strcmp(name,"DisableButton")) { disabled++; exitEnabled=NO; }
     if (!strcmp(name,"ResetRunData")) reset=YES;
     if (!strcmp(name,"ReturnToMainMenu")) returnedToMenu=YES;
     if (!strcmp(name,"get_None")) return &token;
     if (!strcmp(name,"LoadScene")) { assert(*(int *)args[0]==NRLobbyScene && NRLobbyScene==2); loadedMenu=YES; return &task; }
     return NULL;
 }
-const MethodInfo *Overload(ClassInfo *c,const char *n,int count,unsigned i,ClassInfo *k) { return NULL; }
+const MethodInfo *Overload(ClassInfo *c,const char *n,int count,unsigned i,ClassInfo *k) { if (!strcmp(n,"FindObjectsByType")) searches++; return NULL; }
 Object *UnityNamedEnum(ClassInfo *k,const char *s) { return &enumBox; }
 NSString *UnityEnumName(Object *v) { return nil; }
 BOOL UnityUnboxInt32(Object *v,int32_t *out) { return NO; }
@@ -139,6 +162,15 @@ BOOL UnityIsActiveInHierarchy(Object *c) { return NO; }
 NSArray *UnityObjectsInList(Object *o,ClassInfo *k) { return nil; }
 BOOL UnityHasGCWriteBarrier(void) { return NO; }
 void UnityGCWriteBarrierSet(Object *o,void **slot,void *v) { abort(); }
+
+static void HotFrames(NRPhase phase,double start) {
+    NSString *failure=nil;
+    reads=bindings=writes=searches=boardReads=hidden=disabled=0;
+    for (int i=1;i<=120;i++)
+        assert(NREngineTick(phase,start+i/60.,i%6==0,&failure)==phase && !failure);
+    assert(reads==20 && boardReads<=8 && !bindings && !writes && !searches && !hidden && !disabled);
+    printf("phase %d, 120 frames, %d state reads, %d board checks, zero writes/searches\n",phase,reads,boardReads);
+}
 
 int main(void) {
     @autoreleasepool {
@@ -165,32 +197,61 @@ int main(void) {
         assert(EnsureHandler() && initializations==1);
         processor=0;
         assert(!EnsureHandler());
-        exposed=YES;
-        assert(NREngineReplay() && !exposed && disabled && hidden && calls==1);
+        continueAction=exitAction=&handler;
+        assert(NREngineReplay() && continueAction==&action && exitAction==&action && disabled && hidden && calls==1);
         playing=YES;
         assert(!NREngineReplay() && calls==1);
-        assert(NREngineTick(NRStarting,0.1,&failure)==NRPlaying && !failure);
-        exposed=YES;
-        assert(NREngineTick(NRPlaying,1,&failure)==NRPlaying && !exposed);
+        assert(NREngineTick(NRStarting,0.1,YES,&failure)==NRPlaying && !failure);
+        continueAction=exitAction=&handler;
+        assert(NREngineTick(NRPlaying,1,YES,&failure)==NRPlaying && continueAction==&action && exitAction==&action);
+        tap(callbackToken,NULL);
+        assert(!NREngineTakeExit() && !activeButton && !interactable);
+        HotFrames(NRPlaying,1);
         playing=NO;
-        assert(NREngineTick(NRPlaying,2,&failure)==NRFinished && !failure);
-        assert(shows==1);
-        assert(NREngineTick(NRFinished,3,&failure)==NRFinished && shows==1);
+        assert(NREngineTick(NRPlaying,3.1,YES,&failure)==NRFinished && !failure);
+        assert(shows==1 && activeButton && interactable && roots==2);
+        assert(NREngineTick(NRFinished,0,NO,&failure)==NRFinished);
+        HotFrames(NRFinished,0);
+        continueAction=exitAction=&handler;
+        exitVisible=exitEnabled=YES;
+        assert(NREngineTick(NRFinished,3,YES,&failure)==NRFinished && shows==1);
+        assert(continueAction==&action && exitAction==&action && !exitVisible && !exitEnabled);
+        assert(activeButton && interactable);
         playing=YES;
-        assert(NREngineTick(NRFinished,4,&failure)==NRPlaying && calls==1);
+        assert(NREngineReplay() && calls==1 && !activeButton);
+        assert(NREngineTick(NRFinished,4,YES,&failure)==NRPlaying && calls==1);
         playing=NO;
-        assert(NREngineTick(NRPlaying,5,&failure)==NRFinished && shows==2);
+        assert(NREngineTick(NRPlaying,5,YES,&failure)==NRFinished && shows==2);
         recap=YES;
-        assert(NREngineTick(NRPlaying,6,&failure)==NRFinished && shows==2);
+        assert(NREngineTick(NRPlaying,6,YES,&failure)==NRFinished && shows==2);
         recap=NO;
-        exposed=blocked=YES;
-        NREngineTick(NRFinished,3,&failure);
-        assert(failure);
-        exposed=blocked=NO; failure=nil;
+        uintptr_t old=callbackToken;
+        tap(old,NULL); tap(old,NULL);
+        assert(NREngineTakeExit() && !NREngineTakeExit());
+        NREngineRelease();
+        assert(!continueAction && !exitAction && roots==0);
+        tap(old,NULL);
+        assert(!NREngineTakeExit());
+        assert(Suppress(&board,YES) && callbackToken!=old && continueAction==&action && exitAction==&action);
+        tap(old,NULL);
+        assert(!NREngineTakeExit());
+        NREngineRelease();
+        failAction=YES;
+        continueAction=exitAction=&handler;
+        assert(Suppress(&board,YES) && !continueAction && !exitAction && !activeButton && !interactable);
+        NREngineRelease();
+        failAction=NO; failBind=YES; activeButton=interactable=YES;
+        continueAction=exitAction=&handler;
+        assert(Suppress(&board,YES) && !continueAction && !exitAction && !activeButton && !interactable);
+        NREngineRelease();
+        failBind=NO; blocked=YES; continueAction=exitAction=&handler;
+        NREngineTick(NRFinished,3,YES,&failure);
+        assert(failure && !activeButton && !interactable);
+        blocked=NO; failure=nil;
         pending=(GCHandle)&task;
-        assert(NREngineTick(NRInit,1,&failure)==NRInit && !failure);
+        assert(NREngineTick(NRInit,1,YES,&failure)==NRInit && !failure);
         completed=faulted=YES;
-        NREngineTick(NRInit,2,&failure);
+        NREngineTick(NRInit,2,YES,&failure);
         assert(failure && !returnedToMenu);
         NREngineExit(YES);
         assert(!reset && !returnedToMenu && !loadedMenu);
