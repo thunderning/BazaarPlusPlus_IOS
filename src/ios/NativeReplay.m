@@ -5,7 +5,7 @@
 #import "NativeReplayCleanup.h"
 #import "NativeReplayCodec.h"
 #import "NativeReplayStore.h"
-#import "NativeReplayGate.h"
+#import "NativeReplayResponses.h"
 #import "CombatStatus.h"
 #import "ReplayCapture.h"
 #import <UIKit/UIKit.h>
@@ -90,7 +90,7 @@ static void Finish(NSString *reason,NSArray<NSData *> *parts,NSDictionary *summa
     NSString *run=runID,*bid=battleID;
     NSDictionary *info=@{@"time":@(NSDate.date.timeIntervalSince1970),@"source":
         [NSString stringWithFormat:@"战后首次 F8129 %@ / F7950 %@ / T1380 同一实例 %@ ms",
-         firstReplay ?: @"—",firstProcessor ?: @"—",firstMatch ?: @"—"],@"newSim":@(replaced),@"window":MS(start),
+         firstReplay ?: @"—",firstProcessor ?: @"—",firstMatch ?: @"—"],@"newSim":replaced ? @YES : @NO,@"window":MS(start),
         @"summary":summary ?: @{},@"encode":elapsed ?: @0,@"reason":reason ?: @"",
         @"sizes":parts ? @[@(parts[0].length),@(parts[1].length),@(parts[2].length)] : @[]};
     Reset();
@@ -490,7 +490,7 @@ static void CheckPlay(NSDictionary *request,BOOL supported,dispatch_queue_t queu
                         lastCheckResult=result==NRAllowed ? @"可以播放" : reason;
                     }
                 }
-                reply(@{@"allowed":@(result==NRAllowed),@"reason":reason},nil);
+                reply(NRCheckResponse(result,reason),nil);
             });
         });
     };
@@ -544,8 +544,7 @@ BOOL NRRequest(NSDictionary *r,BOOL supported,dispatch_queue_t queue,void (^repl
                     if ([row[@"run"] isEqual:lastCheckedRun] && [row[@"battle"] isEqual:lastCheckedBattle])
                         row[@"lastCheck"]=lastCheckResult;
                 }
-                reply(@{@"supported":@(supported),@"active":@(until>Now()),@"rows":rows,
-                        @"playAllowed":@(reason && !reason.length),@"playReason":reason ?: @"",@"error":lastError ?: @""},nil);
+                reply(NRStatusResponse(supported,until,Now(),rows,reason,lastError),nil);
             });
         });
         return YES;

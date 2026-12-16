@@ -1,5 +1,13 @@
 #import "NativeReplayGate.h"
 #import "UnityRuntime.h"
+// GNU runtime defines YES/NO as casts, which cannot follow the @ literal prefix.
+#ifdef GNUSTEP
+#undef YES
+#undef NO
+#define YES __objc_yes
+#define NO __objc_no
+#endif
+#import "NativeReplayResponses.h"
 #include <assert.h>
 #include <string.h>
 
@@ -80,6 +88,26 @@ Object *UnityStaticGetter(ClassInfo *type,const char *method) {
     assert(!strcmp(method,"get_CurrentState"));
     return current;
 }
+static NSString *JSONText(NSDictionary *response) {
+    NSData *data=[NSJSONSerialization dataWithJSONObject:response options:0 error:NULL];
+    assert(data);
+    NSString *text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    fprintf(stderr,"%s\n",text.UTF8String);
+    return [[text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+            componentsJoinedByString:@""];
+}
+
+static void CheckResponses(NRDenial result,BOOL allowed) {
+    NSString *reason=allowed ? @"" : @"正在等待服务器响应";
+    NSString *check=JSONText(NRCheckResponse(result,reason));
+    NSString *status=JSONText(NRStatusResponse(allowed,allowed ? 2 : 1,1,@[@{@"packed":@1}],reason,nil));
+    assert([check containsString:(allowed ? @"\"allowed\":true" : @"\"allowed\":false")]);
+    assert([status containsString:(allowed ? @"\"playAllowed\":true" : @"\"playAllowed\":false")]);
+    assert([status containsString:(allowed ? @"\"active\":true" : @"\"active\":false")]);
+    assert([status containsString:(allowed ? @"\"supported\":true" : @"\"supported\":false")]);
+    assert([status containsString:@"\"packed\":1"]);
+}
+
 int main(void) {
     @autoreleasepool {
         NSString *snapshot=nil;
@@ -100,10 +128,13 @@ int main(void) {
         resume=&yes;
         assert(NRCheckLobby(f,&snapshot)==NRAllowed && NRLiveLobby());
         assert([snapshot isEqual:@"scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=false"]);
+        CheckResponses(NRCheckLobby(f,&snapshot),YES);
+        assert([JSONText(NRStatusResponse(YES,0,1,@[],nil,nil)) containsString:@"\"playAllowed\":false"]);
         combat=true;
         assert(NRCheckLobby(f,&snapshot)==NRInRun && !NRLiveLobby());
         combat=false; waiting=true;
         NRDenial denied=NRCheckLobby(f,&snapshot);
+        CheckResponses(denied,NO);
         assert(denied==NRWaiting && !NRLiveLobby());
         assert([[NSString stringWithUTF8String:NRDenialMessage(denied)] isEqual:@"正在等待服务器响应"]);
         waiting=false; sync=NULL;
