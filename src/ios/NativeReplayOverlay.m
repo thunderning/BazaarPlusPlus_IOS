@@ -2,6 +2,7 @@
 #import "CombatStatus.h"
 
 @interface NRReplayOverlay ()
+@property(nonatomic) UIStackView *bar;
 @property(nonatomic) UILabel *status;
 @property(nonatomic) UIButton *again,*pause,*speed,*leaveButton;
 @property(nonatomic,copy) dispatch_block_t exitAction,replayAction;
@@ -10,6 +11,11 @@
 @end
 
 @implementation NRReplayOverlay
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    (void)event;
+    CGRect r=self.bar.frame;
+    return !self.bar.hidden && NRBarHit(point.x,point.y,r.origin.x,r.origin.y,r.size.width,r.size.height);
+}
 + (instancetype)installWithExit:(dispatch_block_t)exit replay:(dispatch_block_t)replay {
     UIWindow *window=nil;
     for (UIWindowScene *scene in UIApplication.sharedApplication.connectedScenes) {
@@ -21,7 +27,6 @@
     NRReplayOverlay *view=[[self alloc] initWithFrame:window.bounds];
     view.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     view.backgroundColor=UIColor.clearColor;
-    view.accessibilityViewIsModal=YES;
     view.exitAction=exit;
     view.replayAction=replay;
     view.status=[UILabel new];
@@ -35,6 +40,7 @@
     view.speed=[view control:@"1×" selector:@selector(cycle)];
     view.leaveButton=[view control:@"退出" selector:@selector(leave)];
     UIStackView *bar=[[UIStackView alloc] initWithArrangedSubviews:@[view.status,view.pause,view.speed,view.again,view.leaveButton]];
+    view.bar=bar;
     bar.translatesAutoresizingMaskIntoConstraints=NO;
     bar.backgroundColor=[UIColor colorWithWhite:0.06 alpha:0.9];
     bar.layer.cornerRadius=12;

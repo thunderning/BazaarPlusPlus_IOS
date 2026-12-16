@@ -50,3 +50,4 @@ bool NRStop(NRSession *s,double now);
 bool NRRecover(NRSession *s,double now,bool stableMenu);
 typedef struct { bool replay,exit,clock; } NRControls;
 NRControls NRPlaybackControls(NRPhase phase,bool combatActive);
+bool NRBarHit(double x,double y,double left,double top,double width,double height);

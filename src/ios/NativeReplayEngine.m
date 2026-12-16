@@ -13,6 +13,7 @@
 static GCHandle saved, pending, manager, processor, previous, skillLists[2], portraitHandle;
 static const MethodInfo *pushReplay;
 static BOOL dirty;
+static NSDictionary *recordedOpening;
 static double quietSince;
 static ClassInfo *ClassOf(Object *o) { return o ? unity.object_get_class(o) : NULL; }
 static Object *Target(GCHandle h) { return h ? unity.gchandle_get_target(h) : NULL; }
@@ -102,7 +103,7 @@ static Object *Registered(ClassInfo *type) {
     Object *value=map && type ? Call(Method(ClassOf(map),"get_Item",1),map,(void *[]){TypeObject(type)},NULL) : NULL;
     return UnityIsKind(value,type) ? value : NULL;
 }
-BOOL NREnginePrepare(Object *sequence) {
+BOOL NREnginePrepare(Object *sequence,NSDictionary *opening) {
     ClassInfo *run=FindClass("","RunManager");
     Object *rm=Registered(run);
     Object *existing=UnityStaticFieldObject(APP,"_messageProcessor");
@@ -113,6 +114,7 @@ BOOL NREnginePrepare(Object *sequence) {
     if (existing && existing!=proc) return NO;
     if (!pushReplay || !UnityIsKind(rm,run) || !UnityIsKind(proc,GAME("NetMessageProcessor")) ||
         !FIELD(rm,"_baseBoardReference") || !NRLiveLobby()) return NO;
+    recordedOpening=opening;
     saved=unity.gchandle_new(sequence,false);
     manager=unity.gchandle_new(rm,false);
     processor=unity.gchandle_new(proc,false);
@@ -146,27 +148,28 @@ static BOOL Suppress(Object *board) {
     Object *c=FIELD(board,"boardRecapReplayButtonsController");
     bool off=false;
     if (c) {
-        const char *events[]={"ContinueClicked","ExitClicked","ReplayClicked","RecapClicked","BackClicked"};
-        for (unsigned i=0;i<5;i++)
+        const char *events[]={"ContinueClicked","ExitClicked"};
+        for (unsigned i=0;i<2;i++)
             if (FIELD(c,events[i]) && !UnitySetObjectField(c,events[i],NULL)) return NO;
-        Object *shown=Get(c,"get_ShownContinue");
+        Object *button=FIELD(c,"ContinueButton"),*shown=Get(c,"get_ShownContinue");
         if (shown) UnitySetArg(shown,"set_interactable",&off);
-        const char *buttons[]={"ContinueButton","ReplayButton","RecapButton","BackButton"};
-        for (unsigned i=0;i<4;i++) {
-            Object *button=FIELD(c,buttons[i]);
-            if (Flag(button,"get_interactable")) UnitySetArg(button,"set_interactable",&off);
-            Hide(button);
-        }
+        if (button && button!=shown) UnitySetArg(button,"set_interactable",&off);
+        Hide(button);
+        if (shown!=button) Hide(shown);
     }
     DisableExit(Get(board,"get_ActiveBoardButtons"));
     DisableExit(FIELD(board,"defaultCombatBoardButtons"));
     DisableExit(FIELD(board,"defaultMerchantBoardButtons"));
     return YES;
 }
-static BOOL ToggleBoard(Object *board) {
-    bool off=false,on=true;
+static BOOL ToggleBoard(Object *board,bool show) {
+    bool deactivate=!show;
     for (NSValue *v in Components(GAME("BoardButtonsManager"))) DisableExit(v.pointerValue);
-    return Invoke(board,"ShowReplayAndRecapButtons",2,(void *[]){&off,&on}) && Suppress(board);
+    // Replay normally shows the controls itself. Do not reset an open recap.
+    Object *controller=FIELD(board,"boardRecapReplayButtonsController");
+    if (show && (Get(controller,"get_ShownBack") || Get(controller,"get_ShownReplay")))
+        return Suppress(board);
+    return Invoke(board,"ShowReplayAndRecapButtons",2,(void *[]){&show,&deactivate}) && Suppress(board);
 }
 
 static Object *CollectionItem(Object *list,int index) {
@@ -255,8 +258,137 @@ static BOOL Inject(void) {
     return YES;
 }
 
-// Stage 1 has no separate hand manifest. Reconstruct from the saved spawn
-// records and card deltas with the game's own owner/container logic.
+// The opening sample can contain an entire hand absent from SpawnMessage.
+static NSString *RecordedText(id value) {
+    return [value isKindOfClass:NSString.class] && [value length] && [value length]<=128 ? value : nil;
+}
+static Object *RecordedEnum(const char *type,id value) {
+    NSString *text=RecordedText(value);
+    return text ? UnityNamedEnum(CORE(type),text.UTF8String) : NULL;
+}
+static ClassInfo *SetterType(Object *card,const char *setter) {
+    const MethodInfo *m=Method(ClassOf(card),setter,1);
+    return m ? unity.class_from_type(unity.method_get_param(m,0)) : NULL;
+}
+static BOOL AssignEnum(Object *card,const char *setter,Object *value,bool nullable) {
+    if (!value) return NO;
+    void *arg=unity.object_unbox(value);
+    if (nullable) {
+        // Match the iOS preview adapter: construct Nullable<T> before passing its value.
+        ClassInfo *type=SetterType(card,setter);
+        Object *box=type ? unity.object_new(type) : NULL;
+        if (!box) return NO;
+        BOOL ok=NO;
+        Call(Method(type,".ctor",1),unity.object_unbox(box),(void *[]){arg},&ok);
+        if (!ok) return NO;
+        arg=unity.object_unbox(box);
+    }
+    return Invoke(card,setter,1,(void *[]){arg});
+}
+
+static void RestoreValues(Object *target,NSDictionary *values,BOOL player) {
+    if (![values isKindOfClass:NSDictionary.class] || values.count>512) return;
+    Object *attrs=Get(target,"get_Attributes");
+    if (!attrs) return;
+    for (NSString *key in values) {
+        if (player && ![@[@"Level",@"Gold",@"Income",@"Prestige"] containsObject:key]) continue;
+        NSNumber *n=[values objectForKey:key];
+        if (![n isKindOfClass:NSNumber.class] || n.doubleValue!=n.intValue ||
+            ([key isEqual:@"Level"] && n.intValue<1)) continue;
+        int32_t v=n.intValue;
+        Object *k=RecordedEnum(player ? "EPlayerAttributeType" : "ECardAttributeType",key);
+        if (k) Invoke(attrs,"set_Item",2,(void *[]){unity.object_unbox(k),&v});
+    }
+}
+
+static void RestoreTags(Object *card,NSArray *tags) {
+    if (![tags isKindOfClass:NSArray.class] || !tags.count || tags.count>256) return;
+    Object *set=New(SetterType(card,"set_Tags"));
+    if (!set) return;
+    BOOL any=NO;
+    for (NSString *tag in tags) {
+        Object *key=RecordedEnum("ECardTag",tag);
+        if (key && Invoke(set,"Add",1,(void *[]){unity.object_unbox(key)})) any=YES;
+    }
+    if (any) Invoke(card,"set_Tags",1,(void *[]){set});
+}
+
+static Object *RecordedCard(NSDictionary *row,BOOL skill,Object *owner,Object *updates,NSMutableSet *seen) {
+    if (![row isKindOfClass:NSDictionary.class]) return NULL;
+    NSString *instance=RecordedText([row objectForKey:@"instanceId"]);
+    NSString *templateID=RecordedText([row objectForKey:@"id"]);
+    NSString *type=skill ? @"Skill" : @"Item";
+    if (!instance || !templateID || ![[NSUUID alloc] initWithUUIDString:templateID] || [seen containsObject:instance] ||
+        ![type isEqual:[row objectForKey:@"type"]]) return NULL;
+    NSNumber *slot=[row objectForKey:@"slot"];
+    Object *socket=NULL,*size=NULL;
+    if (!skill) {
+        if (![slot isKindOfClass:NSNumber.class] || slot.doubleValue!=slot.intValue ||
+            slot.intValue<0 || slot.intValue>9) return NULL;
+        NSString *name=[row objectForKey:@"size"];
+        int width=[name isEqual:@"Large"] ? 3 : [name isEqual:@"Medium"] ? 2 : [name isEqual:@"Small"] ? 1 : 0;
+        if (!width || slot.intValue+width>10) return NULL;
+        socket=RecordedEnum("EContainerSocketId",[NSString stringWithFormat:@"Socket_%d",slot.intValue]);
+        size=RecordedEnum("ECardSize",name);
+        if (!socket || !size) return NULL;
+    }
+    Object *kind=RecordedEnum("ECardType",type);
+    Object *key=unity.string_new(instance.UTF8String),*tid=unity.string_new(templateID.UTF8String);
+    if (!kind || !key || !tid) return NULL;
+    Object *card=Call(Method(DATA,"GetOrCreateCard",3),NULL,(void *[]){key,tid,unity.object_unbox(kind)},NULL);
+    if (!UnityIsKind(card,MODEL(skill ? "SkillCard" : "ItemCard"))) return NULL;
+    [seen addObject:instance];
+    Object *update=NULL;
+    bool notify=false;
+    if (updates && UnityUnboxBool(Call(Method(ClassOf(updates),"TryGetValue",2),updates,
+                                       (void *[]){key,&update},NULL)) && UnityIsKind(update,SIM("SimUpdateCard")))
+        Static(GAME("DataExtensions"),"Update",3,(void *[]){card,update,&notify});
+    RestoreValues(card,[row objectForKey:@"attributes"],NO);
+    RestoreTags(card,[row objectForKey:@"tags"]);
+    AssignEnum(card,"set_Tier",RecordedEnum("ETier",[row objectForKey:@"tier"]),false);
+    if (!skill) {
+        id enchant=[row objectForKey:@"enchantment"] ?: [row objectForKey:@"enchant"];
+        AssignEnum(card,"set_Enchantment",RecordedEnum("EEnchantmentType",enchant),true);
+        AssignEnum(card,"set_Size",size,false);
+    }
+    if (!Invoke(card,"set_Owner",1,(void *[]){owner})) return NULL;
+    if (skill) return card;
+    if (!AssignEnum(card,"set_Section",RecordedEnum("EInventorySection",@"Hand"),true) ||
+        !AssignEnum(card,"set_LeftSocketId",socket,true)) return NULL;
+    Object *container=Get(Get(owner,"get_Hand"),"get_Container");
+    if (!container) return NULL;
+    // ProcessCardSpawnedEvents may already have placed this exact instance.
+    Object *existing=Call(Method(ClassOf(container),"GetAtSocket",1),container,
+                          (void *[]){unity.object_unbox(socket)},NULL);
+    if (!existing) {
+        bool force=false;
+        if (!UnityUnboxBool(Call(Method(GAME("DataExtensions"),"TryAddToContainer",2),NULL,
+                                 (void *[]){card,&force},NULL))) return NULL;
+    } else if (existing!=card) return NULL;
+    return card;
+}
+
+static void RehydrateSide(Object *owner,NSDictionary *sample,Object *updates,NSMutableSet *seen) {
+    if (!owner || !sample) return;
+    RestoreValues(owner,[sample objectForKey:@"attributes"],YES);
+    NSDictionary *cards=[sample objectForKey:@"cards"];
+    NSArray *items=[cards objectForKey:@"board"],*abilities=[cards objectForKey:@"skills"];
+    if ([items isKindOfClass:NSArray.class] && items.count && items.count<=10) {
+        Invoke(Get(Get(owner,"get_Hand"),"get_Container"),"UnlockAllSockets",0,NULL);
+        for (NSDictionary *row in items) RecordedCard(row,NO,owner,updates,seen);
+    }
+    if (![abilities isKindOfClass:NSArray.class] || !abilities.count || abilities.count>128) return;
+    Object *skills=Get(owner,"get_Skills");
+    BOOL replaced=NO;
+    for (NSDictionary *row in abilities) {
+        Object *card=RecordedCard(row,YES,owner,updates,seen);
+        if (!card) continue;
+        if (!replaced && !Invoke(skills,"Clear",0,NULL)) return;
+        replaced=YES;
+        Invoke(skills,"Add",1,(void *[]){card});
+    }
+}
+
 static BOOL Restore(void) {
     Object *sim=FIELD(FIELD(Target(saved),"SpawnMessage"),"<Data>k__BackingField");
     Object *events=FIELD(sim,"Events"),*opening=New(ClassOf(events));
@@ -284,6 +416,7 @@ static BOOL Restore(void) {
     const MethodInfo *process=Method(ClassOf(h),"ProcessCardSpawnedEvents",3);
     if (!process || !UnityIsKind(spawns,unity.class_from_type(unity.method_get_param(process,0)))) return NO;
     if (spawnCount && !Call(process,h,(void *[]){spawns,FIELD(sim,"Cards"),&notify},NULL)) return NO;
+    NSMutableSet *seen=[NSMutableSet set];
     const MethodInfo *init=Method(GAME("SkillPresentationManager"),"Initialize",1);
     if (!init) return NO;
     for (int side=0;side<2;side++) {
@@ -299,10 +432,16 @@ static BOOL Restore(void) {
             if (!UnityUnboxBool(Call(Method(ClassOf(skills),"Contains",1),skills,(void *[]){card},NULL)) &&
                 !Invoke(skills,"Add",1,(void *[]){card})) return NO;
         }
+        RehydrateSide(owner,[recordedOpening objectForKey:side ? @"opponent" : @"player"],FIELD(sim,"Cards"),seen);
         for (int i=0,n=Count(skills);i<n;i++) {
             Object *card=CollectionItem(skills,i);
             if (card && !Invoke(list,"Add",1,(void *[]){card})) return NO;
         }
+    }
+    if ([[[recordedOpening objectForKey:@"player"] objectForKey:@"attributes"] count]) {
+        for (NSValue *v in Components(FindClass("TheBazaar.UI.Components","PrestigeBarController")))
+            Invoke(v.pointerValue,"ImmediateUpdate",0,NULL);
+        for (NSValue *v in Components(GAME("BankToyController"))) Invoke(v.pointerValue,"UpdateUI",0,NULL);
     }
     for (int i=count-1;i>=0;i--) {
         Object *e=CollectionItem(events,i);
@@ -369,7 +508,7 @@ BOOL NREngineReplay(void) {
     if (!b || !UnityIsKind(state,GAME("ReplayState")) || Flag(state,"get_IsReplaying")) return NO;
     HidePicker();
     Trigger("TryRefillOpponentHealthBar");
-    return ToggleBoard(b) && Invoke(state,"Replay",0,NULL) && Suppress(b);
+    return ToggleBoard(b,false) && Invoke(state,"Replay",0,NULL) && Suppress(b);
 }
 
 NRPhase NREngineTick(NRPhase phase,double elapsed,NSString **failure) {
@@ -459,7 +598,7 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,NSString **failure) {
         case NRSkin: {
             REQUIRE(UnityIsKind(Current(),GAME("ReplayState")) && FIELD(Current(),"_sequence")==Target(saved),
                     @"回放状态或序列不匹配");
-            REQUIRE(board && ToggleBoard(board),@"无法隐藏原生控制");
+            REQUIRE(board && ToggleBoard(board,false),@"无法隐藏原生控制");
             HidePicker();
             Object *hero=Get(UnityStaticGetter(DATA,"get_SimPvpOpponent"),"get_Hero") ?: Get(Live(1),"get_Hero");
             Object *collection=Registered(GAME("CollectionManager"));
@@ -501,9 +640,10 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,NSString **failure) {
             REQUIRE(UnityIsKind(state,GAME("ReplayState")),@"已离开回放状态");
             Object *playing=Get(state,"get_IsReplaying");
             REQUIRE(UnityIsClass(playing,"Boolean"),@"无法读取播放状态");
+            // The Unity Replay button starts playback directly, without ReplayAgain.
             if (UnityUnboxBool(playing)) return NRPlaying;
             if (phase==NRPlaying) {
-                REQUIRE(ToggleBoard(board),@"无法关闭原生继续按钮");
+                REQUIRE(ToggleBoard(board,true),@"无法显示原生重播和战报");
                 HidePicker();
                 return NRFinished;
             }
@@ -544,6 +684,7 @@ NSString *NREngineExit(BOOL failed) {
 void NREngineRelease(void) {
     Drop(&pending); Drop(&manager); Drop(&processor); Drop(&saved); Drop(&previous);
     Drop(&portraitHandle); Drop(&skillLists[0]); Drop(&skillLists[1]);
+    recordedOpening=nil;
     pushReplay=NULL;
     dirty=NO;
 }

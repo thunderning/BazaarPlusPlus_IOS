@@ -96,5 +96,11 @@ int main(void) {
         assert(!NRPlaybackControls(session.phase,false).clock);
         assert(NRGuarded(&session)==(phase!=NRIdle));
     }
+    assert(NRBarHit(10,4,10,4,300,48));
+    assert(NRBarHit(309,51,10,4,300,48));
+    assert(!NRBarHit(310,51,10,4,300,48));
+    assert(!NRBarHit(100,52,10,4,300,48));
+    assert(!NRBarHit(9,10,10,4,300,48));
+    assert(!NRBarHit(10,10,0,0,0,0));
     puts("Playback gate, isolation, controls and recovery passed");
 }

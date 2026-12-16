@@ -298,9 +298,33 @@ static void tooltip(void) {
     sqlite3_close(db);
 }
 
+static void replayOpening(void) {
+    char path[]="/tmp/bpp-opening-XXXXXX";
+    int fd=mkstemp(path);
+    assert(fd>=0);
+    close(fd);
+    sqlite3 *db=BPPHistoryOpen(path);
+    NSDictionary *hand=@{@"board":@[@{@"instanceId":@"i",@"slot":@2}],@"skills":@[@{@"instanceId":@"s"}]};
+    NSDictionary *battle=@{@"id":@"b",@"cards":hand,@"attributes":@{@"Level":@3},
+        @"opponent":@{@"cards":hand},@"duringCombat":@{@"cards":@{}}};
+    NSData *json=[NSJSONSerialization dataWithJSONObject:@{@"battles":@[@{@"id":@"a"},battle]} options:0 error:NULL];
+    NSString *body=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    assert(BPPHistorySave(db,"r",1,true,"{}",body.UTF8String));
+    NSDictionary *opening=BPPHistoryReplayOpening(path,@"r",@"b");
+    assert([[opening valueForKeyPath:@"player.cards"] isEqual:hand]);
+    assert([[opening valueForKeyPath:@"opponent.cards"] isEqual:hand]);
+    assert([[opening valueForKeyPath:@"player.attributes.Level"] isEqual:@3]);
+    assert(!BPPHistoryReplayOpening(path,@"r",@"missing"));
+    assert(!BPPHistoryReplayOpening(path,@"other",@"b"));
+    sqlite3_close(db);
+    unlink(path);
+    assert(!BPPHistoryReplayOpening(path,@"r",@"b") && access(path,F_OK)!=0);
+}
+
 int main(void) {
     @autoreleasepool {
         disable_sqlite_json();
+        replayOpening();
         tooltip();
         restore();
         exercise(1);

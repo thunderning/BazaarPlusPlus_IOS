@@ -1,4 +1,5 @@
 #import "NativeReplay.h"
+#import "HistoryArchive.h"
 #import "NativeReplayEngine.h"
 #import "NativeReplayOverlay.h"
 #import "CoreWebHost.h"
@@ -442,6 +443,8 @@ static void StartPlayback(NSDictionary *r,BOOL supported,dispatch_queue_t queue,
     dispatch_async(queue,^{
         NSDictionary *expected=nil;
         NSArray *parts=ReadParts(run,bid,&expected);
+        NSString *db=[Root().stringByDeletingLastPathComponent stringByAppendingPathComponent:@"history.sqlite"];
+        NSDictionary *opening=parts ? BPPHistoryReplayOpening(db.fileSystemRepresentation,run,bid) : nil;
         dispatch_async(dispatch_get_main_queue(),^{
             if (serial!=generation || playback.phase!=NRReading) return;
             @try {
@@ -455,7 +458,8 @@ static void StartPlayback(NSDictionary *r,BOOL supported,dispatch_queue_t queue,
                 if (!NRDecodeSequence(parts,expected,YES,&why,&sequence)) { StopPlayback(why ?: @"解码失败"); return; }
                 [timings addObject:[NSString stringWithFormat:@"解码 %@ms",MS(decode)]];
                 Note(timings.lastObject);
-                if (!NREnginePrepare(sequence)) { StopPlayback(@"原生服务、棋盘引用或回放泛型不可用"); return; }
+                if (!opening) Note(@"缺少历史开场快照，仅使用开场消息");
+                if (!NREnginePrepare(sequence,opening)) { StopPlayback(@"原生服务、棋盘引用或回放泛型不可用"); return; }
                 Advance(NRLoadGame);
             } @catch (__unused NSException *exception) { StopPlayback(@"验读或重建异常"); }
         });

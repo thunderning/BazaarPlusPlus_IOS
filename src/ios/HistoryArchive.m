@@ -130,6 +130,31 @@ static NSDictionary *Map(id value) {
     return [value isKindOfClass:NSDictionary.class] ? value : nil;
 }
 
+NSDictionary *BPPHistoryReplayOpening(const char *path, NSString *run, NSString *battle) {
+    if (!path || !run.length || !battle.length) return nil;
+    sqlite3 *db = NULL;
+    char *json = NULL;
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK)
+        json = BPPHistoryDetail(db, run.UTF8String);
+    sqlite3_close(db);
+    NSArray *rows = [Map(DecodeHistory(json)) objectForKey:@"battles"];
+    if (![rows isKindOfClass:NSArray.class]) return nil;
+    NSDictionary *match = nil;
+    for (id row in rows) {
+        if (![battle isEqual:[Map(row) objectForKey:@"id"]]) continue;
+        if (match) return nil;
+        match = row;
+    }
+    if (!match) return nil;
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"player", @"opponent"]) {
+        NSDictionary *side = [key isEqual:@"player"] ? match : Map([match objectForKey:key]);
+        [result setObject:@{@"cards": Map([side objectForKey:@"cards"]) ?: @{},
+                            @"attributes": Map([side objectForKey:@"attributes"]) ?: @{}} forKey:key];
+    }
+    return result;
+}
+
 static BOOL EnumToken(NSString *value) {
     if (![value isKindOfClass:NSString.class] || !value.length || value.length > 128) return NO;
     const char *s = value.UTF8String;

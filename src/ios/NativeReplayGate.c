@@ -113,3 +113,7 @@ NRControls NRPlaybackControls(NRPhase phase,bool combatActive) {
     return (NRControls){.replay=phase==NRFinished,.exit=phase>NRIdle && phase<NRReturning,
                         .clock=phase==NRPlaying && combatActive};
 }
+
+bool NRBarHit(double x,double y,double left,double top,double width,double height) {
+    return x>=left && y>=top && x<left+width && y<top+height;
+}
