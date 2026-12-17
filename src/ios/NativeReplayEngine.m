@@ -197,6 +197,21 @@ static BOOL ReplaceAction(Object *c,const char *name,Object *value) {
     return FIELD(c,name)==value || UnitySetObjectField(c,name,value);
 }
 
+static void DisableRecapHint(Object *controller) {
+    // The magnifier's sibling behaviour owns the auxiliary pointer tooltip.
+    // Disabling it also dismisses an open hint via its native OnDisable.
+    Object *go=Get(FIELD(controller,"RecapButton"),"get_gameObject");
+    ClassInfo *hintClass=GAME("RecapReplayButtonController");
+    if (!go || !hintClass) return;
+    const MethodInfo *get=Overload(ClassOf(go),"GetComponent",1,0,FindClass("System","Type"));
+    Object *type=TypeObject(hintClass);
+    Object *hint=get && type ? Call(get,go,(void *[]){type},NULL) : NULL;
+    if (Flag(hint,"get_enabled")) {
+        bool off=false;
+        UnitySetArg(hint,"set_enabled",&off);
+    }
+}
+
 static BOOL Suppress(Object *board,BOOL finished) {
     Object *c=FIELD(board,"boardRecapReplayButtonsController");
     if (exitController && Target(exitController)!=c) DetachContinue();
@@ -206,6 +221,7 @@ static BOOL Suppress(Object *board,BOOL finished) {
     nativeControls=(NRControls){.recap=recap};
     recapHasBack=CanTap(back) && FIELD(c,"BackClicked");
     if (c) {
+        DisableRecapHint(c);
         if (!actionAttempted) {
             actionAttempted=YES;
             exitController=unity.gchandle_new(c,false);

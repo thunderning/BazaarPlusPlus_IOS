@@ -12,7 +12,10 @@ struct Il2CppObject { const char *kind; };
 static Object board={"BoardManager"},controller={"BoardRecapReplayButtonsController"},
     state={"ReplayState"},service={"GameServiceManager"},buttons={"BoardButtonsManager"},
     exitButton={"ExitButton"},continueButton={"Button"},replayButton={"Button"},done={"Boolean"},off={"Boolean"},
+    recapButton={"Button"},recapObject={"GameObject"},recapHint={"RecapReplayButtonController"},
     task={"Task"},rm={"RunManager"},handler={"GameSimHandler"},token={"CancellationToken"};
+static BOOL hintEnabled=YES,hintVisible,hintInterceptsTouches;
+static int hintDisables;
 static BOOL recap,backShown,closingRecap,playing,blocked,completed,faulted,reset,returnedToMenu,loadedMenu;
 static BOOL replayShown,nativeReplayVisible=YES,nativeExitVisible=YES,hasReplayListener=YES;
 static int shows,roots,reads,bindings,writes,searches,boardReads;
@@ -44,7 +47,9 @@ NRFlag NRSceneLoaded(int sceneID) { return sceneID==NRGameScene ? NRYes : NRNo; 
 static ClassInfo *ObjectClass(Object *obj) { return (ClassInfo *)obj->kind; }
 static Object *Unroot(GCHandle h) { return (Object *)h; }
 static void Free(GCHandle h) { if ((Object *)h==&controller || (Object *)h==&action) roots--; }
-static Object *TypeObjectStub(const Type *t) { return &rm; }
+static Object *TypeObjectStub(const Type *t) {
+    return !strcmp((const char *)t,recapHint.kind) ? &recapHint : &rm;
+}
 static const Type *ClassType(ClassInfo *k) { return (const Type *)k; }
 static void *Unbox(Object *o) { return o; }
 UnityApi unity={.gchandle_new=RootObject,.string_new=String,.object_new=Allocate,.method_get_param=Param,.class_from_type=FromType,.type_get_object=TypeObjectStub,.class_get_type=ClassType,.object_get_class=ObjectClass,.gchandle_get_target=Unroot,.gchandle_free=Free,.object_unbox=Unbox};
@@ -67,8 +72,8 @@ Object *UnityFieldObject(Object *o,const char *field) {
     if (o==&controller && !strcmp(field,"ExitClicked")) return exitAction;
     if (o==&controller && !strcmp(field,"ReplayClicked")) return hasReplayListener ? &handler : NULL;
     if (o==&controller && (!strcmp(field,"RecapClicked") || !strcmp(field,"BackClicked"))) return &handler;
-    if (o==&controller && (!strcmp(field,"ReplayButton") || !strcmp(field,"RecapButton") ||
-                           !strcmp(field,"BackButton"))) return &done;
+    if (o==&controller && (!strcmp(field,"ReplayButton") || !strcmp(field,"BackButton"))) return &done;
+    if (o==&controller && !strcmp(field,"RecapButton")) return &recapButton;
     if (o==&controller && !strcmp(field,"ContinueButton")) return &continueButton;
     if (o==&buttons && !strcmp(field,"exitButton")) return &exitButton;
     return NULL;
@@ -96,6 +101,9 @@ Object *Get(Object *o,const char *method) {
     if (o==&controller && !strcmp(method,"get_ShownBack") && backShown) return &done;
     if (o==&controller && !strcmp(method,"get_ShownContinue")) return &continueButton;
     if (o==&controller && !strcmp(method,"get_ShownReplay")) return replayShown && !recap && nativeReplayVisible ? &replayButton : NULL;
+    if (o==&recapButton && !strcmp(method,"get_gameObject")) return &recapObject;
+    if (o==&recapButton && (!strcmp(method,"get_isActiveAndEnabled") || !strcmp(method,"IsInteractable"))) return &done;
+    if (o==&recapHint && !strcmp(method,"get_enabled")) return hintEnabled ? &done : &off;
     if (o==&replayButton && !strcmp(method,"get_isActiveAndEnabled")) return nativeReplayVisible ? &done : &off;
     if (o==&replayButton && !strcmp(method,"IsInteractable")) return &done;
     if (o==&continueButton && !strcmp(method,"get_isActiveAndEnabled")) return activeButton && nativeExitVisible ? &done : &off;
@@ -112,6 +120,12 @@ Object *Get(Object *o,const char *method) {
 }
 void UnitySetArg(Object *o,const char *method,void *arg) {
     assert(o!=&done);
+    assert(o!=&recapButton && o!=&recapObject);
+    if (o==&recapHint) {
+        assert(!strcmp(method,"set_enabled") && !*(bool *)arg && hintEnabled);
+        hintDisables++;
+        hintEnabled=hintVisible=hintInterceptsTouches=NO;
+    }
     if (o==&exitButton) { assert(!*(bool *)arg); hidden++; exitVisible=NO; }
     if (o==&continueButton) {
         writes++;
@@ -125,6 +139,10 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (ok) *ok=m!=NULL;
     if (!m) return NULL;
     const char *name=(const char *)m;
+    if (!strcmp(name,"GetComponent")) {
+        assert(o==&recapObject && args[0]==&recapHint);
+        return &recapHint;
+    }
     if (!strcmp(name,"GetOrCreateCard")) {
         created++;
         assert(!strcmp(args[1],"43038b47-ca68-440a-aec8-b32f7da96cf6"));
@@ -167,7 +185,12 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (!strcmp(name,"LoadScene")) { assert(*(int *)args[0]==NRLobbyScene && NRLobbyScene==2); loadedMenu=YES; return &task; }
     return NULL;
 }
-const MethodInfo *Overload(ClassInfo *c,const char *n,int count,unsigned i,ClassInfo *k) { if (!strcmp(n,"FindObjectsByType")) searches++; return NULL; }
+const MethodInfo *Overload(ClassInfo *c,const char *n,int count,unsigned i,ClassInfo *k) {
+    if (!strcmp(n,"FindObjectsByType")) searches++;
+    if (!strcmp(n,"GetComponent") && !strcmp((const char *)c,recapObject.kind) &&
+        count==1 && i==0 && !strcmp((const char *)k,"Type")) return (const MethodInfo *)n;
+    return NULL;
+}
 Object *UnityNamedEnum(ClassInfo *k,const char *s) { return &enumBox; }
 NSString *UnityEnumName(Object *v) { return nil; }
 BOOL UnityUnboxInt32(Object *v,int32_t *out) { return NO; }
@@ -185,12 +208,23 @@ static void HotFrames(NRPhase phase,double start) {
     printf("phase %d, 120 frames, %d state reads, %d board checks, zero writes/searches\n",phase,reads,boardReads);
 }
 
+static void EnterRecapPointer(void) {
+    if (hintEnabled && CanTap(&recapButton)) hintVisible=hintInterceptsTouches=YES;
+}
+
+static void AssertNoRecapHint(void) {
+    EnterRecapPointer();
+    assert(!hintVisible && !hintInterceptsTouches);
+    assert(CanTap(FIELD(&controller,"RecapButton")) && FIELD(&controller,"RecapClicked"));
+}
+
 static void RecapFrames(double start,int frames) {
     NSString *failure=nil;
     for (int i=0;i<frames;i++) {
         assert(NREngineTick(NRFinished,start+i/60.,i%6==0,&failure)==NRFinished && !failure);
         NRControls controls=NRFallbackControls(NRFinished,NREngineControls());
         assert(!controls.replay && !controls.exit);
+        AssertNoRecapHint();
     }
 }
 
@@ -219,8 +253,11 @@ int main(void) {
         assert(EnsureHandler() && initializations==1);
         processor=0;
         assert(!EnsureHandler());
+        EnterRecapPointer();
+        assert(hintVisible && hintInterceptsTouches);
         continueAction=exitAction=&handler;
         assert(NREngineReplay() && continueAction==&action && exitAction==&action && disabled && hidden && calls==1);
+        AssertNoRecapHint();
         playing=YES; replayShown=NO;
         assert(!NREngineReplay() && calls==1);
         assert(NREngineTick(NRStarting,0.1,YES,&failure)==NRPlaying && !failure);
@@ -229,11 +266,13 @@ int main(void) {
         tap(callbackToken,NULL);
         assert(!NREngineTakeExit() && !activeButton && !interactable);
         HotFrames(NRPlaying,1);
+        AssertNoRecapHint();
         playing=NO;
         assert(NREngineTick(NRPlaying,3.1,YES,&failure)==NRFinished && !failure);
         assert(shows==1 && activeButton && interactable && roots==2);
         assert(NREngineTick(NRFinished,0,NO,&failure)==NRFinished);
         assert(NREngineControls().replay && NREngineControls().exit);
+        AssertNoRecapHint();
         HotFrames(NRFinished,0);
         continueAction=exitAction=&handler;
         exitVisible=exitEnabled=YES;
@@ -278,6 +317,8 @@ int main(void) {
         assert(NREngineTick(NRPlaying,1,YES,&failure)==NRFinished && !failure);
         assert(NREngineTick(NRFinished,0,YES,&failure)==NRFinished && !failure);
         assert(NREngineControls().replay && NREngineControls().exit);
+        AssertNoRecapHint();
+        assert(hintDisables==1);
         uintptr_t old=callbackToken;
         tap(old,NULL); tap(old,NULL);
         assert(NREngineTakeExit() && !NREngineTakeExit());
