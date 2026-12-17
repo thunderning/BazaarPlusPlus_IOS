@@ -48,7 +48,7 @@ bool NRExpired(const NRSession *s,double now);
 bool NRCanReplay(const NRSession *s);
 bool NRStop(NRSession *s,double now);
 bool NRRecover(NRSession *s,double now,bool stableMenu);
-typedef struct { bool replay,exit; } NRControls;
+typedef struct { bool replay,exit,recap; } NRControls;
 NRControls NRFallbackControls(NRPhase phase,NRControls native);
 
 typedef struct { unsigned frames; bool resumablePause,resumeFailed; } NRPlaybackProgress;

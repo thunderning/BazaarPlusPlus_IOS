@@ -110,8 +110,8 @@ bool NRRecover(NRSession *s,double now,bool stableMenu) {
 }
 
 NRControls NRFallbackControls(NRPhase phase,NRControls native) {
-    return (NRControls){.replay=phase==NRFinished && !native.replay,
-                        .exit=phase==NRFinished && !native.exit};
+    if (phase!=NRFinished || native.recap) return (NRControls){0};
+    return (NRControls){.replay=!native.replay,.exit=!native.exit};
 }
 
 bool NRPlaybackOverdue(NRPlaybackWatch *watch,double now,NRPlaybackProgress progress,unsigned recordedFrames) {

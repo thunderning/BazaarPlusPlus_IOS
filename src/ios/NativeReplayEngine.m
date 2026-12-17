@@ -149,8 +149,10 @@ static GCHandle exitActionHandle,exitController;
 static uintptr_t exitSerial,exitKey;
 static BOOL requested,exitEnabledForPlayback,actionAttempted;
 static NRControls nativeControls;
+static BOOL recapHasBack;
 static NRPhase lastPhase;
-static double lastCheck;
+static double lastCheck,lastRecapSeen,recapBackMissingSince;
+static const double RecapRecoverySeconds=5.0;
 
 static void ContinuePlaybackExit(uintptr_t key,const MethodInfo *method) {
     (void)method;
@@ -199,7 +201,10 @@ static BOOL Suppress(Object *board,BOOL finished) {
     Object *c=FIELD(board,"boardRecapReplayButtonsController");
     if (exitController && Target(exitController)!=c) DetachContinue();
     BOOL safe=YES;
-    nativeControls=(NRControls){0};
+    Object *back=finished ? Get(c,"get_ShownBack") : NULL;
+    BOOL recap=finished && (Flag(board,"get_IsRecapViewOpen") || back);
+    nativeControls=(NRControls){.recap=recap};
+    recapHasBack=CanTap(back) && FIELD(c,"BackClicked");
     if (c) {
         if (!actionAttempted) {
             actionAttempted=YES;
@@ -216,13 +221,16 @@ static BOOL Suppress(Object *board,BOOL finished) {
             exitKey=0;
             Drop(&exitActionHandle);
         }
-        exitEnabledForPlayback=owned && finished;
+        exitEnabledForPlayback=owned && finished && !recap;
         Object *button=FIELD(c,"ContinueButton"),*shown=Get(c,"get_ShownContinue");
-        SetContinue(button,exitEnabledForPlayback);
-        if (shown!=button) SetContinue(shown,exitEnabledForPlayback);
-        // Count only enabled native controls on the current Unity UI hierarchy.
+        // Recap switches native button containers. Leave a safely bound Continue
+        // in its native state until Unity returns to the post-fight controls.
+        if (!recap || !owned) {
+            SetContinue(button,exitEnabledForPlayback);
+            if (shown!=button) SetContinue(shown,exitEnabledForPlayback);
+        }
         nativeControls.exit=exitEnabledForPlayback && CanTap(shown ?: button);
-        nativeControls.replay=finished && FIELD(c,"ReplayClicked") && CanTap(Get(c,"get_ShownReplay"));
+        nativeControls.replay=finished && !recap && FIELD(c,"ReplayClicked") && CanTap(Get(c,"get_ShownReplay"));
     }
     DisableExit(Get(board,"get_ActiveBoardButtons"));
     DisableExit(FIELD(board,"defaultCombatBoardButtons"));
@@ -234,7 +242,8 @@ static BOOL ToggleBoard(Object *board,bool show) {
     for (NSValue *v in Components(GAME("BoardButtonsManager"))) DisableExit(v.pointerValue);
     // Replay normally shows the controls itself. Do not reset an open recap.
     Object *controller=FIELD(board,"boardRecapReplayButtonsController");
-    if (show && (Get(controller,"get_ShownBack") || Get(controller,"get_ShownReplay")))
+    if (show && (Flag(board,"get_IsRecapViewOpen") || Get(controller,"get_ShownBack") ||
+                 Get(controller,"get_ShownReplay")))
         return Suppress(board,show);
     return Invoke(board,"ShowReplayAndRecapButtons",2,(void *[]){&show,&deactivate}) && Suppress(board,show);
 }
@@ -584,6 +593,10 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
 #define REQUIRE(x,why) do { if (!(x)) { *failure=why; return phase; } } while (0)
     BOOL changed=phase!=lastPhase;
     lastPhase=phase;
+    if (changed) {
+        lastRecapSeen=-1;
+        recapBackMissingSince=-1;
+    }
     BOOL playback=phase>=NRStarting && phase<=NRFinished;
     if (playback && !changed && !lowFreq) return phase;
     BOOL inspect=changed || (lowFreq && (elapsed<lastCheck || elapsed-lastCheck>=0.25));
@@ -595,6 +608,22 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
         else {
             nativeControls=(NRControls){0};
             exitEnabledForPlayback=NO;
+        }
+        if (phase==NRFinished && nativeControls.recap) {
+            lastRecapSeen=elapsed;
+            if (recapHasBack) recapBackMissingSince=-1;
+            else if (recapBackMissingSince<0) recapBackMissingSince=elapsed;
+            REQUIRE(recapBackMissingSince<0 || elapsed-recapBackMissingSince<RecapRecoverySeconds,@"战报返回按钮不可用");
+        } else if (phase==NRFinished) {
+            recapBackMissingSince=-1;
+            if (nativeControls.replay && nativeControls.exit) lastRecapSeen=-1;
+            if (lastRecapSeen>=0) {
+                // RecapBack blocks input and waits for the board to settle.
+                double since=elapsed-lastRecapSeen;
+                nativeControls.recap=since<1.0 || (since<RecapRecoverySeconds &&
+                    (Flag(board,"get_isUpdatingPresentation") ||
+                     UnityUnboxBool(UnityStaticGetter(APP,"get_BlockInput"))));
+            }
         }
     }
     Object *result=NULL;

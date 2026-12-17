@@ -13,7 +13,7 @@ static Object board={"BoardManager"},controller={"BoardRecapReplayButtonsControl
     state={"ReplayState"},service={"GameServiceManager"},buttons={"BoardButtonsManager"},
     exitButton={"ExitButton"},continueButton={"Button"},replayButton={"Button"},done={"Boolean"},off={"Boolean"},
     task={"Task"},rm={"RunManager"},handler={"GameSimHandler"},token={"CancellationToken"};
-static BOOL recap,playing,blocked,completed,faulted,reset,returnedToMenu,loadedMenu;
+static BOOL recap,backShown,closingRecap,playing,blocked,completed,faulted,reset,returnedToMenu,loadedMenu;
 static BOOL replayShown,nativeReplayVisible=YES,nativeExitVisible=YES,hasReplayListener=YES;
 static int shows,roots,reads,bindings,writes,searches,boardReads;
 static Object action={"Action"},*continueAction,*exitAction;
@@ -54,7 +54,11 @@ BOOL UnityIsKind(Object *o,ClassInfo *k) { return k && UnityIsClass(o,(const cha
 BOOL UnityUnboxBool(Object *value) { return value==&done; }
 Object *BPPCombatBoard(NSTimeInterval now) { boardReads++; return &board; }
 Object *BPPCombatGameService(NSTimeInterval now) { return &service; }
-Object *UnityStaticGetter(ClassInfo *k,const char *method) { if (!strcmp(method,"get_CurrentState")) reads++; return !strcmp(method,"get_CurrentState") ? &state : !strcmp(method,"get_Instance") ? &instance : NULL; }
+Object *UnityStaticGetter(ClassInfo *k,const char *method) {
+    if (!strcmp(method,"get_CurrentState")) { reads++; return &state; }
+    if (!strcmp(method,"get_BlockInput")) return closingRecap ? &done : &off;
+    return !strcmp(method,"get_Instance") ? &instance : NULL;
+}
 Object *UnityStaticFieldObject(ClassInfo *k,const char *field) { return !strcmp(field,"_serviceMap") ? &rm : !strcmp(field,"_gameSimHandler") && handlerReady ? &handler : !strcmp(field,"_messageProcessor") && handlerReady ? &proc : NULL; }
 Object *UnityFieldObject(Object *o,const char *field) {
     if (o==&instance && !strcmp(field,"_sharedVariablesSo")) return &shared;
@@ -88,14 +92,16 @@ Object *Get(Object *o,const char *method) {
     if (o==&task && !strcmp(method,"get_IsFaulted")) return faulted ? &done : &off;
     if (o==&state && !strcmp(method,"get_IsReplaying")) return playing ? &done : &off;
     if (o==&board && !strcmp(method,"get_ActiveBoardButtons")) return &buttons;
-    if (o==&controller && !strcmp(method,"get_ShownBack") && recap) return &done;
+    if (o==&board && !strcmp(method,"get_IsRecapViewOpen")) return recap ? &done : &off;
+    if (o==&controller && !strcmp(method,"get_ShownBack") && backShown) return &done;
     if (o==&controller && !strcmp(method,"get_ShownContinue")) return &continueButton;
-    if (o==&controller && !strcmp(method,"get_ShownReplay")) return replayShown && !recap ? &replayButton : NULL;
+    if (o==&controller && !strcmp(method,"get_ShownReplay")) return replayShown && !recap && nativeReplayVisible ? &replayButton : NULL;
     if (o==&replayButton && !strcmp(method,"get_isActiveAndEnabled")) return nativeReplayVisible ? &done : &off;
     if (o==&replayButton && !strcmp(method,"IsInteractable")) return &done;
     if (o==&continueButton && !strcmp(method,"get_isActiveAndEnabled")) return activeButton && nativeExitVisible ? &done : &off;
     if (o==&continueButton && !strcmp(method,"IsInteractable")) return interactable ? &done : &off;
-    if (o==&done && !strcmp(method,"get_interactable")) return &done;
+    if (o==&done && (!strcmp(method,"get_interactable") ||
+                    !strcmp(method,"get_isActiveAndEnabled") || !strcmp(method,"IsInteractable"))) return &done;
     if (o==&continueButton && !strcmp(method,"get_gameObject")) return o;
     if (o==&continueButton && !strcmp(method,"get_activeSelf")) return activeButton ? &done : &off;
     if (o==&continueButton && !strcmp(method,"get_interactable")) return interactable ? &done : &off;
@@ -179,6 +185,15 @@ static void HotFrames(NRPhase phase,double start) {
     printf("phase %d, 120 frames, %d state reads, %d board checks, zero writes/searches\n",phase,reads,boardReads);
 }
 
+static void RecapFrames(double start,int frames) {
+    NSString *failure=nil;
+    for (int i=0;i<frames;i++) {
+        assert(NREngineTick(NRFinished,start+i/60.,i%6==0,&failure)==NRFinished && !failure);
+        NRControls controls=NRFallbackControls(NRFinished,NREngineControls());
+        assert(!controls.replay && !controls.exit);
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         NSDictionary *card=@{@"instanceId":@"i",@"id":@"43038b47-ca68-440a-aec8-b32f7da96cf6",@"type":@"Item",@"slot":@2,
@@ -227,7 +242,8 @@ int main(void) {
         assert(activeButton && interactable);
         nativeReplayVisible=NO; nativeExitVisible=NO;
         assert(NREngineTick(NRFinished,3.3,YES,&failure)==NRFinished && !failure);
-        assert(!NREngineControls().replay && !NREngineControls().exit);
+        NRControls unavailable=NRFallbackControls(NRFinished,NREngineControls());
+        assert(unavailable.replay && unavailable.exit);
         nativeReplayVisible=YES; nativeExitVisible=YES; hasReplayListener=NO;
         assert(NREngineTick(NRFinished,3.6,YES,&failure)==NRFinished && !failure);
         assert(!NREngineControls().replay && NREngineControls().exit);
@@ -237,9 +253,31 @@ int main(void) {
         assert(NREngineTick(NRFinished,4,YES,&failure)==NRPlaying && calls==1);
         playing=NO;
         assert(NREngineTick(NRPlaying,5,YES,&failure)==NRFinished && shows==2);
-        recap=YES;
-        assert(NREngineTick(NRPlaying,6,YES,&failure)==NRFinished && shows==2);
-        recap=NO;
+        for (int i=0;i<3;i++) {
+            double start=6+i*65;
+            recap=YES;
+            nativeReplayVisible=nativeExitVisible=NO;
+            backShown=NO;
+            RecapFrames(start,60);            // Opening before Back is visible.
+            backShown=YES;
+            RecapFrames(start+1,3600);        // One minute in native recap.
+            recap=NO;
+            RecapFrames(start+61,36);        // Back is still shown during close.
+            backShown=NO;
+            closingRecap=YES;
+            RecapFrames(start+61.6,120);     // Unity is still blocking input.
+            closingRecap=NO;
+            nativeReplayVisible=nativeExitVisible=YES;
+            RecapFrames(start+63.6,60);
+            assert(NREngineControls().replay && NREngineControls().exit && shows==2);
+        }
+        // After closing recap, a Unity replay starts directly and returns to Continue.
+        playing=YES; replayShown=NO;
+        assert(NREngineTick(NRFinished,201,YES,&failure)==NRPlaying && !failure && calls==1);
+        playing=NO;
+        assert(NREngineTick(NRPlaying,1,YES,&failure)==NRFinished && !failure);
+        assert(NREngineTick(NRFinished,0,YES,&failure)==NRFinished && !failure);
+        assert(NREngineControls().replay && NREngineControls().exit);
         uintptr_t old=callbackToken;
         tap(old,NULL); tap(old,NULL);
         assert(NREngineTakeExit() && !NREngineTakeExit());
@@ -281,6 +319,21 @@ int main(void) {
         assert(reset && loadedMenu);
         NREngineRelease();
         assert(!dirty && !pending);
+
+        // A genuinely stranded native recap exits through the existing error path.
+        recap=YES;
+        backShown=NO;
+        failure=nil;
+        assert(NREngineTick(NRFinished,1,YES,&failure)==NRFinished && !failure);
+        NRControls controls=NRFallbackControls(NRFinished,NREngineControls());
+        assert(!controls.replay && !controls.exit);
+        assert(NREngineTick(NRFinished,6,YES,&failure)==NRFinished && failure);
+        dirty=YES;
+        manager=(GCHandle)&rm;
+        reset=returnedToMenu=NO;
+        NREngineExit(YES);
+        assert(reset && returnedToMenu);
+        NREngineRelease();
         puts("Replay isolation, completion, task failure, native exit and fallback passed");
     }
 }
