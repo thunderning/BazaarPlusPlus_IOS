@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "UnityRuntime.h"
+#import "NativeReplayGate.h"
 
 Object *BPPCombatBoard(NSTimeInterval now);
 
@@ -14,3 +15,4 @@ void BPPCombatStatusTick(BOOL background, BOOL hasPopup, BOOL inspecting, BOOL c
                          NSTimeInterval now);
 Object *BPPCombatGameService(NSTimeInterval now);
 void BPPCombatSetSavedReplay(BOOL active);
+NRPlaybackProgress BPPCombatSavedReplayProgress(void);

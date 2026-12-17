@@ -255,6 +255,8 @@ static NRDenial PlayGate(BOOL supported,BOOL validRow,BOOL occupied,NSString **t
 }
 
 static NRSession playback;
+static NRPlaybackWatch watch;
+static unsigned recordedFrames;
 static NRReplayOverlay *overlay;
 static NSDictionary *focus;
 static NSString *playError;
@@ -298,10 +300,24 @@ static void StageTime(NSString *result) {
     [timings addObject:[NSString stringWithFormat:@"%@ %.0fms",Stage(playback.phase),(Now()-playback.entered)*1000]];
     Note(result);
 }
+static void StopPlayback(NSString *error);
+static void ReplayAgain(void);
+
+static void UpdateFallback(void) {
+    NRControls controls=NRFallbackControls(playback.phase,NREngineControls());
+    if (!overlay && (controls.replay || controls.exit)) {
+        overlay=[NRReplayOverlay installWithExit:^{ StopPlayback(nil); } replay:^{ ReplayAgain(); }];
+        if (!overlay) { StopPlayback(@"回放控件不可用"); return; }
+    }
+    [overlay showControls:controls];
+    [overlay ensureFront];
+}
+
 static void Advance(NRPhase next) {
     StageTime(@"完成");
     NRMove(&playback,next,Now());
-    [overlay showControls:NRFallbackControls(next,NREngineControls())];
+    watch=(NRPlaybackWatch){0};
+    UpdateFallback();
 }
 static void StopPlayback(NSString *error) {
     if (!NRGuarded(&playback) || playback.phase>=NRReturning) return;
@@ -360,8 +376,12 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
         }
         if (NREngineTakeExit()) { StopPlayback(nil); return; }
         if (NRExpired(&playback,now)) { StopPlayback(@"等待超时"); return; }
+        if (playback.phase==NRPlaying && frame.isLowFreq &&
+            NRPlaybackOverdue(&watch,now,BPPCombatSavedReplayProgress(),recordedFrames)) {
+            StopPlayback(@"回放无法继续");
+            return;
+        }
         if (playback.phase==NRReading || frame.isFallbackTick || !BindUnity()) return;
-        if (frame.isLowFreq) [overlay ensureFront];
         if (playback.phase==NRLoadGame) {
             NSString *reason=nil;
             NRDenial gate=PlayGate(YES,YES,NO,&reason);
@@ -375,7 +395,7 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
         NRPhase next=NREngineTick(playback.phase,now-playback.entered,frame.isLowFreq,&failure);
         if (failure) StopPlayback(failure);
         else if (next!=playback.phase) Advance(next);
-        else if (frame.isLowFreq) [overlay showControls:NRFallbackControls(next,NREngineControls())];
+        else if (frame.isLowFreq && playback.phase==NRFinished) UpdateFallback();
     } @catch (__unused NSException *exception) { StopPlayback(@"游戏接口异常"); }
 }
 
@@ -429,9 +449,7 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
     Reset();
     reply(@{@"started":@YES},nil);
     [[CoreWebHost sharedHost] closeAll];
-    overlay=[NRReplayOverlay installWithExit:^{ StopPlayback(nil); } replay:^{ ReplayAgain(); }];
-    if (!overlay) { StopPlayback(@"浮层不可用"); return; }
-    [overlay showControls:NRFallbackControls(NRReading,(NRControls){0})];
+    recordedFrames=0;
     unsigned long session=++generation;
     dispatch_async(dispatch_get_main_queue(),^{
         if (session!=generation || playback.phase!=NRReading) return;
@@ -442,7 +460,9 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
             Object *sequence=NULL;
             NSString *why=nil;
             double decode=Now();
-            if (!NRDecodeSequence(parts,expected,YES,&why,&sequence)) { StopPlayback(why ?: @"解码失败"); return; }
+            NSDictionary *decoded=NRDecodeSequence(parts,expected,YES,&why,&sequence);
+            if (!decoded) { StopPlayback(why ?: @"解码失败"); return; }
+            recordedFrames=[decoded[@"帧"] unsignedIntValue];
             [timings addObject:[NSString stringWithFormat:@"解码 %@ms",MS(decode)]];
             Note(timings.lastObject);
             if (!opening) Note(@"缺少历史开场快照，仅使用开场消息");

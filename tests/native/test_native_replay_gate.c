@@ -91,9 +91,9 @@ int main(void) {
         NRMove(&session,(NRPhase)phase,0);
         NRControls controls=NRFallbackControls(session.phase,(NRControls){0});
         assert(controls.replay==(phase==NRFinished));
-        assert(controls.exit==(phase>NRIdle && phase<NRReturning));
+        assert(controls.exit==(phase==NRFinished));
         controls=NRFallbackControls(session.phase,(NRControls){.replay=true,.exit=true});
-        assert(!controls.replay && controls.exit==(phase>NRIdle && phase<NRFinished));
+        assert(!controls.replay && !controls.exit);
         assert(NRGuarded(&session)==(phase!=NRIdle));
         assert(NRReducedFrame(session.phase)==(phase>=NRLoadScreen && phase<=NRFinished));
     }
@@ -101,6 +101,31 @@ int main(void) {
     assert(!controls.replay && controls.exit);
     controls=NRFallbackControls(NRFinished,(NRControls){.exit=true});
     assert(controls.replay && !controls.exit);
+    NRPlaybackWatch watch={0};
+    NRPlaybackProgress progress={0};
+    for (int i=1;i<=400;i++) {
+        progress.frames=(unsigned)i;
+        assert(!NRPlaybackOverdue(&watch,i*0.5,progress,5000));
+    }
+    progress.resumablePause=true;
+    for (int i=401;i<=2000;i++) {
+        assert(!NRPlaybackOverdue(&watch,i*0.5,progress,5000));
+        assert(!NRFallbackControls(NRPlaying,(NRControls){0}).exit);
+    }
+    progress.resumablePause=false;
+    for (int i=2001;i<2060;i++) assert(!NRPlaybackOverdue(&watch,i*0.5,progress,5000));
+    assert(NRPlaybackOverdue(&watch,1030,progress,5000));
+    watch=(NRPlaybackWatch){0};
+    progress=(NRPlaybackProgress){0};
+    for (int i=1;i<=200;i++) assert(!NRPlaybackOverdue(&watch,i*0.5,progress,100));
+    assert(NRPlaybackOverdue(&watch,100.5,progress,100));
+    watch=(NRPlaybackWatch){0};
+    assert(!NRPlaybackOverdue(&watch,1,progress,100));
+    assert(!NRPlaybackOverdue(&watch,1000,progress,100));
+    assert(NRPlaybackOverdue(&watch,1001,(NRPlaybackProgress){.resumablePause=true,.resumeFailed=true},100));
+    NRMove(&session,NRPlaying,1001);
+    assert(NRStop(&session,1002) && !NRStop(&session,1003));
+    assert(NRRecover(&session,1004,true) && !NRGuarded(&session));
     NRClockScope scope={0};
     float speed=0.67f;
     assert(NRClockSetScope(&scope,true,&speed) && speed==1.0f);

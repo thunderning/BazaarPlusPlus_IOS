@@ -111,7 +111,22 @@ bool NRRecover(NRSession *s,double now,bool stableMenu) {
 
 NRControls NRFallbackControls(NRPhase phase,NRControls native) {
     return (NRControls){.replay=phase==NRFinished && !native.replay,
-                        .exit=phase>NRIdle && phase<NRReturning && (phase!=NRFinished || !native.exit)};
+                        .exit=phase==NRFinished && !native.exit};
+}
+
+bool NRPlaybackOverdue(NRPlaybackWatch *watch,double now,NRPlaybackProgress progress,unsigned recordedFrames) {
+    double elapsed=watch->last>0 && now>watch->last ? now-watch->last : 0;
+    // Don't charge app suspension or a long foregrounding gap to the fight.
+    if (elapsed>0.5) elapsed=0.5;
+    watch->last=now;
+    if (progress.resumeFailed) return true;
+    if (progress.resumablePause || progress.frames!=watch->frames) watch->stalled=0;
+    else if (progress.frames) watch->stalled+=elapsed;
+    watch->frames=progress.frames;
+    if (!progress.resumablePause) watch->active+=elapsed;
+    // One frame is 50 ms and the slowest supported setting is 0.5x.
+    // Allow time for final-blow animation and scene/UI transitions.
+    return watch->stalled>=30 || watch->active>=recordedFrames*0.1+90;
 }
 
 bool NRClockSetScope(NRClockScope *scope,bool active,float *speed) {

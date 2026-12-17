@@ -51,6 +51,10 @@ bool NRRecover(NRSession *s,double now,bool stableMenu);
 typedef struct { bool replay,exit; } NRControls;
 NRControls NRFallbackControls(NRPhase phase,NRControls native);
 
+typedef struct { unsigned frames; bool resumablePause,resumeFailed; } NRPlaybackProgress;
+typedef struct { double last,active,stalled; unsigned frames; } NRPlaybackWatch;
+bool NRPlaybackOverdue(NRPlaybackWatch *watch,double now,NRPlaybackProgress progress,unsigned recordedFrames);
+
 typedef struct { bool active; float liveSpeed; } NRClockScope;
 // Replay starts at 1x and keeps the live speed preference out of replay controls.
 bool NRClockSetScope(NRClockScope *scope,bool active,float *speed);

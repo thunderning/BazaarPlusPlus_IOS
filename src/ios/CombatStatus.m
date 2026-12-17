@@ -1,5 +1,4 @@
 #import "CombatStatus.h"
-#import "NativeReplayGate.h"
 #import "GameFrameSchedule.h"
 #import "UnityRuntime.h"
 #import <UIKit/UIKit.h>
@@ -116,6 +115,7 @@ static NSString *FormatElapsedMs(double ms) {
 
 static CombatStatusController *combatController;
 static NRClockScope savedReplay;
+static NSTimeInterval resumeRequestedAt;
 
 static CombatStatusController *SharedController(void) {
     if (!combatController) combatController = [CombatStatusController new];
@@ -903,7 +903,13 @@ void BPPCombatStatusTogglePause(void) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     Object *gsm = [ctrl resolveGameServiceManager:now];
     BOOL current = gsm ? UnityUnboxBool(Get(gsm, "get_GamePaused")) : ctrl.isPaused;
-    [ctrl trySetPaused:!current now:now];
+    BOOL applied = [ctrl trySetPaused:!current now:now];
+    if (savedReplay.active) {
+        if (current && !applied) ctrl.isPaused=YES;
+        if (current && ctrl.isPaused) {
+            if (!resumeRequestedAt) resumeRequestedAt=now;
+        } else resumeRequestedAt=0;
+    }
     if (!ctrl.isPaused) {
         [ctrl noteSpeedEnforcedAtNow:now];
         [ctrl enforceSpeedAtNow:now];
@@ -932,6 +938,7 @@ void BPPCombatSetSavedReplay(BOOL active) {
     CombatStatusController *ctrl=SharedController();
     float speed=ctrl.speedMultiplier;
     if (!NRClockSetScope(&savedReplay,active,&speed)) return;
+    resumeRequestedAt=0;
     ctrl.nextReplayClock=0;
     ctrl.hasLastUi=NO;
     ctrl.lastEligible=NO;
@@ -949,4 +956,15 @@ void BPPCombatSetSavedReplay(BOOL active) {
     }
     ctrl.speedMultiplier=speed;
     [ctrl publishStateIfVisibleChanged:YES];
+}
+
+
+NRPlaybackProgress BPPCombatSavedReplayProgress(void) {
+    CombatStatusController *ctrl=SharedController();
+    if (!ctrl.isPaused) resumeRequestedAt=0;
+    return (NRPlaybackProgress){
+        .frames=ctrl.hasFrameEvents ? (unsigned)ctrl.processedFrames : 0,
+        .resumablePause=ctrl.isPaused && ctrl.isCombatPlaybackActive && ctrl.lastUiCanToggle,
+        .resumeFailed=resumeRequestedAt>0 && NSProcessInfo.processInfo.systemUptime-resumeRequestedAt>=2,
+    };
 }
