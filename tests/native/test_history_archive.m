@@ -298,9 +298,48 @@ static void tooltip(void) {
     sqlite3_close(db);
 }
 
+static void replayOpening(void) {
+    char path[]="/tmp/bpp-opening-XXXXXX";
+    int fd=mkstemp(path);
+    assert(fd>=0);
+    close(fd);
+    sqlite3 *db=BPPHistoryOpen(path);
+    NSDictionary *hand=@{@"board":@[@{@"instanceId":@"i",@"slot":@2}],@"skills":@[@{@"instanceId":@"s"}]};
+    NSDictionary *battle=@{@"id":@"b",@"cards":hand,@"attributes":@{@"Level":@3},
+        @"opponent":@{@"cards":hand},@"duringCombat":@{@"cards":@{}}};
+    NSData *json=[NSJSONSerialization dataWithJSONObject:@{@"battles":@[@{@"id":@"a"},battle]} options:0 error:NULL];
+    NSString *body=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    assert(BPPHistorySave(db,"r",1,true,"{}",body.UTF8String));
+    NSDictionary *opening=BPPHistoryReplayOpening(path,@"r",@"b");
+    assert([[opening valueForKeyPath:@"player.cards"] isEqual:hand]);
+    assert([[opening valueForKeyPath:@"opponent.cards"] isEqual:hand]);
+    assert([[opening valueForKeyPath:@"player.attributes.Level"] isEqual:@3]);
+    assert(!BPPHistoryReplayOpening(path,@"r",@"missing"));
+    assert(!BPPHistoryReplayOpening(path,@"other",@"b"));
+    NSData *favorite=[NSJSONSerialization dataWithJSONObject:battle options:0 error:NULL];
+    sqlite3_stmt *statement=NULL;
+    assert(sqlite3_prepare_v2(db,"INSERT INTO favorites(run,idx,added,hero,battle) VALUES('r',1,1,'Dooley',?)",
+                              -1,&statement,NULL)==SQLITE_OK);
+    assert(sqlite3_bind_text(statement,1,favorite.bytes,(int)favorite.length,SQLITE_TRANSIENT)==SQLITE_OK);
+    assert(sqlite3_step(statement)==SQLITE_DONE && sqlite3_finalize(statement)==SQLITE_OK);
+    assert(sqlite3_exec(db,"CREATE TABLE replay_trace(run TEXT,battle TEXT,payload BLOB);"
+                       "INSERT INTO replay_trace VALUES('r','b',X'010203');",NULL,NULL,NULL)==SQLITE_OK);
+    assert(sqlite3_close(db)==SQLITE_OK);
+    db=BPPHistoryOpen(path);
+    assert(db && BPPHistoryClear(db));
+    assert([BPPHistoryReplayOpening(path,@"r",@"b") isEqual:opening]);
+    assert(sqlite3_prepare_v2(db,"SELECT hex(payload) FROM replay_trace",-1,&statement,NULL)==SQLITE_OK);
+    assert(sqlite3_step(statement)==SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(statement,0),"010203"));
+    assert(sqlite3_finalize(statement)==SQLITE_OK);
+    sqlite3_close(db);
+    unlink(path);
+    assert(!BPPHistoryReplayOpening(path,@"r",@"b") && access(path,F_OK)!=0);
+}
+
 int main(void) {
     @autoreleasepool {
         disable_sqlite_json();
+        replayOpening();
         tooltip();
         restore();
         exercise(1);

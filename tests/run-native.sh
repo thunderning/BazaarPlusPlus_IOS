@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Run GNUstep-based native fixtures on Linux with Clang.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+output="$(mktemp -d)"
+trap 'rm -rf "$output"' EXIT
+
+read -r -a cc <<< "${CC:-clang}"
+read -r -a includes <<< "${CPPFLAGS:-}"
+read -r -a links <<< "${LDFLAGS:-}"
+read -r -a objc <<< "${BPP_OBJC_FLAGS:-$(gnustep-config --objc-flags)}"
+read -r -a foundation <<< "${BPP_OBJC_LIBS:-$(gnustep-config --base-libs)}"
+
+run_c() {
+    local name="$1"; shift
+    "${cc[@]}" "${includes[@]}" -Isrc/ios -D_DEFAULT_SOURCE -std=c11 -Wall -Wextra -Werror \
+        "tests/native/test_$name.c" "$@" "${links[@]}" -o "$output/$name"
+    "$output/$name"
+    printf '%s passed\n' "$name"
+}
+
+run_objc() {
+    local name="$1"; shift
+    "${cc[@]}" "${includes[@]}" "${objc[@]}" -Isrc/ios -fexceptions -fobjc-exceptions \
+        -include tests/native/replay_compat.h "tests/native/test_$name.m" "$@" \
+        "${links[@]}" "${foundation[@]}" -ldl -lsqlite3 -lcrypto -lm -o "$output/$name"
+    "$output/$name"
+    printf '%s passed\n' "$name"
+}
+
+run_c runtime_and_frame src/ios/UnityRuntimeCache.c src/ios/GameFrameSchedule.c
+run_c history src/ios/HistoryState.c src/ios/HistoryStore.c -lsqlite3 -lm
+run_c native_replay src/ios/NativeReplayStore.c -lz -lcrypto
+run_c native_replay_gate src/ios/NativeReplayGate.c
+run_objc history_archive src/ios/HistoryArchive.m src/ios/HistoryStore.c
+run_objc history_services src/ios/HistoryServices.m src/ios/HistoryArchive.m src/ios/HistoryStore.c
+run_objc history_values src/ios/HistoryValues.m
+run_objc history_probe src/ios/HistoryProbe.m
+run_objc native_replay_cleanup src/ios/NativeReplayCleanup.m src/ios/HistoryStore.c
+run_objc native_replay_cold src/ios/NativeReplayCodec.m
+run_objc native_replay_preflight src/ios/NativeReplayPreflight.m src/ios/NativeReplayGate.c
+run_objc native_replay_engine src/ios/NativeReplayGate.c

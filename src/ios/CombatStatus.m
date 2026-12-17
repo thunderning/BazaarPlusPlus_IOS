@@ -58,6 +58,7 @@ static NSString *FormatElapsedMs(double ms) {
 @property(nonatomic) double logicalElapsedMs;
 @property(nonatomic) double lastCombatElapsedMs;
 @property(nonatomic) BOOL wasInCombat;
+@property(nonatomic) double nextReplayClock;
 @property(nonatomic) NSTimeInterval lastBeforeCanvasNow;
 @property(nonatomic) int32_t lastTimeFrameCount;
 @property(nonatomic) NSTimeInterval lastFallbackTickNow;
@@ -113,6 +114,8 @@ static NSString *FormatElapsedMs(double ms) {
 @end
 
 static CombatStatusController *combatController;
+static NRClockScope savedReplay;
+static NSTimeInterval resumeRequestedAt;
 
 static CombatStatusController *SharedController(void) {
     if (!combatController) combatController = [CombatStatusController new];
@@ -381,7 +384,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     Object *gsm = [self resolveGameServiceManager:now];
     BOOL lerping = NO;
     if (gsm) UnityFieldBool(gsm, "IsTimeLerping", &lerping);
-    if (timeClass && !lerping) UnityStaticSetter1(timeClass, "set_timeScale", &val);
+    if (timeClass && (!lerping || !_isCombatPlaybackActive)) UnityStaticSetter1(timeClass, "set_timeScale", &val);
 
     Object *speedEv = events ? UnityStaticFieldObject(events, "CombatSpeedChanged") : NULL;
     const MethodInfo *trigger = speedEv ? Method(unity.object_get_class(speedEv), "Trigger", 1) : NULL;
@@ -394,7 +397,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 
 - (void)flushPendingSpeedBroadcast {
     _pendingSpeedBroadcast = NO;
-    if (!_enabled || !_isCombatPlaybackActive || _isPaused) return;
+    if ((!_enabled && !savedReplay.active) || !_isCombatPlaybackActive || _isPaused) return;
     int32_t fbState = [self readFinalBlowState];
     if (fbState != 0 && fbState != 5) return;
     ClassInfo *simClass = FindClass("TheBazaar", "CombatSimHandler");
@@ -407,10 +410,10 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 
 - (void)onCombatSpeedChanged:(float)speed {
     if (_inSpeedBroadcast) return;
-    if (!_enabled || !_isCombatPlaybackActive || _isPaused) return;
+    if ((!_enabled && !savedReplay.active) || !_isCombatPlaybackActive || _isPaused) return;
     float desired = _speedMultiplier;
     if (fabsf(desired - 1.0f) <= 0.001f) return;
-    if (!isfinite(speed) || speed > 1.0001f || fabsf(speed - desired) <= 0.001f) return;
+    if (!isfinite(speed) || (!savedReplay.active && speed > 1.0001f) || fabsf(speed - desired) <= 0.001f) return;
     int32_t fbState = [self readFinalBlowState];
     if (fbState != 0 && fbState != 5) return;
 
@@ -461,7 +464,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     if (!UnityUnboxFloat(UnityStaticGetter(simClass, "get_SpeedMultiplier"), &simSpeed)) return;
 
     float desired = _speedMultiplier;
-    if (simSpeed <= 1.0001f && fabsf(simSpeed - desired) > 0.001f) {
+    if ((savedReplay.active || simSpeed <= 1.0001f) && fabsf(simSpeed - desired) > 0.001f) {
         [self broadcastSpeed:desired now:now];
         return;
     }
@@ -745,7 +748,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 }
 
 - (void)publishStateIfVisibleChanged:(BOOL)hiddenByHud {
-    BOOL visible = _lastEligible && !hiddenByHud && _hasVaultRect;
+    BOOL visible = _lastEligible && !hiddenByHud && (_hasVaultRect || savedReplay.active);
     BOOL active = _isCombatPlaybackActive;
     BOOL paused = _isPaused;
     BOOL canToggle = active && (_gsmHandle != 0);
@@ -782,6 +785,7 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
         @"time": timeText,
         @"speed": speedText,
         @"vaultRect": [NSValue valueWithCGRect:vault],
+        @"savedReplay": @(savedReplay.active),
     };
     dispatch_block_t post = ^{
         [NSNotificationCenter.defaultCenter postNotificationName:BPPCombatClockChanged object:nil userInfo:info];
@@ -817,12 +821,15 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
         [self advanceClockWithBackground:background now:now];
     }
 
-    BOOL eligible = _enabled && (inRun || isReplay || isInCombat);
+    BOOL eligible = savedReplay.active ? (_isCombatPlaybackActive || _hasCompletedCombat)
+                                       : _enabled && (inRun || isReplay || isInCombat);
     BOOL hiddenByHud = hasPopup || inspecting || changing || endOfRun;
     BOOL wasEligibleAndVisible = _lastEligible && _lastUiVisible;
     _lastEligible = eligible;
     _lastHiddenByHud = hiddenByHud;
 
+    // Throttle replay clock updates. Events and taps still publish immediately.
+    if (savedReplay.active && !NRClockDue(&_nextReplayClock,now)) return;
     if (eligible && !hiddenByHud) {
         [self observeVaultAtNow:now appearing:!wasEligibleAndVisible];
     }
@@ -874,7 +881,7 @@ void BPPCombatStatusCycleSpeed(void) {
         }
     }
     ctrl.speedMultiplier = SpeedSteps[(idx + 1) % count];
-    [NSUserDefaults.standardUserDefaults setFloat:ctrl.speedMultiplier forKey:CombatSpeedPreference];
+    if (!savedReplay.active) [NSUserDefaults.standardUserDefaults setFloat:ctrl.speedMultiplier forKey:CombatSpeedPreference];
     if (ctrl.isCombatPlaybackActive && !ctrl.isPaused) {
         NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
         int32_t fbState = [ctrl readFinalBlowState];
@@ -896,7 +903,13 @@ void BPPCombatStatusTogglePause(void) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     Object *gsm = [ctrl resolveGameServiceManager:now];
     BOOL current = gsm ? UnityUnboxBool(Get(gsm, "get_GamePaused")) : ctrl.isPaused;
-    [ctrl trySetPaused:!current now:now];
+    BOOL applied = [ctrl trySetPaused:!current now:now];
+    if (savedReplay.active) {
+        if (current && !applied) ctrl.isPaused=YES;
+        if (current && ctrl.isPaused) {
+            if (!resumeRequestedAt) resumeRequestedAt=now;
+        } else resumeRequestedAt=0;
+    }
     if (!ctrl.isPaused) {
         [ctrl noteSpeedEnforcedAtNow:now];
         [ctrl enforceSpeedAtNow:now];
@@ -915,4 +928,43 @@ void BPPCombatStatusTick(BOOL background, BOOL hasPopup, BOOL inspecting, BOOL c
 
 Object *BPPCombatBoard(NSTimeInterval now) {
     return [SharedController() resolveBoardManager:now];
+}
+
+Object *BPPCombatGameService(NSTimeInterval now) {
+    return [SharedController() resolveGameServiceManager:now];
+}
+
+void BPPCombatSetSavedReplay(BOOL active) {
+    CombatStatusController *ctrl=SharedController();
+    float speed=ctrl.speedMultiplier;
+    if (!NRClockSetScope(&savedReplay,active,&speed)) return;
+    resumeRequestedAt=0;
+    ctrl.nextReplayClock=0;
+    ctrl.hasLastUi=NO;
+    ctrl.lastEligible=NO;
+    ctrl.hasVaultRect=NO;
+    ctrl.vaultNormRect=CGRectZero;
+    ctrl.pendingVaultReads=0;
+    if (!active) {
+        double now=NSProcessInfo.processInfo.systemUptime;
+        Object *gsm=[ctrl resolveGameServiceManager:now];
+        if (gsm && UnityUnboxBool(Get(gsm,"get_GamePaused"))) ctrl.isPaused=YES;
+        [ctrl resetPlayback:now];
+        ctrl.isPaused=NO;
+        ctrl.pendingSpeedBroadcast=NO;
+        [ctrl broadcastSpeed:1.0f now:now];
+    }
+    ctrl.speedMultiplier=speed;
+    [ctrl publishStateIfVisibleChanged:YES];
+}
+
+
+NRPlaybackProgress BPPCombatSavedReplayProgress(void) {
+    CombatStatusController *ctrl=SharedController();
+    if (!ctrl.isPaused) resumeRequestedAt=0;
+    return (NRPlaybackProgress){
+        .frames=ctrl.hasFrameEvents ? (unsigned)ctrl.processedFrames : 0,
+        .resumablePause=ctrl.isPaused && ctrl.isCombatPlaybackActive && ctrl.lastUiCanToggle,
+        .resumeFailed=resumeRequestedAt>0 && NSProcessInfo.processInfo.systemUptime-resumeRequestedAt>=2,
+    };
 }

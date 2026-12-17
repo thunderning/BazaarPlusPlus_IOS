@@ -1,5 +1,6 @@
 #import "GameEncounters.h"
 #import "HistoryArchive.h"
+#import "NativeReplay.h"
 #import "HistoryValues.h"
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
@@ -290,7 +291,7 @@ static NSArray *TenWinShop(ClassInfo *data, ClassInfo *item) {
 
 NSDictionary *ReadTenWinRun(void) {
     NSDictionary *empty = @{@"hero": NSNull.null, @"board": @[], @"stash": @[], @"shop": @[]};
-    if (!BindUnity()) return empty;
+    if (NativeReplayPlaybackActive() || !BindUnity()) return empty;
     NSString *role = EncounterRole();
     if (!role || [role isEqual:@"combat"]) return empty;
     ClassInfo *data = FindClass("TheBazaar", "Data");
@@ -1355,6 +1356,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     GCHandle _setting;
     GCHandle _combatSetting;
     GCHandle _perfHudSetting;
+    GCHandle _replayRecordingSetting;
     GCHandle _scroll;
     GCHandle _navigationBackground;
     BOOL _selected;
@@ -1362,6 +1364,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     BOOL _previousSetting;
     BOOL _previousCombatSetting;
     BOOL _previousPerfHudSetting;
+    BOOL _previousReplayRecordingSetting;
     NSString *_lastStatus;
 }
 
@@ -1375,7 +1378,7 @@ static void SettingsLabels(Object *root, NSString *text) {
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -1456,6 +1459,9 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *combatToggle = [UnityComponentsInChildren(combatRow, toggleType) firstObject].pointerValue;
     Object *perfHudRow = combatRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
     Object *perfHudToggle = [UnityComponentsInChildren(perfHudRow, toggleType) firstObject].pointerValue;
+    Object *replayRow = perfHudRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
+    Object *replayToggle = [UnityComponentsInChildren(replayRow, toggleType) firstObject].pointerValue;
+    _previousReplayRecordingSetting = NRIsRecordingEnabled();
     _previousSetting = EnchantAlways();
     _previousCombatSetting = BPPCombatStatusIsEnabled();
     _previousPerfHudSetting = BPPDebugPerfHUDIsEnabled();
@@ -1463,9 +1469,10 @@ static void SettingsLabels(Object *root, NSString *text) {
     NSString *settingFailure = SettingsResetToggle(toggle, _previousSetting);
     NSString *combatFailure = SettingsResetToggle(combatToggle, _previousCombatSetting);
     NSString *perfHudFailure = SettingsResetToggle(perfHudToggle, _previousPerfHudSetting);
-    if (navigationFailure || settingFailure || combatFailure || perfHudFailure) {
-        [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@ perf=%@",
-            navigationFailure ?: @"ready", settingFailure ?: @"ready", combatFailure ?: @"ready", perfHudFailure ?: @"ready"]];
+    NSString *replayFailure = SettingsResetToggle(replayToggle, _previousReplayRecordingSetting);
+    if (navigationFailure || settingFailure || combatFailure || perfHudFailure || replayFailure) {
+        [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@ perf=%@ replay=%@",
+            navigationFailure ?: @"ready", settingFailure ?: @"ready", combatFailure ?: @"ready", perfHudFailure ?: @"ready", replayFailure ?: @"ready"]];
         UnityDestroyImmediate(Get(nav, "get_gameObject"));
         UnityDestroyImmediate(Get(section, "get_gameObject"));
         return;
@@ -1479,6 +1486,9 @@ static void SettingsLabels(Object *root, NSString *text) {
         !language.length || [language hasPrefix:@"zh"] ? @"战斗状态" : @"Combat status");
     SettingsLabels(perfHudRow, [language hasPrefix:@"zh-t"] ? @"效能監控浮窗" :
         !language.length || [language hasPrefix:@"zh"] ? @"性能监控浮窗" : @"Performance overlay");
+    SettingsLabels(replayRow, [language hasPrefix:@"zh-t"] ? @"戰鬥回放採錄" :
+        !language.length || [language hasPrefix:@"zh"] ? @"战斗回放采录" : @"Record combat replays");
+    _replayRecordingSetting = unity.gchandle_new(replayToggle, false);
     _section = unity.gchandle_new(section, false);
     _navigation = unity.gchandle_new(navToggle, false);
     _setting = unity.gchandle_new(toggle, false);
@@ -1500,6 +1510,7 @@ static void SettingsLabels(Object *root, NSString *text) {
     SetProperty(Get(row, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(combatRow, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(perfHudRow, "get_gameObject"), "SetActive", &active);
+    SetProperty(Get(replayRow, "get_gameObject"), "SetActive", &active);
 
     NSString *navigationIssue = SettingsInsertSection(spy, nav, section, mobileSection);
     _nativeNavigation = !navigationIssue;
@@ -1590,6 +1601,14 @@ static void SettingsLabels(Object *root, NSString *text) {
         if (perfHudOn != _previousPerfHudSetting) {
             _previousPerfHudSetting = perfHudOn;
             BPPDebugPerfHUDSetEnabled(perfHudOn);
+        }
+    }
+    Object *replayToggle = _replayRecordingSetting ? unity.gchandle_get_target(_replayRecordingSetting) : NULL;
+    if (replayToggle) {
+        BOOL enabled = BoxedTrue(Get(replayToggle, "get_isOn"));
+        if (enabled != _previousReplayRecordingSetting) {
+            _previousReplayRecordingSetting = enabled;
+            NRSetRecordingEnabled(enabled);
         }
     }
 }
@@ -2470,7 +2489,9 @@ static void DeferTooltipFade(Object *controller, const MethodInfo *method) {
         if (nativeFades[i].type != type) continue;
         NativeTooltipFade start = nativeFades[i].start;
         @autoreleasepool {
-            if (![encounterTooltip deferFade:controller method:method start:start]) start(controller, method);
+            // Replay skips the encounter layout pass, so let Unity present long-press details directly.
+            if (NativeReplayPlaybackActive() || ![encounterTooltip deferFade:controller method:method start:start])
+                start(controller, method);
         }
         return;
     }

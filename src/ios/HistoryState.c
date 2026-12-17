@@ -65,13 +65,6 @@ bool BPPHistoryContinues(bool sameRun, BPPHistoryProgress previous, BPPHistoryPr
         (current.losses < 0 || current.losses >= previous.losses);
 }
 
-const char *BPPHistoryReplayBlock(bool transitioning, bool postcombat, bool replaying, bool active) {
-    if (transitioning) return "transition";
-    if (postcombat) return replaying ? "replaying" : "postcombat";
-    if (active) return "active";
-    return "missing";
-}
-
 bool BPPHistoryEdge(BPPHistoryEvidence *s, BPPBoundary event, BPPHistoryIdentity sample,
                     bool empty, double now, int day) {
     bool valid = sample.account && (empty != (sample.run != 0));

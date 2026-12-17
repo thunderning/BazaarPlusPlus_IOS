@@ -130,6 +130,49 @@ static NSDictionary *Map(id value) {
     return [value isKindOfClass:NSDictionary.class] ? value : nil;
 }
 
+NSDictionary *BPPHistoryReplayOpening(const char *path, NSString *run, NSString *battle) {
+    if (!path || !run.length || !battle.length) return nil;
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        sqlite3_close(db);
+        return nil;
+    }
+    NSArray *rows = [Map(DecodeHistory(BPPHistoryDetail(db, run.UTF8String))) objectForKey:@"battles"];
+    NSDictionary *match = nil;
+    if ([rows isKindOfClass:NSArray.class]) {
+        for (id row in rows) {
+            if (![battle isEqual:[Map(row) objectForKey:@"id"]]) continue;
+            if (match) { sqlite3_close(db); return nil; }
+            match = row;
+        }
+    }
+    if (!match) {
+        sqlite3_stmt *statement = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT battle FROM favorites WHERE run=?", -1, &statement, NULL) == SQLITE_OK &&
+            sqlite3_bind_text(statement, 1, run.UTF8String, -1, SQLITE_TRANSIENT) == SQLITE_OK) {
+            int step;
+            while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
+                NSData *data = [Column(statement, 0) dataUsingEncoding:NSUTF8StringEncoding];
+                id value = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+                if (![battle isEqual:[Map(value) objectForKey:@"id"]]) continue;
+                if (match) { match = nil; break; }
+                match = value;
+            }
+            if (step != SQLITE_DONE) match = nil;
+        }
+        if (sqlite3_finalize(statement) != SQLITE_OK) match = nil;
+    }
+    sqlite3_close(db);
+    if (!match) return nil;
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"player", @"opponent"]) {
+        NSDictionary *side = [key isEqual:@"player"] ? match : Map([match objectForKey:key]);
+        [result setObject:@{@"cards": Map([side objectForKey:@"cards"]) ?: @{},
+                            @"attributes": Map([side objectForKey:@"attributes"]) ?: @{}} forKey:key];
+    }
+    return result;
+}
+
 static BOOL EnumToken(NSString *value) {
     if (![value isKindOfClass:NSString.class] || !value.length || value.length > 128) return NO;
     const char *s = value.UTF8String;

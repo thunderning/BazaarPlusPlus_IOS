@@ -1,6 +1,7 @@
 #import "GameFrameCoordinator.h"
 #import "CombatStatus.h"
 #import "History.h"
+#import "NativeReplay.h"
 #import "HistoryMenu.h"
 #import "CoreWebHost.h"
 #import "GameEncounters.h"
@@ -388,6 +389,7 @@ static BOOL InstallCanvasCallback(void) {
 
 @implementation GameFrameCoordinator {
     GameFrameScheduler _scheduler;
+    GameFrameSnapshot *_replayFrame;
 }
 
 + (instancetype)sharedCoordinator {
@@ -728,6 +730,35 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     self.inFrame = YES;
     if (plan.isLowFreq) [self ensureCanvasCallback];
 
+    // No stale Unity references from the lobby. Only the replay driver and clock
+    // consume this sample. The full path resumes as soon as return starts.
+    if (NativeReplayReducedFrame()) {
+        if (!_replayFrame) {
+            _replayFrame = [GameFrameSnapshot new];
+            [self updateShortcutHudWithSnapshot:_replayFrame anchor:NULL];
+            [[CoreWebHost sharedHost] setInRun:YES];
+        }
+        _replayFrame.now = now;
+        _replayFrame.isLowFreq = plan.isLowFreq;
+        _replayFrame.isFallbackTick = plan.isFallback;
+        if (plan.isLowFreq) {
+            ClassInfo *data = FindClass("TheBazaar", "Data");
+            Object *active = UnityStaticGetter(data, "get_IsInCombat");
+            if (UnityIsClass(active, "Boolean")) _replayFrame.isInCombat = UnityUnboxBool(active);
+            Object *tooltip = UnityStaticProperty(data, "TooltipParentComponent");
+            _replayFrame.inspecting = UnityUnboxBool(Get(tooltip, "get_IsPrimaryTooltipVisible"));
+            Object *popup = [self resolvePopupManagerAllowSearch:NO now:now];
+            _replayFrame.hasPopup = UnityUnboxBool(Get(popup, "get_IsAnyPopupOpen")) ||
+                UnityUnboxBool(Get(popup, "get_IsSettingsOpen"));
+        }
+        BPPCombatStatusTick(plan.isFallback, _replayFrame.hasPopup, _replayFrame.inspecting,
+                           NO, NO, NO, YES, _replayFrame.isInCombat, now);
+        NRPlaybackTick(_replayFrame);
+        self.inFrame = NO;
+        return;
+    }
+    _replayFrame = nil;
+
     ClassInfo *data = FindClass("TheBazaar", "Data");
     ClassInfo *app = FindClassIn2("TheBazaar", "", "AppState");
     Object *appState = UnityStaticProperty(app, "CurrentState");
@@ -811,7 +842,8 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     snap.settingsInRun = self.settingsInRun;
     snap.inGameScene = inGameScene;
 
-    BPPCombatStatusTick(plan.isFallback, hasPopup, inspecting, changing, endOfRun,
+    BOOL replayGuard = NativeReplayPlaybackActive();
+    BPPCombatStatusTick(plan.isFallback, hasPopup, inspecting, changing || replayGuard, endOfRun,
         clockInRunReady, inGameScene && isReplay, inGameScene && isInCombat, now);
 
     if (plan.isLowFreq) {
@@ -820,8 +852,10 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     }
 
     BPPHistoryTick(snap);
-    [self updateHistoryMenu:snap];
-    if (self.onFrame) self.onFrame(snap);
+    if (!replayGuard) {
+        [self updateHistoryMenu:snap];
+        if (self.onFrame) self.onFrame(snap);
+    }
     self.inFrame = NO;
 }
 

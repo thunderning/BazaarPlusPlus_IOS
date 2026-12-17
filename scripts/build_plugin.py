@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYLIB_INSTALL_NAME = "@rpath/BazaarPlusPlus.dylib"
 DEFAULT_SDK_VERSION = "26.2.0"
 
-C_SOURCES = ("UnityRuntimeCache.c", "GameFrameSchedule.c", "HistoryState.c", "HistoryStore.c")
+C_SOURCES = ("UnityRuntimeCache.c", "GameFrameSchedule.c", "HistoryState.c", "HistoryStore.c", "NativeReplayStore.c", "NativeReplayGate.c")
 OBJC_SOURCES = (
     "Launcher.m",
     "PluginBundle.m",
@@ -32,9 +32,13 @@ OBJC_SOURCES = (
     "GameFrameCoordinator.m",
     "GameEncounters.m",
     "History.m",
+    "NativeReplay.m",
+    "NativeReplayEngine.m",
+    "NativeReplayOverlay.m",
+    "NativeReplayPreflight.m",
+    "NativeReplayCleanup.m",
+    "NativeReplayCodec.m",
     "HistoryValues.m",
-    "ReplayTrace.m",
-    "ReplayCapture.m",
     "HistoryArchive.m",
     "HistoryServices.m",
     "HistoryProbe.m",
@@ -136,7 +140,7 @@ def link_dylib(tools, sdk, out, min_ios, sdk_version, objects):
         str(tools.linker), "-dylib", "-arch", "arm64", "-platform_version", "ios", min_ios, sdk_version,
         "-syslibroot", str(sdk), "-install_name", DYLIB_INSTALL_NAME, "-headerpad_max_install_names",
         "-framework", "Foundation", "-framework", "UIKit", "-framework", "WebKit",
-        "-framework", "QuartzCore", "-framework", "CoreGraphics", "-framework", "Security", "-lSystem", "-lobjc", "-lsqlite3",
+        "-framework", "QuartzCore", "-framework", "CoreGraphics", "-framework", "Security", "-lSystem", "-lobjc", "-lsqlite3", "-lz",
     ]
     if tools.codesign is None:
         command.append("-adhoc_codesign")

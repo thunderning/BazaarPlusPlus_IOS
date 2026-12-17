@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 
 @interface CombatClockView : UIView
+@property (nonatomic) BOOL compactHitArea;
 @property(nonatomic, copy) void (^onSpeedTap)(void);
 @property(nonatomic, copy) void (^onPauseTap)(void);
 
