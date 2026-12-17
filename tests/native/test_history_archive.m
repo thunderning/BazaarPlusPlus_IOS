@@ -316,6 +316,21 @@ static void replayOpening(void) {
     assert([[opening valueForKeyPath:@"player.attributes.Level"] isEqual:@3]);
     assert(!BPPHistoryReplayOpening(path,@"r",@"missing"));
     assert(!BPPHistoryReplayOpening(path,@"other",@"b"));
+    NSData *favorite=[NSJSONSerialization dataWithJSONObject:battle options:0 error:NULL];
+    sqlite3_stmt *statement=NULL;
+    assert(sqlite3_prepare_v2(db,"INSERT INTO favorites(run,idx,added,hero,battle) VALUES('r',1,1,'Dooley',?)",
+                              -1,&statement,NULL)==SQLITE_OK);
+    assert(sqlite3_bind_text(statement,1,favorite.bytes,(int)favorite.length,SQLITE_TRANSIENT)==SQLITE_OK);
+    assert(sqlite3_step(statement)==SQLITE_DONE && sqlite3_finalize(statement)==SQLITE_OK);
+    assert(sqlite3_exec(db,"CREATE TABLE replay_trace(run TEXT,battle TEXT,payload BLOB);"
+                       "INSERT INTO replay_trace VALUES('r','b',X'010203');",NULL,NULL,NULL)==SQLITE_OK);
+    assert(sqlite3_close(db)==SQLITE_OK);
+    db=BPPHistoryOpen(path);
+    assert(db && BPPHistoryClear(db));
+    assert([BPPHistoryReplayOpening(path,@"r",@"b") isEqual:opening]);
+    assert(sqlite3_prepare_v2(db,"SELECT hex(payload) FROM replay_trace",-1,&statement,NULL)==SQLITE_OK);
+    assert(sqlite3_step(statement)==SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(statement,0),"010203"));
+    assert(sqlite3_finalize(statement)==SQLITE_OK);
     sqlite3_close(db);
     unlink(path);
     assert(!BPPHistoryReplayOpening(path,@"r",@"b") && access(path,F_OK)!=0);

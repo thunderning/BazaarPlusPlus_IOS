@@ -21,9 +21,6 @@ bool BPPHistoryMetadata(const char *hero, const char *simHero);
 typedef struct { const char *hero; int day, wins, losses; } BPPHistoryProgress;
 bool BPPHistoryContinues(bool sameRun, BPPHistoryProgress previous, BPPHistoryProgress current);
 
-// No saved battle has a verified playback source on this build.
-const char *BPPHistoryReplayBlock(bool transitioning, bool postcombat, bool replaying, bool active);
-
 // Local keyed digests only. A missing read differs from a verified null reference.
 typedef struct { uint64_t run, account; } BPPHistoryIdentity;
 typedef struct {

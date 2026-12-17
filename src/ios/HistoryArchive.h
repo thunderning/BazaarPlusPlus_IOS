@@ -16,5 +16,5 @@ NSDictionary *BPPHistoryRestore(sqlite3 *db, BPPHistoryLink *link, NSString *her
 // Return only the known effects covered by this item's occupied sockets.
 NSArray *BPPHistorySocketFlags(NSDictionary *effects, NSNumber *slot, NSString *size);
 
-// Probe playback only. No schema setup, latest-row fallback or mid-combat sample.
+// Playback opening from the exact battle or its independent favorite snapshot.
 NSDictionary *BPPHistoryReplayOpening(const char *path, NSString *run, NSString *battle);

@@ -100,12 +100,7 @@ static NSString *JSONText(NSDictionary *response) {
 static void CheckResponses(NRDenial result,BOOL allowed) {
     NSString *reason=allowed ? @"" : @"正在等待服务器响应";
     NSString *check=JSONText(NRCheckResponse(result,reason));
-    NSString *status=JSONText(NRStatusResponse(allowed,allowed ? 2 : 1,1,@[@{@"packed":@1}],reason,nil));
     assert([check containsString:(allowed ? @"\"allowed\":true" : @"\"allowed\":false")]);
-    assert([status containsString:(allowed ? @"\"playAllowed\":true" : @"\"playAllowed\":false")]);
-    assert([status containsString:(allowed ? @"\"active\":true" : @"\"active\":false")]);
-    assert([status containsString:(allowed ? @"\"supported\":true" : @"\"supported\":false")]);
-    assert([status containsString:@"\"packed\":1"]);
 }
 
 int main(void) {
@@ -129,7 +124,6 @@ int main(void) {
         assert(NRCheckLobby(f,&snapshot)==NRAllowed && NRLiveLobby());
         assert([snapshot isEqual:@"scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=false"]);
         CheckResponses(NRCheckLobby(f,&snapshot),YES);
-        assert([JSONText(NRStatusResponse(YES,0,1,@[],nil,nil)) containsString:@"\"playAllowed\":false"]);
         combat=true;
         assert(NRCheckLobby(f,&snapshot)==NRInRun && !NRLiveLobby());
         combat=false; waiting=true;

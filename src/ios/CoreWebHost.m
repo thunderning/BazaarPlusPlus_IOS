@@ -556,7 +556,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     else if (self.activePanel == BPPHostPanelHistory) [self invokeOpenHistory];
 }
 
-- (void)openReplayProbe:(NSDictionary *)focus {
+- (void)openHistoryAfterReplay:(NSDictionary *)focus {
     self.replayFocus=focus;
     [self openHistory];
 }
@@ -626,30 +626,24 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
         reply(@YES,nil);
         return;
     }
-    if ([action isEqual:@"traceStatus"] || [action isEqual:@"traceStop"]) {
-        reply(BPPHistoryTraceControl(action),nil);
-        return;
-    }
-    BOOL tracing = [action isEqual:@"traceStart"];
-    if (tracing || [action isEqual:@"probeStart"]) {
+    if ([action isEqual:@"probeStart"]) {
         UIViewController *host = self.webView.window.rootViewController;
         if (!host || host.presentedViewController) {
             reply(nil, @"暂时无法开启取证");
             return;
         }
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:tracing ? @"开启本机回放采录测试？" : @"开启本机只读取证？"
-            message:tracing ? @"本次运行最多 6 小时。保存新 PvP 的事件类型、帧序、生命变化、部分卡牌与玩家属性、动作、来源目标的场内代号、阵营和卡牌模板编号。临时显示回放集合计数，随原对局删除，收藏不保留。不上传，不能还原完整战斗。" : @"最多 6 小时，重启后继续。以随机密钥对候选局标识、账号和英雄生成临时代号，仅记录时间、事件与代号。会覆盖旧取证日志，不上传。"
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"开启本机只读取证？"
+            message:@"最多 6 小时，重启后继续。以随机密钥对候选局标识、账号和英雄生成临时代号，仅记录时间、事件与代号。会覆盖旧取证日志，不上传。"
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
-            handler:^(__unused UIAlertAction *button) { reply(tracing ? BPPHistoryTraceControl(@"traceStatus") : @{@"active":@NO},nil); }]];
+            handler:^(__unused UIAlertAction *button) { reply(@{@"active":@NO},nil); }]];
         [alert addAction:[UIAlertAction actionWithTitle:@"开启" style:UIAlertActionStyleDefault
             handler:^(__unused UIAlertAction *button) {
                 if (generation != self.historyGeneration || self.activePanel != BPPHostPanelHistory) {
                     reply(nil, @"历史面板已关闭");
                     return;
                 }
-                if (tracing) reply(BPPHistoryTraceControl(action),nil);
-                else BPPHistoryProbeRequest(@"probeStart", reply);
+                BPPHistoryProbeRequest(@"probeStart", reply);
             }]];
         [host presentViewController:alert animated:YES completion:nil];
         return;
@@ -686,8 +680,11 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     }
     if (tooltip) self.historyTooltipGeneration++;
     NSUInteger selection = self.historyTooltipGeneration;
-    BPPHistoryRequest(message.body, ^(id result, NSString *error) {
-        if (generation != self.historyGeneration || self.activePanel != BPPHostPanelHistory) {
+    BOOL (^sourceOpen)(void) = ^BOOL {
+        return generation == self.historyGeneration && self.activePanel == BPPHostPanelHistory;
+    };
+    BPPHistoryRequest(message.body, sourceOpen, ^(id result, NSString *error) {
+        if (!sourceOpen()) {
             reply(nil, @"历史面板已关闭");
         } else if (tooltip) {
             NSString *text = selection == self.historyTooltipGeneration && result ? ReadHistoryTooltip(result) : nil;

@@ -39,8 +39,6 @@ OBJC_SOURCES = (
     "NativeReplayCleanup.m",
     "NativeReplayCodec.m",
     "HistoryValues.m",
-    "ReplayTrace.m",
-    "ReplayCapture.m",
     "HistoryArchive.m",
     "HistoryServices.m",
     "HistoryProbe.m",

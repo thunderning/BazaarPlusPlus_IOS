@@ -1,6 +1,6 @@
 # BazaarPlusPlus iOS
 
-[![Version](https://img.shields.io/badge/version-0.6.0-6dd9a0?style=flat-square)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.7.0-6dd9a0?style=flat-square)](VERSION)
 [![License](https://img.shields.io/badge/license-MIT-e8c87a?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B%20arm64-c1875a?style=flat-square)](docs/adr/0003-standalone-dylib-plugin-distribution.md)
 
@@ -20,7 +20,7 @@
 - **事件与英雄等级预览**：长按事件选项、复合事件或英雄等级徽标时，在游戏原生右侧提示框中追加子事件、当日品阶概率（如青铜/白银概率）、指定奖励及库存条件高亮（未满足条件灰显、满足条件高亮）。
 - **物品附魔与升级预览**：在物品长按详情栏内嵌入原生的「升级预览」与「附魔预览」开关，支持查看升级前后冷却变化与效果数值对比、全附魔效果滚动浏览，以及在游戏设置中切换「附魔预览默认开启」。
 - **手选十胜阵容推荐**：结合共享 Core 与内置 `ten-win-builds.json` 语料库，在对局中点击十胜快捷入口即可跨棋盘、仓库、商店点选物品，实时匹配并排序十胜推荐阵容。
-- **本机历史对局**：从大厅菜单或对局内非战斗时的战斗菜单查看逐场阵容，收藏单场、编辑备注、删除整局。主页自动选择阵容快照，开启「更多 → 只读取证」后，点卡可查看匹配到的两帧实录。清除历史仍保留收藏。满足[缓存边沿和本机身份条件](docs/历史只读取证.md)时可接续未完成局，旧分段保留。在「更多 → 回放采录」可主动开启本机试验并检查已保存的事件。当前不能播放历史战斗，详见[采录说明](docs/历史回放采录.md)。
+- **本机历史对局**：从大厅或对局内非战斗时的战斗菜单查看逐场阵容，收藏单场、编辑备注并删除整局。在空闲大厅可从场次详情启动原生 3D 回放，退出后回到原对局、场次与滚动位置。支持《The Bazaar》`1.0.10 (13334)` 的已采录 PvP。
 - **战斗状态栏**：锚定在金币宝箱右侧的纯 UIKit 浮层，提供基于模拟帧的 `m:ss.cc` 停表计时、暂停/继续控制以及加载遮罩避让；遵循上游 BazaarPlusPlus 原生设计，**不做加速功能，仅支持减速（`0.5× / 0.67×`）与原速（`1×`）切换**，可在设置中随时开关。
 
 ---
@@ -29,13 +29,13 @@
 
 从 `v0.5.3` 起，GitHub Releases 提供两个独立下载包。
 
-- **`BazaarPlusPlus-iOS-v0.6.0-plugin.zip`** 包含 `BazaarPlusPlus.dylib` 和 `BPPCatalog.bundle`。使用 LiveContainer 或支持直接添加插件的签名器时，只需下载此包。
-- **`BazaarPlusPlus-iOS-v0.6.0-injector.zip`** 包含桌面图形界面、命令行注入器和 Windows 启动脚本。使用桌面工具时需同时下载插件包。
+- **`BazaarPlusPlus-iOS-v0.7.0-plugin.zip`** 包含 `BazaarPlusPlus.dylib` 和 `BPPCatalog.bundle`。使用 LiveContainer 或支持直接添加插件的签名器时，只需下载此包。
+- **`BazaarPlusPlus-iOS-v0.7.0-injector.zip`** 包含桌面图形界面、命令行注入器和 Windows 启动脚本。使用桌面工具时需同时下载插件包。
 
 ### 准备工作
 
 1. 确保自身具备 **iOS 侧载环境与能力**（强烈推荐 **LiveContainer + SideStore** 组合，可免电脑无线续签并在游戏更新时直接保留插件）。
-2. 从 [Releases](https://github.com/thunderning/BazaarPlusPlus_IOS/releases/latest) 下载插件包。使用桌面工具时，从同一版本另行下载注入工具包。
+2. 在候选验收阶段使用本地构建的插件包。正式发布后可从 Releases 下载。使用桌面工具时，另备同一版本的注入工具包。 [Releases](https://github.com/thunderning/BazaarPlusPlus_IOS/releases/latest)
 3. **自行获取**一份干净、未加密（原生脱壳）的《The Bazaar》iOS `.ipa` 文件（本仓库与插件包均不提供游戏本体）。
 
 ---
@@ -46,7 +46,7 @@
 
 1. 在 iPhone 上侧载安装 [LiveContainer](https://github.com/LiveContainer/LiveContainer)（建议配合 SideStore 实现无线续签）。
 2. 将干净脱壳版《The Bazaar》`.ipa` 导入 LiveContainer。
-3. 解压 `BazaarPlusPlus-iOS-v0.6.0-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
+3. 解压 `BazaarPlusPlus-iOS-v0.7.0-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
    - `BazaarPlusPlus.dylib`
    - `BPPCatalog.bundle`
 4. 在 LiveContainer 的 Apps 列表长按《The Bazaar》→ **Settings** → **Tweak Folder** 选择刚创建的 `BazaarPlusPlus` 文件夹，直接启动游戏即可。
@@ -58,10 +58,10 @@
 适合习惯使用 Sideloadly、AltStore、SideStore、Feather 等工具直接签名安装独立图标的用户。工具需要 **Python 3.11+**，图形界面还需要 Tkinter。
 
 - **Windows 图形界面（推荐）**：
-  1. 解压 `BazaarPlusPlus-iOS-v0.6.0-injector.zip`。插件 ZIP 可以直接选用。
+  1. 解压 `BazaarPlusPlus-iOS-v0.7.0-injector.zip`。插件 ZIP 可以直接选用。
   2. 双击 **`BPP-Injector.bat`**（或直接把干净脱壳 `.ipa` 拖拽到 `BPP-Injector.bat` 上）启动图形界面。
   3. 选择干净脱壳游戏 IPA 和插件 ZIP（或解压后的插件目录），点击「开始注入」。
-  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.6.0.ipa`，使用你常用的侧载工具签名安装即可。
+  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.7.0.ipa`，使用你常用的侧载工具签名安装即可。
 
 - **macOS / Linux / 命令行**：
   ```bash
@@ -69,10 +69,10 @@
   python3 -B inject_ipa_gui.py
 
   # 或在工具目录运行命令行注入
-  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.6.0-plugin.zip
+  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.7.0-plugin.zip
 
   # 可在最后追加输出路径
-  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.6.0-plugin.zip TheBazaar-BPP.ipa
+  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.7.0-plugin.zip TheBazaar-BPP.ipa
   ```
 
 命令中的文件名可替换为实际路径。图形界面也可通过 `--plugin` 预填插件路径。
@@ -100,7 +100,8 @@
   - **附魔预览默认开启**（`Show enchant previews by default`）
   - **战斗状态**（`Combat status`，控制战斗状态栏显隐）
   - **性能监控浮窗**（`Performance overlay`，控制帧率和内存显示）
-- **本机历史对局**：从大厅菜单或对局内非战斗时的战斗菜单查看逐场阵容，收藏单场、编辑备注、删除整局。清除历史仍保留收藏。满足[缓存边沿和本机身份条件](docs/历史只读取证.md)时可接续未完成局，旧分段保留。在「更多 → 回放采录」可主动开启本机试验并检查已保存的事件。当前不能播放历史战斗，详见[采录说明](docs/历史回放采录.md)。
+  - **战斗回放采录**（`Record combat replays`，默认开启，设置跨重启保存）
+- **本机历史对局**：打开历史，选中一场带素材的 PvP，再点「回放」。对局内请先回大厅。新 PvP 默认静默采录，可在游戏设置中关闭。清除历史会保留收藏、备注和收藏场次的素材。保留规则和使用方法见 [历史回放](docs/历史回放采录.md)。未完成局的接续条件见 [只读取证](docs/历史只读取证.md)。
 - **战斗状态栏**：进入战斗后自动出现在金币宝箱右侧；点击计时器区域可暂停/继续战斗，点击倍速标签可在 `1×` / `0.5×` / `0.67×` 之间循环切换（仅减速，不做加速；偏好自动保存）。
 
 ---
@@ -127,7 +128,7 @@
 
 ### 目录结构
 
-- `VERSION`：当前插件版本号（`0.6.0`）。
+- `VERSION`：当前插件版本号（`0.7.0`）。
 - `src/ios/`：iOS 原生 arm64 动态库源码（UIKit 浮层、IL2CPP 缓存互操作、`GameFrameCoordinator`、`CoreWebHost`、`CatalogServer`、`CatalogArtwork`、`GameEncounters`、`ItemPreviewView`、`CombatStatus` 等）。
 - `src/SharedCatalog/`：引用上游 `BazaarPlusPlus.Core` 的共享项目配置与 NFKC 适配。
 - `src/CatalogCore/`：WebAssembly 桥接入口（`Program.cs`、`Encounters.cs`、`ItemPreviews.cs`、`TenWin.cs` 等）与锁定的上游版本文件 `upstream-revision.txt`。
@@ -152,7 +153,7 @@ clang -std=c11 -Wall -Wextra -Werror -O2 tests/native/test_runtime_and_frame.c s
 
 Windows 可用 LLVM 构建，macOS 可用 Xcode 构建。面板源码一致时，可以复用正式 Release 的 `BPPCatalog.bundle` 打包。GitHub Actions 会独立上传注入工具 ZIP。macOS 作业运行测试、校验 dylib，并在面板兼容时上传插件 ZIP。
 
-本机构建、Release 面板复用及 CI 产物下载步骤见 [iOS 打包流程](docs/iOS打包流程.md)。重新准备面板数据见 [图鉴切片构建](docs/图鉴切片构建.md)。
+本机构建、Release 面板复用及 CI 产物下载步骤见 [iOS 打包流程](docs/iOS打包流程.md)。重新准备面板数据见 [图鉴切片构建](docs/图鉴切片构建.md)。换机所需输入、版本、验签、部署与回滚顺序见 [v0.7.0 构建与交接](docs/v0.7.0本地构建与交接.md)。
 
 ---
 

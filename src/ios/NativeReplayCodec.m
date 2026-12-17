@@ -17,6 +17,21 @@ static ClassInfo *Message(int i) { return i==1 ? MSG("NetMessageCombatSim") : MS
 static BOOL Is(Object *o,ClassInfo *c) { return o && c && unity.object_get_class(o)==c; }
 static double Now(void) { return NSProcessInfo.processInfo.systemUptime; }
 
+Object *NRBoardSim(Object *board, BOOL *known) {
+    *known=NO;
+    ClassInfo *owner=FindClass("","BoardManager");
+    ClassInfo *simType=FindClass("BazaarGameShared.Infra.Messages.CombatSimEvents","CombatSim");
+    if (!Is(board,owner) || !simType || unity.class_is_valuetype(simType)) return NULL;
+    FieldInfo *field=unity.class_get_field_from_name(owner,"_lastCombatSim");
+    if (!field || (unity.field_get_flags(field)&0x50) ||
+        unity.field_get_offset(field)<2*sizeof(void *)) return NULL;
+    const Type *type=unity.field_get_type(field);
+    if (!type || unity.class_from_type(type)!=simType) return NULL;
+    Object *sim=FIELD(board,"_lastCombatSim");
+    *known=!sim || Is(sim,simType);
+    return *known ? sim : NULL;
+}
+
 // Select the non-generic Type overloads by every parameter and the return type.
 // No direct managed function pointers, writer structs or inferred field offsets.
 static const MethodInfo *Exact(ClassInfo *owner,const char *name,BOOL isStatic,
@@ -285,10 +300,6 @@ NSArray *NREncode(Object *seq,NSDictionary **summary,NSString **why) {
     }
     if (Now()>deadline) { *why=@"序列化超时"; return nil; }
     return [out copy];
-}
-
-NSDictionary *NRRebuild(NSArray *parts,NSDictionary *expected,BOOL lobby,NSString **why) {
-    return NRDecodeSequence(parts,expected,lobby,why,NULL);
 }
 
 NSDictionary *NRDecodeSequence(NSArray *parts,NSDictionary *expected,BOOL lobby,NSString **why,Object **output) {

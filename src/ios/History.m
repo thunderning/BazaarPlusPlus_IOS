@@ -9,12 +9,9 @@
 #import "HistoryArchive.h"
 #import "HistoryServices.h"
 #import "HistoryProbe.h"
-#import "ReplayTrace.h"
-#import "ReplayCapture.h"
-#import "CombatStatus.h"
 
 // Only immutable values cross this serial boundary. Unity objects stay on the frame thread.
-static dispatch_queue_t HistoryQueue(void) {
+dispatch_queue_t BPPHistoryQueue(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -23,7 +20,7 @@ static dispatch_queue_t HistoryQueue(void) {
     return queue;
 }
 
-static sqlite3 *Database(void) {
+sqlite3 *BPPHistoryDatabase(void) {
     static sqlite3 *db;
     if (!db) {
         NSFileManager *files = NSFileManager.defaultManager;
@@ -34,6 +31,7 @@ static sqlite3 *Database(void) {
             return NULL;
         [folder setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
         db = BPPHistoryOpen([folder URLByAppendingPathComponent:@"history.sqlite"].fileSystemRepresentation);
+        if (db) NRPrune(db);
     }
     return db;
 }
@@ -54,8 +52,8 @@ static BOOL writeFailed; // history queue only
 @end
 
 static void Checkpoint(BPPCheckpointWriter *writer, NSDictionary *summary, NSDictionary *latest, NSArray *battles) {
-    dispatch_async(HistoryQueue(), ^{
-        sqlite3 *db = Database();
+    dispatch_async(BPPHistoryQueue(), ^{
+        sqlite3 *db = BPPHistoryDatabase();
         NSString *head = JSON(summary);
         NSString *body = JSON(@{@"schema": @2, @"latest": latest ?: @{}, @"battles": battles});
         const char *identifier = [summary[@"id"] UTF8String];
@@ -73,177 +71,14 @@ static void Checkpoint(BPPCheckpointWriter *writer, NSDictionary *summary, NSDic
     });
 }
 
-// Opt-in, process-local only. The diagnostic ring contains no game identifiers.
-// Hold at most one decoded sim, solely to prove object replacement during PvP.
-static NSTimeInterval traceUntil, baselineAt;
-static GCHandle traceBoard, traceSim;
-static NSString *traceBattle, *baselineFailure;
-static BOOL newSim, traceWon, sawReplay;
-static unsigned traceFrames;
-static NSData *projection;
-static NSDictionary *traceSample, *traceTemplates;
-static NSMutableArray<NSString *> *traceLog;
-
-static void TraceNote(NSString *line) {
-    if (traceLog.count >= 12) [traceLog removeObjectAtIndex:0];
-    [traceLog addObject:line];
-}
-
-static void ResetTrace(NSString *reason) {
-    if (traceBattle && reason) TraceNote(reason);
-    if (traceBoard) unity.gchandle_free(traceBoard);
-    if (traceSim) unity.gchandle_free(traceSim);
-    traceBoard = traceSim = 0;
-    traceBattle = nil;
-    projection = nil;
-    traceSample = traceTemplates = nil;
-    newSim = sawReplay = NO;
-    baselineAt = 0;
-    baselineFailure = nil;
-    traceFrames = 0;
-}
-
-static BOOL TraceBuild(void) {
-    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-    return [info[@"CFBundleVersion"] isEqual:@"13334"] &&
-           [info[@"CFBundleShortVersionString"] isEqual:@"1.0.10"];
-}
-
-NSDictionary *BPPHistoryTraceControl(NSString *action) {
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if ([action isEqual:@"traceStart"] && TraceBuild() && now>=traceUntil) {
-        ResetTrace(nil);
-        traceLog = [NSMutableArray array];
-        traceUntil = now + 21600;
-    } else if ([action isEqual:@"traceStop"] || now>=traceUntil) {
-        ResetTrace(@"停止");
-        traceUntil = 0;
-    }
-    return @{@"active":@(traceUntil>now), @"supported":@(TraceBuild()), @"log":[traceLog copy] ?: @[]};
-}
-
-static void TraceBaseline(GameFrameSnapshot *frame) {
-    ResetTrace(@"窗口关闭");
-    Object *board = BPPCombatBoard(frame.now);
-    BOOL known;
-    Object *sim = BPPBoardSim(board,&known);
-    if (!known || !(traceBoard=unity.gchandle_new(board,false))) {
-        baselineFailure = board ? @"战前字段不可用" : @"战前棋盘不可用";
-        return;
-    }
-    if (sim && !(traceSim=unity.gchandle_new(sim,false))) {
-        ResetTrace(nil);
-        return;
-    }
-    baselineAt = frame.now;
-}
-
-static void ObserveTrace(GameFrameSnapshot *frame, BOOL playing) {
-    if (!traceUntil) return;
-    if (frame.changing || !frame.isLowFreq) return;
-    if (!traceBattle) {
-        if (traceBoard && (frame.isReplay || frame.endOfRun || frame.now-baselineAt>15 ||
-            (frame.combat && !UnityIsKind(frame.appState,FindClassIn2("TheBazaar","","PVPCombatState")))))
-            ResetTrace(nil);
-        return;
-    }
-    if (frame.isReplay && playing) {
-        if (!sawReplay) TraceNote(@"原生重播 · 跳过");
-        sawReplay = YES;
-        if (!projection) ResetTrace(@"错过采录");
-        return;
-    }
-    BOOL pvp = UnityIsKind(frame.appState,FindClassIn2("TheBazaar","","PVPCombatState"));
-    if (projection) {
-        if (frame.combat && !frame.isReplay) ResetTrace(@"另一场战斗");
-        return;
-    }
-    if (!pvp && !frame.isReplay) {
-        ResetTrace(@"未见战后界面");
-        return;
-    }
-    if (newSim && !frame.isReplay) return;
-    Object *board = BPPCombatBoard(frame.now);
-    BOOL known;
-    Object *sim = BPPBoardSim(board,&known);
-    if (!known || board!=unity.gchandle_get_target(traceBoard)) {
-        ResetTrace(@"棋盘变化");
-        return;
-    }
-    Object *old = traceSim ? unity.gchandle_get_target(traceSim) : NULL;
-    if (pvp && !frame.isReplay && !newSim && sim && sim!=old) {
-        if (traceSim) unity.gchandle_free(traceSim);
-        traceSim = unity.gchandle_new(sim,false);
-        if (!traceSim) { ResetTrace(@"对象不可用"); return; }
-        newSim = YES;
-        TraceNote(@"PvP · 新序列");
-        return;
-    }
-    if (newSim && sim!=old) { ResetTrace(@"序列变化"); return; }
-    if (!frame.isReplay) return;
-    if (!newSim) { ResetTrace(@"未见 PvP 新序列"); return; }
-    Object *flag = Get(frame.appState,"get_IsReplaying");
-    if (!UnityIsClass(flag,"Boolean") || UnityUnboxBool(flag)) {
-        ResetTrace(@"播放状态未知");
-        return;
-    }
-    NSString *reason = nil;
-    NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
-    NSDictionary *templates = nil;
-    projection = BPPProjectSim(sim,frame.appState,traceSample,&templates,&traceFrames,&traceWon,&reason);
-    traceTemplates = templates;
-    traceSample = nil;
-    if (!projection) {
-        ResetTrace([NSString stringWithFormat:@"拒绝 · %@ · %u 帧 %.1f ms",reason,traceFrames,
-            (NSProcessInfo.processInfo.systemUptime-start)*1000]);
-        return;
-    }
-    TraceNote(reason);
-    TraceNote([NSString stringWithFormat:@"战后 · %u 帧 %lu 条 %.1f ms",traceFrames,
-        (unsigned long)(projection.length/sizeof(BPPTraceEvent)),(NSProcessInfo.processInfo.systemUptime-start)*1000]);
-    unity.gchandle_free(traceSim);
-    unity.gchandle_free(traceBoard);
-    traceBoard = traceSim = 0;
-}
-
-static void SaveTrace(NSString *run, NSDictionary *row, BOOL won) {
-    if (!traceBattle) return;
-    if (!projection || traceWon!=won || ![traceBattle isEqual:row[@"id"]]) {
-        ResetTrace(@"缺序列或战果不符");
-        return;
-    }
-    NSData *data = projection;
-    NSDictionary *templates = traceTemplates;
-    unsigned count = traceFrames;
-    NSMutableArray *session = traceLog;
-    ResetTrace(nil);
-    // Ordered after the matching history checkpoint. Failure cannot invalidate history.
-    dispatch_async(HistoryQueue(), ^{
-        sqlite3 *db = Database();
-        BOOL saved = !writeFailed && BPPTraceSave(db,run,row[@"id"],[row[@"time"] longLongValue],count,won,data,templates);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (traceLog==session) TraceNote(saved ? @"已保存" : @"写入或校验失败");
-        });
-    });
-}
-
-static const char *replayBlock = "transition";
 static NSString *currentRunID; // main thread only, never supplied by WebKit
 
-void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
-    if (NRRequest(request,TraceBuild(),HistoryQueue(),reply)) return;
-    // Inspect persisted scalar rows only. No live Run, menu anchor or Unity tick is needed.
-    BOOL inspect = [request[@"action"] isEqual:@"traceInspect"];
-    if (inspect && !TraceBuild()) {
-        reply(@{@"issue":@"version"},nil);
-        return;
-    }
-    BOOL inspectTrace = [request[@"action"] isEqual:@"traceRecent"] && TraceBuild();
+void BPPHistoryRequest(NSDictionary *request, BOOL (^sourceOpen)(void), void (^reply)(id, NSString *)) {
+    if (NRRequest(request,sourceOpen,reply)) return;
     NSString *current = currentRunID;
-    NSString *blocked = [NSString stringWithUTF8String:replayBlock];
-    dispatch_async(HistoryQueue(), ^{
+    dispatch_async(BPPHistoryQueue(), ^{
         static BPPHistoryArchive *archive;
-        sqlite3 *db = Database();
+        sqlite3 *db = BPPHistoryDatabase();
         id result = nil;
         if ([@[@"services", @"uploadChoice", @"ghosts"] containsObject:request[@"action"]]) {
             static BPPHistoryServices *services;
@@ -254,14 +89,9 @@ void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
                 services = [[BPPHistoryServices alloc] initWithVault:nil path:path];
             }
             result = [services panel:request];
-        } else if (inspect) {
-            NSString *issue = nil;
-            result = BPPTraceInspect(db,request[@"run"],request[@"battle"],&issue) ?: @{@"issue":issue ?: @"read"};
-        } else if (db && inspectTrace) {
-            result = BPPTraceRecent(db);
         } else if (db && [request[@"action"] isEqual:@"clear"]) {
             if (BPPHistoryClear(db)) {
-                NRPrune(db);
+                NRClear(db);
                 archive = nil;
                 writeFailed = NO;
                 result = @YES;
@@ -270,9 +100,8 @@ void BPPHistoryRequest(NSDictionary *request, void (^reply)(id, NSString *)) {
             if (!archive) archive = [BPPHistoryArchive new];
             NSMutableDictionary *page = [[archive page:request database:db currentRun:current] mutableCopy];
             if ([request[@"action"] isEqual:@"list"]) page[@"writeFailed"] = @(writeFailed);
-            if ([request[@"action"] isEqual:@"detail"] || [request[@"action"] isEqual:@"favorites"])
-                page[@"replayBlock"] = blocked;
-            if (page && [request[@"action"] isEqual:@"delete"]) NRPrune(db);
+            if (page && [request[@"action"] isEqual:@"delete"]) NRDeleteRun(request[@"id"]);
+            if (page && [request[@"action"] isEqual:@"remove"]) NRUnfavorite(db,request[@"id"]);
             result = page;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -333,8 +162,8 @@ static NSDictionary *WithRefreshedRank(NSDictionary *summary) {
 }
 
 static void RefreshRank(NSDictionary *summary, NSDictionary *updated) {
-    dispatch_async(HistoryQueue(), ^{
-        sqlite3 *db = Database();
+    dispatch_async(BPPHistoryQueue(), ^{
+        sqlite3 *db = BPPHistoryDatabase();
         NSString *old = JSON(summary), *next = JSON(updated);
         if (!db || !old || !next || !BPPHistoryRefreshRank(db, [summary[@"id"] UTF8String],
                                                             old.UTF8String, next.UTF8String))
@@ -364,8 +193,8 @@ static void PrepareIdentityKey(void) {
     static BOOL loading;
     if (loading || identityKey) return;
     loading = YES;
-    dispatch_async(HistoryQueue(), ^{
-        sqlite3 *db = Database();
+    dispatch_async(BPPHistoryQueue(), ^{
+        sqlite3 *db = BPPHistoryDatabase();
         const char *file = db ? sqlite3_db_filename(db, "main") : NULL;
         NSString *path = file ? [[NSString stringWithUTF8String:file] stringByAppendingString:@".key"] : nil;
         NSURL *folder = path ? [NSURL fileURLWithPath:path.stringByDeletingLastPathComponent] : nil;
@@ -384,14 +213,6 @@ static BOOL objectChanged;
 static GCHandle historyHandle;
 static NSString *settledSegment; // Only while the same managed Run is retained for rank refresh.
 static void RecordHistory(GameFrameSnapshot *frame) {
-    // ReplayState also owns the reward screen. Keep the entire state excluded
-    // from capture, but report playback only on a positive game read.
-    static BOOL playing;
-    if (!frame.isReplay || frame.changing) playing = NO;
-    else if (frame.isLowFreq) playing = UnityUnboxBool(Get(frame.appState, "get_IsReplaying"));
-    replayBlock = BPPHistoryReplayBlock(frame.changing || !frame.activeScene.length || frame.endOfRun,
-        frame.isReplay, playing, frame.inGameScene && (frame.combat || frame.clockInRun || frame.role ||
-                                               (frame.settingsAnchorAvailable && frame.settingsInRun)));
     static BPPHistoryState state;
     static BPPHistoryEvidence evidence;
     static BPPHistoryIdentity owner;
@@ -400,7 +221,6 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     static NSMutableArray<NSDictionary *> *battles;
     static NSTimeInterval nextRead, rankDeadline, lastFrame;
     if (lastFrame && frame.now - lastFrame > 3) {
-        ResetTrace(@"采样中断");
         if (state.active) BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
         evidence = (BPPHistoryEvidence){0};
     }
@@ -408,12 +228,6 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         NRObserve(frame,state.interrupted || !historyHandle || !frame.run ||
             unity.gchandle_get_target(historyHandle)!=frame.run || (lastFrame && frame.now-lastFrame>3));
     lastFrame = frame.now;
-    if (traceUntil && frame.isLowFreq) {
-        if (frame.now>=traceUntil) BPPHistoryTraceControl(@"traceStop");
-        else if (!historyHandle || !frame.run || unity.gchandle_get_target(historyHandle)!=frame.run ||
-            !frame.inGameScene || state.interrupted) ResetTrace(@"对局中断");
-        else ObserveTrace(frame,playing);
-    }
     if (!frame.isLowFreq && !frame.endOfRun && (!frame.combat || state.pending)) return;
     BOOL victory = UnityIsKind(frame.appState, FindClass("TheBazaar", "EndRunVictoryState"));
     BOOL defeat = UnityIsKind(frame.appState, FindClass("TheBazaar", "EndRunDefeatState"));
@@ -457,7 +271,6 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         summary = nil;
     }
     if (lobby) {
-        ResetTrace(@"返回大厅");
         if (historyHandle) unity.gchandle_free(historyHandle);
         historyHandle = 0;
         summary = latest = nil;
@@ -497,12 +310,10 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     // A cache can lead the managed object. Do not stamp the outgoing
     // board with an incoming identity or append it to a different account.
     if (state.active && same && conflict) {
-        ResetTrace(@"对局冲突");
         BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
         return;
     }
     if (state.active && !BPPHistoryContinues(same, previous, current)) {
-        ResetTrace(@"对局变化");
         if (end) return;
         if (!same) objectChanged = YES;
         unity.gchandle_free(historyHandle);
@@ -518,9 +329,9 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         if (BPPHistoryEdge(&evidence, BPPBoundaryStart, sample, empty, frame.now, current.day)) {
             // One ordered lookup at a qualified start, after any queued checkpoint.
             // No managed pointer crosses the boundary.
-            dispatch_sync(HistoryQueue(), ^{
+            dispatch_sync(BPPHistoryQueue(), ^{
                 BPPHistoryLink link = {sample.run, sample.account, 0};
-                restored = BPPHistoryRestore(Database(), &link, hero, current.day, current.wins, current.losses);
+                restored = BPPHistoryRestore(BPPHistoryDatabase(), &link, hero, current.day, current.wins, current.losses);
                 if (restored) writer.link = link;
             });
             if (!restored) evidence.bound = false;
@@ -572,17 +383,6 @@ static void RecordHistory(GameFrameSnapshot *frame) {
             row[@"losses"] = losses;
             [battles addObject:[row copy]];
             NRBegin(currentRunID,row[@"id"],frame);
-            if (traceUntil>frame.now) {
-                if (traceBattle || !baselineAt || frame.now-baselineAt>15 || !wins || !losses) {
-                    TraceNote(baselineFailure ?: @"PvP · 缺战前基线或计分");
-                    ResetTrace(nil);
-                } else {
-                    traceBattle = row[@"id"];
-                    traceSample = battles.lastObject;
-                    TraceNote(@"PvP · 开窗");
-                    ObserveTrace(frame,playing);
-                }
-            }
         }
     } else if (pvp && !state.interrupted && !battles.lastObject[@"duringCombat"] &&
                [now longLongValue] - [battles.lastObject[@"time"] longLongValue] >= 1000) {
@@ -590,7 +390,6 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         // and an opponent that had not yet loaded on the first frame.
         NSMutableDictionary *row = [battles.lastObject mutableCopy];
         row[@"duringCombat"] = BattleFrame(frame, now, ReadHistoryLoadout(frame.player));
-        if ([traceBattle isEqual:row[@"id"]]) traceSample = [row copy];
         battles[battles.count - 1] = [row copy];
         changed = YES;
     }
@@ -621,13 +420,6 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         Checkpoint(writer, summary, latest, [battles copy]);
     }
     if (play && !state.pending && !end) NRBaseline(frame);
-    if (traceUntil>frame.now) {
-        if (actions & (BPPHistoryWon | BPPHistoryLost))
-            SaveTrace(currentRunID,battles.lastObject,(actions & BPPHistoryWon)!=0);
-        if (end) ResetTrace(@"结算");
-        else if (play && !state.pending) TraceBaseline(frame);
-        else if (pvp && !traceBattle && traceBoard) ResetTrace(nil);
-    }
     if (end) {
         settledSegment = currentRunID;
         currentRunID = nil;
@@ -660,7 +452,7 @@ static BPPHistoryProbe *OpenProbe(int64_t now) {
 }
 
 void BPPHistoryProbeRequest(NSString *action, void (^reply)(id, NSString *)) {
-    dispatch_async(HistoryQueue(), ^{
+    dispatch_async(BPPHistoryQueue(), ^{
         int64_t now = (int64_t)NSDate.date.timeIntervalSince1970;
         if (!probe) probe = OpenProbe(now);
         BOOL ok = [probe expire:now];
@@ -787,7 +579,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         }
     }
     samplingBusy = YES;
-    dispatch_async(HistoryQueue(), ^{
+    dispatch_async(BPPHistoryQueue(), ^{
         if (key == probe.key && ![probe record:sample now:now]) [probe stop:now];
         NSData *active = probe.key;
         dispatch_async(dispatch_get_main_queue(), ^{

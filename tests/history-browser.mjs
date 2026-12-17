@@ -32,54 +32,16 @@ try {
           return {started:true};
         }
         if (action === "nativePlayCheck") {
-          if (arguments[0].run !== "R" || arguments[0].battle !== "B0") throw Error("wrong row");
-          if (window.allowPlay) return {allowed:true};
-          return {reason:"正在等待服务器响应 · scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=true"};
+          const {run,battle} = arguments[0];
+          const available = window.payloads?.includes(run + ":" + battle);
+          const reason = window.playBlock || (available ? "" : "暂无回放素材");
+          return {allowed:!reason, reason};
         }
-        if (action === "nativeStatus") return { supported:true, active:false, error:"",
-          playAllowed:!!window.allowPlay, playReason:window.allowPlay ? "" : "正在等待服务器响应", rows:
-          [128,0].map((packed,i) => ({run:"R",battle:"B"+i,time:1783803000,packed,
-            lastPlay:"未启动 · " + "超长状态".repeat(30),sizes:[],summary:{},reason:packed ? "已保存" : "未保存"})) };
         if (action === "probeStatus" && window.probeError) throw Error("unavailable");
         if (action === "probeStatus" && window.holdProbe) {
           await new Promise(resolve => { window.resumeProbe = resolve; });
           return { active: true };
         }
-        const traces = [{run:"R",battle:"B",version:1,time:1783803000000,frames:89,events:45},
-          {run:"R",battle:"A",version:window.newTrace ? 3 : 2,time:1783801000000,frames:57,events:22}];
-        if (action === "traceRecent") return traces;
-        // The archive can be opened with no recent Unity frame or known scene.
-        if (action === "traceGate") return 0;
-        if (action === "traceInspect") {
-          if (window.traceIssue === "closed") throw Error("历史面板已关闭");
-          if (window.traceIssue) return {issue:window.traceIssue};
-          if (window.holdEvents) await new Promise(resolve => { window.releaseEvents=resolve; });
-          const row = traces.find(t => t.battle===arguments[0].battle && t.run===arguments[0].run);
-          const bytes = new Uint8Array(row.events*8);
-          const view = new DataView(bytes.buffer);
-          for (let i=0;i<row.events-2;i++) bytes[8*i+2] = 9;
-          bytes.set(row.version===1 ? [0,0,8,0] : [0,0,8,9,1,1,2,4]);
-          if (row.version>=2) bytes.set([0,0,17,5,34,0,0,0, 0,0,18,1,2,0,0,0],bytes.length-32);
-          bytes.set([4,0,16,3],bytes.length-16);
-          view.setInt32(bytes.length-12,row.version===1 ? -99 : -24,true);
-          bytes.set([5,0,10,1],bytes.length-8);
-          if (row.version===3) {
-            const missing = window.newTrace==="empty";
-            row.templates = missing ? {} : {257:"840b6bc5-4786-40bc-b864-cc5c2b78641a",514:"c74239b9-563c-4672-b664-9c9f22329f19"};
-            bytes.set(missing ? [0,0,8,0,0,0,0,0] : [0,0,8,8,1,1,2,2]);
-            if (!missing) bytes.set([0,0,9,0,2,2,0,0, 0,0,9,0,2,2,0,0, 0,0,16,0,7,0,0,0],8);
-            bytes.set([4,0,16,7],bytes.length-16);
-          }
-          if (window.corrupt==="death") bytes.set([9,0],bytes.length-6);
-          if (window.corrupt==="double") bytes.set([0,0,10,1,0,0,0,0],8);
-          if (window.corrupt==="field") bytes[3]=56;
-          if (window.corrupt==="template") row.templates={"514":"00000000-0000-0000-0000-000000000000"};
-          if (window.corrupt==="alias") row.templates={"513":"840b6bc5-4786-40bc-b864-cc5c2b78641a"};
-          return {...row, battle:window.wrongBattle ?? row.battle, records:btoa(String.fromCharCode(...bytes))};
-        }
-        if (action === "traceStart") window.tracing = true;
-        if (action === "traceStop") window.tracing = false;
-        if (action.startsWith("trace")) return {active:!!window.tracing, supported:true, log:["已保存"]};
         if (action === "probeStart") window.testing = true;
         if (action === "probeStop" || action === "probeClear") window.testing = false;
         if (action.startsWith("probe")) return {active:!!window.testing};
@@ -101,7 +63,13 @@ try {
           window.favorites[key] = {id, index, added:1783803600000, hero:run.hero, battle:data.battles.at(-1-index), note:""};
           return {};
         }
-        if (action === "remove") { delete window.favorites[key]; return {}; }
+        if (action === "remove") {
+          const battle = window.favorites[key]?.battle?.id;
+          delete window.favorites[key];
+          if (window.payloads && !window.runs.some(run => run.id === id))
+            window.payloads = window.payloads.filter(payload => payload !== id + ":" + battle);
+          return {};
+        }
         if (action === "note") { window.favorites[key].note = note.trim(); return {note:note.trim()}; }
         if (action === "delete") { window.runs = window.runs.filter(row => row.id !== id); return {}; }
         if (action === "list") {
@@ -112,6 +80,10 @@ try {
             heroes: [...new Set(window.runs.map(run => run.hero))] };
         }
         if (action === "clear") {
+          if (window.payloads) {
+            const protectedKeys = Object.values(window.favorites).map(row => row.id + ":" + row.battle.id);
+            window.payloads = window.payloads.filter(payload => protectedKeys.includes(payload));
+          }
           window.runs = [];
           return true;
         }
@@ -126,6 +98,12 @@ try {
             skills: [{ id: "0012231c-bc8a-4367-a652-378440652e11", tier: "Gold" }],
           };
           const { day, time } = window.runs.find(run => run.id === id);
+          if (window.replayFixture) {
+            const battles = Array.from({length:12}, (_, i) => ({
+              id:"B"+i, index:11-i, day:i+1, hour:3, time, result:"win", cards,
+            }));
+            return {total:battles.length, battles:battles.slice(offset,offset+limit)};
+          }
           if (window.turret) {
             const board = [{ id:"c984adcc-6a42-4b0b-a964-fd64fd2fdaa7", tier:"Bronze", size:"Medium",
               instanceId:"turret", attributes:{CooldownMax:7000} }];
@@ -951,170 +929,90 @@ try {
   assert.equal(await root.locator("input, textarea").count(), 0);
   await page.setViewportSize({width:932,height:430});
   await page.screenshot({path:join(output,"services.png")});
-  await action("原生回放探针").click();
-  await action("重建校验").waitFor();
-  assert.equal(await action("实验播放").count(), 1);
-  assert.equal(await action("实验播放").isDisabled(), true);
-  await root.getByText(/已禁用.*等待服务器响应/).waitFor();
-  assert.equal(await action("检查播放条件").count(), 1);
-  await action("检查播放条件").click();
-  await root.getByText(/最近检查.*正在等待服务器响应/).waitFor();
-  assert.equal(await action("实验播放").isDisabled(), true);
-  await root.getByText(/最近检查.*scene=HeroSelectScene state=null trans=false run=true hdl=false sync=false wait=true/).waitFor();
-  for (const [width,height] of [[667,375], [844,390], [932,430]]) {
-    await page.setViewportSize({width,height});
-    const row = action("实验播放").locator("xpath=ancestor::*[contains(@class,'history-service-line')][1]");
-    assert.equal(await row.locator("button").count(),3);
-    assert.ok(await row.evaluate(line => {
-      const fits = e => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1;
-      const bounds = line.parentElement.getBoundingClientRect();
-      return fits(line) && [...line.querySelectorAll("button")].every(b => fits(b) &&
-        b.getBoundingClientRect().left >= bounds.left && b.getBoundingClientRect().right <= bounds.right + 1);
+  assert.equal(await action("原生回放探针").count(),0);
+  assert.equal(await action("回放采录").count(),0);
+  await action("返回对局").click();
+  // Reload reinitializes the mock archive. Seed the battles before checking replay availability.
+  await page.evaluate(() => {
+    window.replayFixture = true;
+    window.payloads = ["R:B0","R:B7"];
+    window.runs = Array.from({length:12}, (_,i) => ({
+      id:i===8 ? "R" : "other"+i, day:4, time:1783803000000-i, hero:"Dooley",
     }));
-    for (const prefix of ["已禁用 · 正在等待服务器响应", "最近检查 · 正在等待服务器响应", "最近播放结果 · 未启动"]) {
-      const paragraph = root.locator("p").filter({hasText:prefix});
-      assert.equal(await paragraph.count(),1);
-      assert.ok(await paragraph.evaluate(p => p.clientWidth >= p.parentElement.clientWidth * 0.7 &&
-        p.scrollWidth <= p.clientWidth + 1 && p.scrollHeight <= p.clientHeight + 1 &&
-        !p.textContent.includes("�") && getComputedStyle(p).display === "block"));
-    }
+  });
+  for (const reason of ["请先返回主菜单大厅", "当前版本不适配 · 仅支持 1.0.10 (13334)", "暂无回放素材"]) {
+    await page.evaluate(async reason => {
+      window.playBlock = reason === "暂无回放素材" ? "" : reason;
+      await window.openHistory({nativeClose:true});
+    }, reason);
+    await root.locator(".history-fight").first().waitFor();
+    await root.getByText(reason,{exact:true}).waitFor();
+    assert.equal(await action("回放").isDisabled(),true);
   }
-  await page.evaluate(() => { window.allowPlay = window.denyPlayback = true; });
-  await action("检查播放条件").click();
-  await root.getByText("最近检查 · 可以播放").waitFor();
-  assert.equal(await action("实验播放").isEnabled(),true);
-  await action("实验播放").click();
-  await root.getByText(/已禁用.*scene=HeroSelectScene state=\? trans=false run=false hdl=\? sync=\? wait=false/).waitFor();
+  await page.evaluate(async () => {
+    window.playBlock = "";
+    window.denyPlayback = true;
+    await window.openHistory({nativeClose:true});
+  });
+  await root.getByLabel("英雄筛选").selectOption("Dooley");
+  await root.getByText("第 1-6 局 · 共 12 局").waitFor();
+  await action("较早").click();
+  await root.getByText("第 7-12 局 · 共 12 局").waitFor();
+  await root.locator(".history-run").nth(2).click();
+  await action("回放").click();
+  await root.getByText(/无法确认对局同步状态/).waitFor();
   await page.evaluate(() => { window.denyPlayback = false; window.playRequests = []; });
-  await action("刷新").click();
-  await action("实验播放").waitFor();
-  assert.equal(await action("实验播放").isEnabled(),true);
-  await action("实验播放").click();
-  assert.equal(await action("实验播放").isDisabled(),true);
+  await action("较早场次").click();
+  await root.locator(".history-fight").nth(1).click();
+  await action("收藏本场").click();
+  await action("取消收藏").waitFor();
+  const scrollFixture = new URL("history-scroll-fixture.css", url).href;
+  await page.route(scrollFixture, route => route.fulfill({
+    contentType:"text/css", body:".history-run,.history-fight {min-height:90px}",
+  }));
+  await page.addStyleTag({url:scrollFixture});
+  const scroll = await page.evaluate(() => {
+    const list = document.querySelector(".history-runs");
+    const timeline = document.querySelector(".history-timeline");
+    list.scrollTop = 83;
+    timeline.scrollTop = 67;
+    return [list.scrollTop,timeline.scrollTop];
+  });
+  assert.deepEqual(scroll,[83,67]);
+  await action("回放").click();
   const attempts = await page.evaluate(() => window.playRequests);
   assert.equal(attempts.length,1);
   assert.equal(attempts[0].run,"R");
-  assert.equal(attempts[0].battle,"B0");
-  assert.ok(Number.isFinite(attempts[0].position));
-  await page.evaluate(() => window.openHistory({nativeClose:true,replayFocus:{run:"R",battle:"B0",position:0}}));
-  await action("实验播放").waitFor();
-  assert.equal(await root.locator('[data-replay-focus="true"]').count(),1);
-  await action("返回更多").click();
-  await action("回放采录").click();
-  await root.getByText(/89 帧.*45 条/).waitFor();
-  await root.getByText(/57 帧.*22 条/).waitFor();
-  await action("开始采录").click();
-  await action("停止采录").waitFor();
-  await root.getByText("已保存", {exact:true}).waitFor();
-  await page.screenshot({path:join(output,"trace.png")});
-  await action("停止采录").click();
-  await action("开始采录").waitFor();
-  const inspect = action("查看事件");
-  await inspect.last().click();
-  await root.getByText("造成伤害 · 本方卡 #1 → 对方玩家").waitFor();
-  await root.getByText("卡 #1 · 弹药 = 2").waitFor();
-  await root.getByText("对方 · 护盾 = 34").waitFor();
-  await page.screenshot({path:join(output,"events.png")});
-  await action("下帧").click();
-  await root.getByText("对方 · 生命变化 -24 · 暴击").waitFor();
-  await action("自动浏览").click();
-  await root.getByText("对方 · 阵亡").waitFor();
-  assert.equal(await nativeBack(),true);
-  await root.locator(".selected-trace").getByText(/57 帧/).waitFor();
-  await inspect.first().click();
-  await root.getByText(/旧档缺少来源/).waitFor();
-  await action("暴击 1 次").click();
-  await root.getByText("对方 · 生命变化 -99 · 暴击").waitFor();
-  await action("阵亡 · #5").click();
-  await root.getByText("对方 · 阵亡").waitFor();
-  await action("显示全部事件帧").click();
-  await action("上帧").click();
-  await action("上帧").click();
-  await root.getByText(/43 条效果未记录详情/).waitFor();
-  await action("仅看重点帧").click();
-  // Remaining open past the old 500 ms frame timeout must not clear a valid archive.
-  await page.waitForTimeout(650);
-  assert.equal(await root.getByText("对方 · 生命变化 -99 · 暴击").isVisible(),true);
-  await action("返回采录").click();
-  for (const mode of ["mapped","empty"]) {
-    await page.evaluate(mode => { window.newTrace=mode; },mode);
-    await action("刷新").click();
-    await root.getByText(/v3 .*57 帧/).waitFor();
-    await inspect.last().click();
-    if (mode==="mapped") {
-      await root.getByText(/v3 卡名 2\/2 .*动作 1\/1 .*来源 1\/1 .*目标 1\/1/).waitFor();
-      await root.getByText("冻结 · 本方食人鱼 #1 → 对方火炮 #2").waitFor();
-      await root.getByText("本方食人鱼 #1 · 弹药 = 2").waitFor();
-      await root.getByText("效果触发 · 对方火炮 #2 × 2").waitFor();
-      await action("本方最大单次 +7 · #0").click();
-      await root.getByText("本方 · 生命变化 +7").waitFor();
-    } else {
-      await root.getByText(/v3 卡名 0\/1 .*动作 0\/1 .*来源 0\/1 .*目标 0\/1/).waitFor();
-      assert.equal(await root.getByText(/食人鱼|火炮/).count(),0);
-    }
-    await action("已减伤 1 次").click();
-    await root.getByText("对方 · 生命变化 -24 · 暴击 · 已减伤").waitFor();
-    await action("返回采录").click();
-    await root.locator(".selected-trace").getByText(/v3 .*57 帧/).waitFor();
-  }
-  for (const [mode,code] of [["death","J-death"],["double","J-death"],["field","J-decode"],
-      ["template","J-templates"],["alias","J-templates"]]) {
-    await page.evaluate(mode => { window.newTrace="mapped"; window.corrupt=mode; },mode);
-    await inspect.last().click();
-    await root.getByText(code).waitFor();
-    assert.equal(await root.locator(".event-rows").count(),0);
-    await action("返回采录").click();
-  }
-  await page.evaluate(() => { window.corrupt=null; window.newTrace=null; window.wrongBattle="B"; });
-  await action("刷新").click();
-  await root.getByText(/v2 .*57 帧/).waitFor();
-  await inspect.last().click();
-  await root.getByText(/采录与所选场次不符/).waitFor();
-  await action("返回采录").click();
-  await page.evaluate(() => { window.wrongBattle=undefined; });
-  for (const [issue,text] of [["missing",/已不在最近采录/],["version",/不支持此采录版本/],
-      ["header",/N-header/],["row",/N-row/],["digest",/N-digest/],["templates",/N-templates/],
-      ["invalid",/采录校验失败/],["read",/无法读取本机采录/],["closed",/查看已中断/]]) {
-    await page.evaluate(issue => { window.traceIssue=issue; },issue);
-    await inspect.last().click();
-    await root.getByText(text).waitFor();
-    assert.equal(await root.locator(".event-rows").count(),0);
-    await action("返回采录").click();
-  }
-  await page.evaluate(() => { window.traceIssue=null; window.holdEvents=true; });
-  await inspect.last().click();
-  await page.waitForFunction(() => !!window.releaseEvents);
-  await action("返回采录").click();
-  await page.evaluate(() => { window.holdEvents=false; });
-  await inspect.first().click();
-  await root.getByText(/旧档缺少来源/).waitFor();
-  await page.evaluate(() => window.releaseEvents());
-  await action("暴击 1 次").click();
-  await root.getByText("对方 · 生命变化 -99 · 暴击").waitFor();
-  await action("自动浏览").click();
-  await page.evaluate(() => {
-    Object.defineProperty(document,"hidden",{configurable:true,value:true});
-    document.dispatchEvent(new Event("visibilitychange"));
-    delete document.hidden;
-  });
-  await root.getByText(/查看已中断/).waitFor();
-  assert.equal(await root.locator(".event-rows").count(),0);
-  await action("返回采录").click();
-  for (const hide of [true,false]) {
-    await page.evaluate(() => { window.releaseEvents=null; window.holdEvents=true; });
-    await inspect.last().click();
-    await page.waitForFunction(() => !!window.releaseEvents);
-    if (hide) await page.evaluate(() => window.hidePanels());
-    await openUnderCover();
-    await page.evaluate(() => { window.holdEvents=false; window.releaseEvents(); });
-    assert.equal(await nativeBack(),false,"A late event read must not intercept the reopened panel close");
-    assert.equal(await root.locator(".event-rows").count(),0);
-    await action("更多").click();
-    await action("回放采录").click();
-  }
-  await action("返回更多").click();
-  assert.deepEqual(errors,[]);
-  console.log("Event viewer passed v3 names, missing data and jumps, v2 A, v1 B, no Unity state, expiry, corruption, version, bridge and mismatched battle");
+  assert.equal(attempts[0].battle,"B7");
+  await page.evaluate(({run,battle,focus}) => {
+    window.hidePanels();
+    return window.openHistory({nativeClose:true,replayFocus:{run,battle,...focus}});
+  },attempts[0]);
+  assert.equal(await root.getByLabel("英雄筛选").inputValue(),"Dooley");
+  assert.equal(await root.locator(".history-run").nth(2).getAttribute("aria-pressed"),"true");
+  assert.equal(await root.locator(".history-fight").nth(1).getAttribute("aria-pressed"),"true");
+  assert.deepEqual(await page.evaluate(() => [
+    document.querySelector(".history-runs").scrollTop,
+    document.querySelector(".history-timeline").scrollTop,
+  ]),scroll);
+  await action("更多").click();
+  await root.locator("#history-clear").click();
+  await action("确认清除").click();
+  await root.getByText("暂无本机对局").waitFor();
+  await action("收藏夹").click();
+  await action("回放").click();
+  const favorite = (await page.evaluate(() => window.playRequests)).at(-1);
+  assert.equal(favorite.battle,"B7");
+  assert.equal(favorite.focus.favorites,true);
+  await page.evaluate(({run,battle,focus}) => {
+    window.hidePanels();
+    return window.openHistory({nativeClose:true,replayFocus:{run,battle,...focus}});
+  },favorite);
+  await action("取消收藏").click();
+  await action("确认取消收藏").click();
+  await root.getByText("暂无收藏").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.payloads),[]);
+  await action("更多").click();
   await action("只读取证").click();
   await root.getByText(/跨重启/).first().waitFor();
   await action("开始取证").click();

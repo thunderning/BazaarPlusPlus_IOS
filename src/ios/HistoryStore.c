@@ -36,13 +36,9 @@ static bool migrate(sqlite3 *db) {
 }
 
 // Install only after the copy, including when opening a pre-release v2 database.
-// Creating the triggers never trims existing rows.
+// Creating the triggers never trims existing rows. Leave legacy replay_trace tables and triggers intact.
 static bool installRetention(sqlite3 *db) {
     return execute(db,
-        "CREATE TABLE IF NOT EXISTS replay_trace(run TEXT NOT NULL,battle TEXT PRIMARY KEY NOT NULL,payload BLOB NOT NULL);"
-        "CREATE INDEX IF NOT EXISTS trace_run ON replay_trace(run);"
-        "CREATE TRIGGER IF NOT EXISTS forget_trace AFTER DELETE ON runs_v2 "
-        "BEGIN DELETE FROM replay_trace WHERE run=OLD.id; END;"
         "CREATE TABLE IF NOT EXISTS history_links(candidate INTEGER PRIMARY KEY,account INTEGER NOT NULL,"
         "id TEXT UNIQUE NOT NULL,generation INTEGER NOT NULL);"
         "CREATE TRIGGER IF NOT EXISTS forget_link AFTER DELETE ON runs_v2 "

@@ -123,7 +123,7 @@ Object *Get(Object *o,const char *n) { (void)o;(void)n;abort(); }
 static NSString *rebuildForScene(BOOL lobby) {
     NSString *why=nil;
     NSData *part=[NSData dataWithBytes:"*" length:1];
-    assert(!NRRebuild(@[part,part,part],@{},lobby,&why));
+    assert(!NRDecodeSequence(@[part,part,part],@{},lobby,&why,NULL));
     return why;
 }
 static NSString *rebuild(void) { return rebuildForScene(YES); }
