@@ -4,5 +4,6 @@
 
 @interface NRReplayOverlay : UIView
 + (instancetype)installWithExit:(dispatch_block_t)exit replay:(dispatch_block_t)replay;
-- (void)showPhase:(NRPhase)phase label:(NSString *)label;
+- (void)showControls:(NRControls)controls;
+- (void)ensureFront;
 @end

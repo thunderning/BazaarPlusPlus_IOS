@@ -742,10 +742,17 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         _replayFrame.isLowFreq = plan.isLowFreq;
         _replayFrame.isFallbackTick = plan.isFallback;
         if (plan.isLowFreq) {
-            Object *active = UnityStaticGetter(FindClass("TheBazaar", "Data"), "get_IsInCombat");
+            ClassInfo *data = FindClass("TheBazaar", "Data");
+            Object *active = UnityStaticGetter(data, "get_IsInCombat");
             if (UnityIsClass(active, "Boolean")) _replayFrame.isInCombat = UnityUnboxBool(active);
+            Object *tooltip = UnityStaticProperty(data, "TooltipParentComponent");
+            _replayFrame.inspecting = UnityUnboxBool(Get(tooltip, "get_IsPrimaryTooltipVisible"));
+            Object *popup = [self resolvePopupManagerAllowSearch:NO now:now];
+            _replayFrame.hasPopup = UnityUnboxBool(Get(popup, "get_IsAnyPopupOpen")) ||
+                UnityUnboxBool(Get(popup, "get_IsSettingsOpen"));
         }
-        BPPCombatStatusTick(plan.isFallback, NO, NO, NO, NO, NO, YES, _replayFrame.isInCombat, now);
+        BPPCombatStatusTick(plan.isFallback, _replayFrame.hasPopup, _replayFrame.inspecting,
+                           NO, NO, NO, YES, _replayFrame.isInCombat, now);
         NRPlaybackTick(_replayFrame);
         self.inFrame = NO;
         return;
@@ -835,7 +842,8 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     snap.settingsInRun = self.settingsInRun;
     snap.inGameScene = inGameScene;
 
-    BPPCombatStatusTick(plan.isFallback, hasPopup, inspecting, changing, endOfRun,
+    BOOL replayGuard = NativeReplayPlaybackActive();
+    BPPCombatStatusTick(plan.isFallback, hasPopup, inspecting, changing || replayGuard, endOfRun,
         clockInRunReady, inGameScene && isReplay, inGameScene && isInCombat, now);
 
     if (plan.isLowFreq) {
@@ -843,7 +851,6 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         [[CoreWebHost sharedHost] setInRun:(role != nil || isInCombat || self.settingsInRun)];
     }
 
-    BOOL replayGuard = NativeReplayPlaybackActive();
     BPPHistoryTick(snap);
     if (!replayGuard) {
         [self updateHistoryMenu:snap];

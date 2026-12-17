@@ -5,6 +5,7 @@
 // Main thread, one session. All managed objects that cross a frame are rooted.
 BOOL NREnginePrepare(Object *sequence,NSDictionary *opening);
 BOOL NREngineTakeExit(void);
+NRControls NREngineControls(void);
 NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failure);
 BOOL NREngineReplay(void);
 NSString *NREngineExit(BOOL failed);

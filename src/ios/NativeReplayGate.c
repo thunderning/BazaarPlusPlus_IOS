@@ -109,13 +109,21 @@ bool NRRecover(NRSession *s,double now,bool stableMenu) {
     return !NRGuarded(s);
 }
 
-NRControls NRPlaybackControls(NRPhase phase,bool combatActive) {
-    return (NRControls){.replay=phase==NRFinished,.exit=phase>NRIdle && phase<NRReturning,
-                        .clock=phase==NRPlaying && combatActive};
+NRControls NRFallbackControls(NRPhase phase,NRControls native) {
+    return (NRControls){.replay=phase==NRFinished && !native.replay,
+                        .exit=phase>NRIdle && phase<NRReturning && (phase!=NRFinished || !native.exit)};
 }
 
-bool NRBarHit(double x,double y,double left,double top,double width,double height) {
-    return x>=left && y>=top && x<left+width && y<top+height;
+bool NRClockSetScope(NRClockScope *scope,bool active,float *speed) {
+    if (active==scope->active) return false;
+    if (active) {
+        scope->liveSpeed=*speed;
+        *speed=1.0f;
+    } else {
+        *speed=scope->liveSpeed;
+    }
+    scope->active=active;
+    return true;
 }
 
 bool NRClockDue(double *next,double now) {

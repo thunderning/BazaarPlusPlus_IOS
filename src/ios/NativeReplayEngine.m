@@ -148,6 +148,7 @@ static void DisableExit(Object *buttons) {
 static GCHandle exitActionHandle,exitController;
 static uintptr_t exitSerial,exitKey;
 static BOOL requested,exitEnabledForPlayback,actionAttempted;
+static NRControls nativeControls;
 static NRPhase lastPhase;
 static double lastCheck;
 
@@ -163,6 +164,12 @@ BOOL NREngineTakeExit(void) {
     return YES;
 }
 
+NRControls NREngineControls(void) { return nativeControls; }
+
+static BOOL CanTap(Object *button) {
+    return button && Flag(button,"get_isActiveAndEnabled") && Flag(button,"IsInteractable");
+}
+
 static void SetContinue(Object *button,bool on) {
     if (!button) return;
     Object *go=Get(button,"get_gameObject");
@@ -173,6 +180,7 @@ static void SetContinue(Object *button,bool on) {
 static void DetachContinue(void) {
     exitKey=0;
     requested=exitEnabledForPlayback=actionAttempted=NO;
+    nativeControls=(NRControls){0};
     Object *c=Target(exitController),*action=Target(exitActionHandle);
     if (c && action) {
         SetContinue(FIELD(c,"ContinueButton"),false);
@@ -191,6 +199,7 @@ static BOOL Suppress(Object *board,BOOL finished) {
     Object *c=FIELD(board,"boardRecapReplayButtonsController");
     if (exitController && Target(exitController)!=c) DetachContinue();
     BOOL safe=YES;
+    nativeControls=(NRControls){0};
     if (c) {
         if (!actionAttempted) {
             actionAttempted=YES;
@@ -211,6 +220,9 @@ static BOOL Suppress(Object *board,BOOL finished) {
         Object *button=FIELD(c,"ContinueButton"),*shown=Get(c,"get_ShownContinue");
         SetContinue(button,exitEnabledForPlayback);
         if (shown!=button) SetContinue(shown,exitEnabledForPlayback);
+        // Count only enabled native controls on the current Unity UI hierarchy.
+        nativeControls.exit=exitEnabledForPlayback && CanTap(shown ?: button);
+        nativeControls.replay=finished && FIELD(c,"ReplayClicked") && CanTap(Get(c,"get_ShownReplay"));
     }
     DisableExit(Get(board,"get_ActiveBoardButtons"));
     DisableExit(FIELD(board,"defaultCombatBoardButtons"));
@@ -578,7 +590,13 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
     if (inspect) lastCheck=elapsed;
     Object *board=phase>=NRBoard && (!playback || inspect) ? Board() : NULL;
     // Init installs the live run listeners. Bind only once that task has finished.
-    if (board && inspect && phase>=NRActivate) REQUIRE(Suppress(board,phase==NRFinished),@"无法隔离原生退出委托");
+    if (inspect && phase>=NRActivate) {
+        if (board) REQUIRE(Suppress(board,phase==NRFinished),@"无法隔离原生退出委托");
+        else {
+            nativeControls=(NRControls){0};
+            exitEnabledForPlayback=NO;
+        }
+    }
     Object *result=NULL;
     if (pending) {
         Object *task=Target(pending);

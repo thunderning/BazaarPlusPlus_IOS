@@ -89,19 +89,29 @@ int main(void) {
     assert(NRStop(&session,1030) && NRRecover(&session,1032,true));
     for (int phase=NRIdle;phase<=NRStranded;phase++) {
         NRMove(&session,(NRPhase)phase,0);
-        NRControls controls=NRPlaybackControls(session.phase,true);
+        NRControls controls=NRFallbackControls(session.phase,(NRControls){0});
         assert(controls.replay==(phase==NRFinished));
         assert(controls.exit==(phase>NRIdle && phase<NRReturning));
-        assert(controls.clock==(phase==NRPlaying));
-        assert(!NRPlaybackControls(session.phase,false).clock);
+        controls=NRFallbackControls(session.phase,(NRControls){.replay=true,.exit=true});
+        assert(!controls.replay && controls.exit==(phase>NRIdle && phase<NRFinished));
         assert(NRGuarded(&session)==(phase!=NRIdle));
         assert(NRReducedFrame(session.phase)==(phase>=NRLoadScreen && phase<=NRFinished));
     }
-    assert(NRBarHit(10,4,10,4,300,48));
-    assert(NRBarHit(309,51,10,4,300,48));
-    assert(!NRBarHit(310,51,10,4,300,48));
-    assert(!NRBarHit(100,52,10,4,300,48));
-    assert(!NRBarHit(9,10,10,4,300,48));
-    assert(!NRBarHit(10,10,0,0,0,0));
+    NRControls controls=NRFallbackControls(NRFinished,(NRControls){.replay=true});
+    assert(!controls.replay && controls.exit);
+    controls=NRFallbackControls(NRFinished,(NRControls){.exit=true});
+    assert(controls.replay && !controls.exit);
+    NRClockScope scope={0};
+    float speed=0.67f;
+    assert(NRClockSetScope(&scope,true,&speed) && speed==1.0f);
+    speed=0.5f;
+    assert(!NRClockSetScope(&scope,true,&speed) && speed==0.5f);
+    assert(NRClockSetScope(&scope,false,&speed) && speed==0.67f);
+    assert(!NRClockSetScope(&scope,false,&speed) && speed==0.67f);
+    assert(NRClockSetScope(&scope,true,&speed) && speed==1.0f);
+    double next=0;
+    int updates=0;
+    for (int i=0;i<120;i++) updates+=NRClockDue(&next,i/60.);
+    assert(updates==20);
     puts("Playback gate, isolation, controls and recovery passed");
 }

@@ -48,8 +48,11 @@ bool NRExpired(const NRSession *s,double now);
 bool NRCanReplay(const NRSession *s);
 bool NRStop(NRSession *s,double now);
 bool NRRecover(NRSession *s,double now,bool stableMenu);
-typedef struct { bool replay,exit,clock; } NRControls;
-NRControls NRPlaybackControls(NRPhase phase,bool combatActive);
-bool NRBarHit(double x,double y,double left,double top,double width,double height);
+typedef struct { bool replay,exit; } NRControls;
+NRControls NRFallbackControls(NRPhase phase,NRControls native);
+
+typedef struct { bool active; float liveSpeed; } NRClockScope;
+// Replay starts at 1x and keeps the live speed preference out of replay controls.
+bool NRClockSetScope(NRClockScope *scope,bool active,float *speed);
 bool NRClockDue(double *next,double now);
 bool NRReducedFrame(NRPhase phase);

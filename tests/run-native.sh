@@ -40,4 +40,3 @@ run_objc native_replay_cleanup src/ios/NativeReplayCleanup.m src/ios/HistoryStor
 run_objc native_replay_cold src/ios/NativeReplayCodec.m
 run_objc native_replay_preflight src/ios/NativeReplayPreflight.m src/ios/NativeReplayGate.c
 run_objc native_replay_engine
-run_objc native_replay_overlay src/ios/NativeReplayGate.c

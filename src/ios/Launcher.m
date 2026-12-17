@@ -1,4 +1,5 @@
 #import "CombatClockView.h"
+#import "NativeReplayOverlay.h"
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
 #import "GameEncounters.h"
@@ -175,6 +176,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 @property(nonatomic) CGRect gearNormRect;
 @property(nonatomic) CombatClockView *combatClock;
 @property(nonatomic) BOOL clockVisible;
+@property(nonatomic) BOOL clockSavedReplay;
 @property(nonatomic) BOOL clockActive;
 @property(nonatomic) BOOL clockPaused;
 @property(nonatomic) BOOL clockCanToggle;
@@ -222,6 +224,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 - (void)combatClockChanged:(NSNotification *)notification {
     NSDictionary *info = notification.userInfo;
     self.clockVisible = [info[@"visible"] boolValue];
+    self.clockSavedReplay = [info[@"savedReplay"] boolValue];
     self.clockActive = [info[@"active"] boolValue];
     self.clockPaused = [info[@"paused"] boolValue];
     self.clockCanToggle = [info[@"canToggle"] boolValue];
@@ -262,7 +265,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     if (index == NSNotFound) return NO;
     for (NSUInteger i = index + 1; i < subviews.count; i++) {
         UIView *above = subviews[i];
-        if (above != self.entry && above != self.tenWinEntry && above != self.historyEntry && above != self.combatClock && above != self.debugPerfHUD) {
+        if (above != self.entry && above != self.tenWinEntry && above != self.historyEntry && above != self.combatClock && above != self.debugPerfHUD &&
+            ![above isKindOfClass:NRReplayOverlay.class]) {
             return NO;
         }
     }
@@ -272,11 +276,17 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 - (void)updateCombatClock {
     if (!self.combatClock) return;
     BOOL panelOpen = [CoreWebHost sharedHost].isAnyPanelVisible;
+    CGRect anchor = self.vaultNormRect;
+    if (self.clockSavedReplay && CGRectIsEmpty(anchor)) {
+        // The saved board may have no coin vault. Keep the same clock at the safe right edge.
+        anchor = CGRectMake(0.98, 0.02, 0.02, 0.22);
+    }
     BOOL show = self.window && self.clockVisible && !self.itemTooltipVisible &&
-        !panelOpen && !CGRectIsEmpty(self.vaultNormRect);
+        !panelOpen && !CGRectIsEmpty(anchor);
     [UIView performWithoutAnimation:^{
+        self.combatClock.compactHitArea = self.clockSavedReplay;
         if (show) {
-            [self.combatClock layoutForVaultNormRect:self.vaultNormRect
+            [self.combatClock layoutForVaultNormRect:anchor
                                             inBounds:self.window.bounds
                                             safeArea:self.window.safeAreaInsets];
             [self.combatClock updateWithTime:self.clockTime
@@ -286,7 +296,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
                               canTogglePause:self.clockCanToggle];
         }
         self.combatClock.hidden = !show;
-        if (show && !panelOpen && self.window.subviews.lastObject != self.combatClock) {
+        if (show && (self.clockSavedReplay ? ![self isViewAboveGameContent:self.combatClock]
+                                           : self.window.subviews.lastObject != self.combatClock)) {
             [self.window bringSubviewToFront:self.combatClock];
         }
     }];

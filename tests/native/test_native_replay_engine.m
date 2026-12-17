@@ -11,9 +11,10 @@
 struct Il2CppObject { const char *kind; };
 static Object board={"BoardManager"},controller={"BoardRecapReplayButtonsController"},
     state={"ReplayState"},service={"GameServiceManager"},buttons={"BoardButtonsManager"},
-    exitButton={"ExitButton"},continueButton={"Button"},done={"Boolean"},off={"Boolean"},
+    exitButton={"ExitButton"},continueButton={"Button"},replayButton={"Button"},done={"Boolean"},off={"Boolean"},
     task={"Task"},rm={"RunManager"},handler={"GameSimHandler"},token={"CancellationToken"};
 static BOOL recap,playing,blocked,completed,faulted,reset,returnedToMenu,loadedMenu;
+static BOOL replayShown,nativeReplayVisible=YES,nativeExitVisible=YES,hasReplayListener=YES;
 static int shows,roots,reads,bindings,writes,searches,boardReads;
 static Object action={"Action"},*continueAction,*exitAction;
 static BOOL activeButton=YES,interactable=YES,exitEnabled=YES,exitVisible=YES,failAction,failBind;
@@ -60,8 +61,8 @@ Object *UnityFieldObject(Object *o,const char *field) {
     if (o==&board && !strcmp(field,"boardRecapReplayButtonsController")) return &controller;
     if (o==&controller && !strcmp(field,"ContinueClicked")) return continueAction;
     if (o==&controller && !strcmp(field,"ExitClicked")) return exitAction;
-    if (o==&controller && (!strcmp(field,"ReplayClicked") || !strcmp(field,"RecapClicked") ||
-                           !strcmp(field,"BackClicked"))) return &handler;
+    if (o==&controller && !strcmp(field,"ReplayClicked")) return hasReplayListener ? &handler : NULL;
+    if (o==&controller && (!strcmp(field,"RecapClicked") || !strcmp(field,"BackClicked"))) return &handler;
     if (o==&controller && (!strcmp(field,"ReplayButton") || !strcmp(field,"RecapButton") ||
                            !strcmp(field,"BackButton"))) return &done;
     if (o==&controller && !strcmp(field,"ContinueButton")) return &continueButton;
@@ -89,6 +90,11 @@ Object *Get(Object *o,const char *method) {
     if (o==&board && !strcmp(method,"get_ActiveBoardButtons")) return &buttons;
     if (o==&controller && !strcmp(method,"get_ShownBack") && recap) return &done;
     if (o==&controller && !strcmp(method,"get_ShownContinue")) return &continueButton;
+    if (o==&controller && !strcmp(method,"get_ShownReplay")) return replayShown && !recap ? &replayButton : NULL;
+    if (o==&replayButton && !strcmp(method,"get_isActiveAndEnabled")) return nativeReplayVisible ? &done : &off;
+    if (o==&replayButton && !strcmp(method,"IsInteractable")) return &done;
+    if (o==&continueButton && !strcmp(method,"get_isActiveAndEnabled")) return activeButton && nativeExitVisible ? &done : &off;
+    if (o==&continueButton && !strcmp(method,"IsInteractable")) return interactable ? &done : &off;
     if (o==&done && !strcmp(method,"get_interactable")) return &done;
     if (o==&continueButton && !strcmp(method,"get_gameObject")) return o;
     if (o==&continueButton && !strcmp(method,"get_activeSelf")) return activeButton ? &done : &off;
@@ -139,7 +145,8 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (o==&skills && !strcmp(name,"Add")) { assert(args[0]==&skill); added++; }
     if (!strcmp(name,"ShowReplayAndRecapButtons")) {
         assert(*(bool *)args[0] != *(bool *)args[1]);
-        if (*(bool *)args[0]) shows++;
+        replayShown=*(bool *)args[0];
+        if (replayShown) shows++;
     }
     if (!strcmp(name,"Initialize")) {
         assert(!o && args[0]==&shared && args[1]==&proc);
@@ -199,7 +206,7 @@ int main(void) {
         assert(!EnsureHandler());
         continueAction=exitAction=&handler;
         assert(NREngineReplay() && continueAction==&action && exitAction==&action && disabled && hidden && calls==1);
-        playing=YES;
+        playing=YES; replayShown=NO;
         assert(!NREngineReplay() && calls==1);
         assert(NREngineTick(NRStarting,0.1,YES,&failure)==NRPlaying && !failure);
         continueAction=exitAction=&handler;
@@ -211,13 +218,21 @@ int main(void) {
         assert(NREngineTick(NRPlaying,3.1,YES,&failure)==NRFinished && !failure);
         assert(shows==1 && activeButton && interactable && roots==2);
         assert(NREngineTick(NRFinished,0,NO,&failure)==NRFinished);
+        assert(NREngineControls().replay && NREngineControls().exit);
         HotFrames(NRFinished,0);
         continueAction=exitAction=&handler;
         exitVisible=exitEnabled=YES;
         assert(NREngineTick(NRFinished,3,YES,&failure)==NRFinished && shows==1);
         assert(continueAction==&action && exitAction==&action && !exitVisible && !exitEnabled);
         assert(activeButton && interactable);
-        playing=YES;
+        nativeReplayVisible=NO; nativeExitVisible=NO;
+        assert(NREngineTick(NRFinished,3.3,YES,&failure)==NRFinished && !failure);
+        assert(!NREngineControls().replay && !NREngineControls().exit);
+        nativeReplayVisible=YES; nativeExitVisible=YES; hasReplayListener=NO;
+        assert(NREngineTick(NRFinished,3.6,YES,&failure)==NRFinished && !failure);
+        assert(!NREngineControls().replay && NREngineControls().exit);
+        hasReplayListener=YES;
+        playing=YES; replayShown=NO;
         assert(NREngineReplay() && calls==1 && !activeButton);
         assert(NREngineTick(NRFinished,4,YES,&failure)==NRPlaying && calls==1);
         playing=NO;
@@ -230,6 +245,7 @@ int main(void) {
         assert(NREngineTakeExit() && !NREngineTakeExit());
         NREngineRelease();
         assert(!continueAction && !exitAction && roots==0);
+        assert(!NREngineControls().replay && !NREngineControls().exit);
         tap(old,NULL);
         assert(!NREngineTakeExit());
         assert(Suppress(&board,YES) && callbackToken!=old && continueAction==&action && exitAction==&action);
@@ -239,10 +255,12 @@ int main(void) {
         failAction=YES;
         continueAction=exitAction=&handler;
         assert(Suppress(&board,YES) && !continueAction && !exitAction && !activeButton && !interactable);
+        assert(NREngineControls().replay && !NREngineControls().exit);
         NREngineRelease();
         failAction=NO; failBind=YES; activeButton=interactable=YES;
         continueAction=exitAction=&handler;
         assert(Suppress(&board,YES) && !continueAction && !exitAction && !activeButton && !interactable);
+        assert(NREngineControls().replay && !NREngineControls().exit);
         NREngineRelease();
         failBind=NO; blocked=YES; continueAction=exitAction=&handler;
         NREngineTick(NRFinished,3,YES,&failure);

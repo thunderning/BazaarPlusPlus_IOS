@@ -126,6 +126,8 @@
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || !self.userInteractionEnabled || self.alpha < 0.01) return nil;
+    if (self.compactHitArea && point.y > MAX(CGRectGetMaxY(_plaque.frame), CGRectGetMinY(_speedButton.frame)+44.0))
+        return nil;
     UIView *hit = [super hitTest:point withEvent:event];
     if (hit == _speedButton || hit == _pauseButton) return hit;
     return nil;

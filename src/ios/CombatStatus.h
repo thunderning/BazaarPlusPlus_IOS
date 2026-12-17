@@ -4,7 +4,6 @@
 Object *BPPCombatBoard(NSTimeInterval now);
 
 extern NSNotificationName const BPPCombatClockChanged;
-extern NSNotificationName const BPPReplayClockChanged;
 
 BOOL BPPCombatStatusIsEnabled(void);
 void BPPCombatStatusSetEnabled(BOOL enabled);
@@ -14,4 +13,4 @@ void BPPCombatStatusTick(BOOL background, BOOL hasPopup, BOOL inspecting, BOOL c
                          BOOL endOfRun, BOOL inRun, BOOL isReplay, BOOL isInCombat,
                          NSTimeInterval now);
 Object *BPPCombatGameService(NSTimeInterval now);
-void BPPCombatExperiment(BOOL active);
+void BPPCombatSetSavedReplay(BOOL active);
