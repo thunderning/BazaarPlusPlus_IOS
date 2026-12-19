@@ -257,7 +257,12 @@ class NoRedirect(HTTPRedirectHandler):
 def notify(latest, config):
     try:
         settings = {}
-        if config.exists():
+        if config is None:
+            try:
+                config = Path.home() / ".config/bpp-deploy/bark.env"
+            except RuntimeError:
+                pass
+        if config is not None and config.exists():
             if os.name == "posix" and config.stat().st_mode & 0o077:
                 print("Bark skipped. Run chmod 600 on bark.env")
                 return
@@ -328,7 +333,8 @@ def main(argv=None):
     parser.add_argument("--notes", default="")
     parser.add_argument("--dry-run", action="store_true", help="local verification only")
     parser.add_argument("--no-bark", action="store_true")
-    parser.add_argument("--bark-env", type=Path, default=Path.home() / ".config/bpp-deploy/bark.env")
+    parser.add_argument("--bark-env", type=Path, default=None,
+                        help="Bark config (default: ~/.config/bpp-deploy/bark.env)")
     args = parser.parse_args(argv)
     try:
         run(args)
