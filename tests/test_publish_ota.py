@@ -222,6 +222,21 @@ class PublishTests(unittest.TestCase):
 
         self.gh.side_effect = respond
 
+    def test_bark_without_home(self):
+        args = [str(self.record), "--output", str(self.output), "--full"]
+        with patch.object(ota.Path, "home", side_effect=RuntimeError):
+            self.simulate()
+            self.assertEqual(ota.main(args), 0)
+            self.assertIn("Bark skipped", self.log.getvalue())
+            self.opener.assert_not_called()
+
+            self.simulate()
+            os.environ["BPP_BARK_URL"] = "https://example.invalid/key"
+            self.assertEqual(ota.main(args), 0)
+            self.opener.return_value.open.assert_called_once()
+            self.assertEqual(self.opener.return_value.open.call_args.args[0].full_url,
+                             os.environ["BPP_BARK_URL"])
+
     def test_publish_new_release_and_bark(self):
         self.simulate()
         self.config.write_text("BPP_BARK_URL=https://example.invalid/secret-key\nBPP_SHORTCUT_NAME=unused")
