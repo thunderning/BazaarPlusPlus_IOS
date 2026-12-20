@@ -949,7 +949,10 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       const next = JSON.stringify([rows, total]);
       if (snapshot === next) return notice(message);
       snapshot = next;
-      if (emptyMessage) content.replaceChildren(sidebar, detail);
+      if (emptyMessage) {
+        emptyMessage = null;
+        content.replaceChildren(sidebar, detail);
+      }
       const scroll = list.scrollTop;
       const current = rows.find(row => key(row) === selected) ?? rows[0];
       list.replaceChildren();
@@ -987,12 +990,17 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
 
     function notice(message) {
       const hint = list.querySelector(".ghost-notice");
-      if (!message) hint?.remove();
-      else if (!hint) list.prepend(el("small","ghost-notice",message));
+      if (!message) {
+        if (!hint) return;
+        const scroll = list.scrollTop;
+        hint.remove();
+        list.scrollTop = scroll;
+      } else if (!hint) list.prepend(el("small","ghost-notice",message));
       else if (hint.textContent !== message) hint.textContent = message;
     }
 
     function showEmpty(message) {
+      snapshot = undefined;
       if (!emptyMessage) {
         returnToList();
         emptyMessage = el("h2");

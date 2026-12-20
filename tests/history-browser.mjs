@@ -1112,6 +1112,13 @@ try {
   await root.locator(".ghost-notice").waitFor();
   assert.ok(await action("刷新").isDisabled());
   await root.locator(".history-run").nth(2).click();
+  const ghostRuns = root.locator(".history-runs");
+  const ghostScroll = await ghostRuns.evaluate(list => {
+    list.style.maxHeight = "160px";
+    list.scrollTop = 8;
+    return list.scrollTop;
+  });
+  assert.ok(ghostScroll > 0);
   await root.evaluate(node => {
     window.filters = node.querySelector(".history-filters");
     window.chosen = node.querySelector('.history-run[aria-pressed="true"]');
@@ -1124,6 +1131,7 @@ try {
   });
   await page.waitForFunction(() => window.syncCalls === 3, null, {timeout:5000});
   await root.locator(".ghost-notice").waitFor({state:"detached"});
+  assert.equal(await ghostRuns.evaluate(list => list.scrollTop), ghostScroll);
   assert.ok(await action("刷新").isEnabled());
   assert.ok(await root.evaluate(node => {
     window.watchCache.disconnect();
@@ -1131,6 +1139,25 @@ try {
       window.chosen === node.querySelector('.history-run[aria-pressed="true"]');
   }));
   await root.locator(".history-detail").getByText(/挑战者2/).waitFor();
+  await page.evaluate(() => {
+    window.savedGhosts = window.ghosts;
+    window.ghosts = [];
+    window.syncCalls = 1;
+    window.syncing = true;
+  });
+  await action("幽灵").click();
+  const ghostEmpty = root.locator(".history-ghost-empty");
+  await ghostEmpty.getByText("正在同步…").waitFor();
+  await root.evaluate(node => {
+    window.watchCache.observe(node, {childList:true, subtree:true});
+    window.ghosts = window.savedGhosts;
+  });
+  await root.locator(".history-run").first().waitFor();
+  assert.equal(await ghostEmpty.count(), 0);
+  assert.equal(await page.evaluate(() => {
+    window.watchCache.disconnect();
+    return window.flashed;
+  }), false);
   await page.evaluate(() => { window.pauseGhost = true; });
   await action("较早").click();
   await page.waitForFunction(() => !!window.resumeGhost);
