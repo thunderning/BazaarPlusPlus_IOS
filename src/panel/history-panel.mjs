@@ -890,7 +890,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const close = button("返回对局",()=>{ dismissCard(); archive(select); });
     const heading = el("div","history-service-line");
     heading.append(health,close);
-    box.append(el("h2","","更多"),heading);
+    const body = el("div","more-body");
+    body.append(heading);
+    box.append(el("h2","","更多"),body);
     overlay.append(box);
     root.append(overlay);
     layer("more");
@@ -911,13 +913,13 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         try { await request({action:"accountSite"}); }
         catch { hint.textContent = "请手动在浏览器打开 bazaarplusplus.com/account。"; }
       }));
-      box.append(sharing, el("p", "", "数据上传待 V6 封包接入 · 当前不发送对局包 · 未发送 · 待处理 " + queue.pending + " · 失败 " + queue.failed),
+      body.append(sharing, el("p", "", "数据上传待 V6 封包接入 · 当前不发送对局包 · 未发送 · 待处理 " + queue.pending + " · 失败 " + queue.failed),
         binding(state), account, hint);
     } catch {
       if (overlay.isConnected) health.replaceChildren(button("本机设置读取失败，点按重试", () => services(select)));
     }
     if (!clear.hidden) tools.append(clear);
-    box.append(tools);
+    body.append(tools);
   }
 
   async function ghosts(select, offset = 0, refresh = false, poll = false) {
