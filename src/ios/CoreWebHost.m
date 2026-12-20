@@ -562,6 +562,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 }
 
 - (void)openHistory {
+    BPPHistorySyncAccount();
     if (!self.window || self.isAnyPanelVisible) return;
     self.activePanel = BPPHostPanelHistory;
     [self presentHistoryWithRetryCount:0];
@@ -652,20 +653,22 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
         BPPHistoryProbeRequest(action, reply);
         return;
     }
-    if ([message.body[@"action"] isEqual:@"accountSite"]) {
+    BOOL bazaarDb = [action isEqual:@"bazaarDbSite"];
+    if (bazaarDb || [action isEqual:@"accountSite"]) {
         UIViewController *host = self.webView.window.rootViewController;
         if (!host || host.presentedViewController) {
-            reply(nil, @"请在浏览器打开 bazaarplusplus.com/account");
+            reply(nil, bazaarDb ? @"请在浏览器打开 bazaardb.gg" : @"请在浏览器打开 bazaarplusplus.com/account");
             return;
         }
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"前往 BPP 官网？"
-            message:@"在系统浏览器登录、查看绑定状态或解绑。插件不会读取网页会话。"
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:(bazaarDb ? @"前往 bazaardb.gg？" : @"前往 BPP 官网？")
+            message:(bazaarDb ? @"在系统浏览器打开 bazaardb.gg 获取绑定码或查看战绩。插件不会读取网页会话。"
+                              : @"在系统浏览器登录、查看绑定状态或解绑。插件不会读取网页会话。")
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [alert addAction:[UIAlertAction actionWithTitle:@"打开" style:UIAlertActionStyleDefault
             handler:^(__unused UIAlertAction *action) {
                 if (generation != self.historyGeneration || self.activePanel != BPPHostPanelHistory) return;
-                NSURL *url = [NSURL URLWithString:@"https://bazaarplusplus.com/account"];
+                NSURL *url = [NSURL URLWithString:(bazaarDb ? @"https://bazaardb.gg" : @"https://bazaarplusplus.com/account")];
                 [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
             }]];
         [host presentViewController:alert animated:YES completion:nil];

@@ -277,3 +277,11 @@
   .skill-terms .effect { margin:.2em 0 .1em; padding-top:.2em; }
 }
 .skill-entry .effect-term.rage::before { content:"◉"; margin-right:.15em; }
+
+.db-binding { border-block:1px solid #594634; padding:6px 0; }
+.db-form { display:flex; flex-wrap:wrap; gap:6px; }
+.db-form p,.db-form input { flex-basis:100%; }
+.db-form input { min-width:0; padding:9px; background:#18120e; color:#fff2d5; border:1px solid #987848; font-size:16px; }
+#history-root .db-form .plate { flex:1 0 auto; width:auto; min-width:90px; }
+.db-notice,.ghost-notice { display:block; grid-column:1/-1; color:#ffcf77; padding:4px; }
+.db-notice:empty { display:none; }

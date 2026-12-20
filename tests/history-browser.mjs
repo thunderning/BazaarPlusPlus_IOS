@@ -15,7 +15,7 @@ try {
     window.runs = []; window.favorites = {};
     window.webkit = { messageHandlers: {
       catalog: { postMessage(msg) { if (msg.action === "close") window.hidePanels(); } },
-      history: { async postMessage({ action, id, offset, limit, hero, index, note, enabled }) {
+      history: { async postMessage({ action, id, offset, limit, hero, index, note, enabled, code, refresh }) {
         if (window.failure) throw Error("read failed");
         if (action === "closeLayout") { window.layout=arguments[0].layout; return true; }
         if (action === "cancelTooltip") { window.cancelled = true; return {}; }
@@ -45,12 +45,18 @@ try {
         if (action === "probeStart") window.testing = true;
         if (action === "probeStop" || action === "probeClear") window.testing = false;
         if (action.startsWith("probe")) return {active:!!window.testing};
+        if (action === "bazaarDbSite") return window.site = true;
+        if (action === "bazaarDbMarkLinked") return {bazaarDbLinked:true};
+        if (action === "bazaarDbRedeem") {
+          window.code = code;
+          return window.outcome;
+        }
         if (action === "uploadChoice") window.choice = enabled;
-        if (action === "services" || action === "uploadChoice") return { enabled: !!window.choice, available:false, queue:{pending:0,failed:0,done:0,sending:false} };
+        if (action === "services" || action === "uploadChoice") return { signedIn:!!window.signed, enabled: !!window.choice, available:false, queue:{pending:0,failed:0,done:0,sending:false} };
         if (action === "ghosts") {
           const all = window.ghosts || [];
           if (window.pauseGhost) await new Promise(resolve => { window.resumeGhost = resolve; });
-          return { available: !!window.ghosts, rows: all.slice(offset,offset+6), total: all.length };
+          return { signedIn:!!window.ghosts, error:refresh, syncing:window.syncing, available: !!window.ghosts, rows: all.slice(offset,offset+6), total: all.length };
         }
         const key = id + ":" + index;
         if (action === "favorites") {
@@ -1039,6 +1045,29 @@ try {
   await action("确认关闭").click();
   await action("上传偏好 · 关").waitFor();
   await page.setViewportSize({width:393,height:852});
+  await root.getByText("请先登录游戏",{exact:true}).waitFor();
+  await action("返回对局").click();
+  await page.evaluate(() => { window.signed = true; });
+  await action("更多").click();
+  await root.getByText("请先开启数据共享开关").waitFor();
+  await action("上传偏好 · 关").click();
+  await action("确认开启").click();
+  await root.getByText("尚未确认绑定").waitFor();
+  await action("输入绑定码").click();
+  await action("前往 bazaardb.gg").click();
+  assert.ok(await page.evaluate(() => window.site));
+  await root.getByLabel("绑定码").fill(" AbC ");
+  for (const [result,message] of Object.entries({already_linked:"账号已有关联",invalid_or_expired:"绑定码无效",
+    unavailable:"请先登录游戏并开启数据共享开关",already_running:"绑定正在进行中",
+    server_error:"服务器繁忙",offline:"绑定未完成",linked:"绑定成功"})) {
+    await page.evaluate(value => { window.outcome = value; },result);
+    await action("确认绑定").click();
+    await root.getByText(message).waitFor();
+    assert.equal(await page.evaluate(() => window.code),"AbC");
+  }
+  await action("重新绑定").click();
+  await action("已经绑定").click();
+  await root.getByText("已在本机标记绑定").waitFor();
   await page.screenshot({path:join(output,"services-393.png")});
   await action("返回对局").click();
   await page.evaluate(() => {
@@ -1047,6 +1076,9 @@ try {
       rank:"Gold", rating:1234, prestige:3, level:10, victories:8}));
   });
   await action("幽灵").click();
+  await action("刷新").click();
+  await root.getByText("同步失败，显示缓存").waitFor();
+  assert.equal(await root.locator(".history-run").count(),6);
   await action("较早").click();
   await root.locator(".history-run").first().click();
   await root.locator(".history-detail").getByText(/挑战者6/).waitFor();
