@@ -72,6 +72,37 @@ static BOOL Identifier(NSString *text) {
 static BOOL BundleID(NSString *text) {
     return Matches(text, @"[0-7][0-9A-HJKMNP-TV-Z]{25}");
 }
+static NSString *Trimmed(id value) {
+    if (![value isKindOfClass:NSString.class]) return nil;
+    NSString *text = [(NSString *)value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return text.length ? text : nil;
+}
+static BOOL SafeGameToken(NSString *text) {
+    if (!text.length || text.length > 8192) return NO;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c == '\r' || c == '\n' || c == 0) return NO;
+    }
+    return YES;
+}
+static BOOL SafeHeaderToken(NSString *text) {
+    if (!text.length || text.length > 64) return NO;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c == '\r' || c == '\n' || c == '\t' || c == 0) return NO;
+    }
+    return YES;
+}
+static BOOL SafeGhostSessionToken(id value) {
+    if (![value isKindOfClass:NSString.class]) return NO;
+    NSString *text = value;
+    if (text.length <= 6 || text.length > 1024 || ![text hasPrefix:@"bppg1."]) return NO;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c < 0x21 || c > 0x7e) return NO;
+    }
+    return YES;
+}
 static NSMutableURLRequest *V6Request(NSString *route) {
     NSURL *url = [NSURL URLWithString:[@"https://mod-api-v6.bazaarplusplus.com" stringByAppendingString:route]];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
@@ -255,7 +286,54 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
         @"bazaarDbLinking":@(_link != nil)};
 }
 - (BOOL)hasSession { return _session != nil; }
-- (void)cancel { _login = _pull = _link = nil; _pullError = NO; _sending = nil; }
+- (void)clearGhostToken { _ghostToken = nil; _ghostTokenExpiresAtMs = 0; }
+- (void)cancel {
+    _login = _pull = _link = nil;
+    _pullError = NO;
+    _sending = nil;
+    [self clearGhostToken];
+    _ghostCooldownUntil = 0;
+}
+- (BOOL)isPullActive:(NSString *)ticket { return ticket && [_pull isEqual:ticket]; }
+- (NSString *)ghostTokenAt:(NSInteger)now {
+    if (!_session || _login || !_ghostToken.length) return nil;
+    return _ghostTokenExpiresAtMs > (int64_t)now * 1000 + 120000 ? _ghostToken : nil;
+}
+- (void)noteGhostRateLimitAt:(NSInteger)now retryAfter:(NSInteger)seconds {
+    if (!_session || _login) return;
+    NSInteger delay = seconds > 0 ? MIN(seconds, 3600) : 60;
+    NSInteger until = now + delay;
+    if (until > _ghostCooldownUntil) _ghostCooldownUntil = until;
+}
+- (NSURLRequest *)ghostSessionRequest:(NSString *)ticket gameToken:(NSString *)token
+                             platform:(NSString *)platform flavor:(NSString *)flavor {
+    NSString *account = [_session objectForKey:@"account"];
+    NSString *cleanToken = Trimmed(token), *cleanPlatform = Trimmed(platform), *cleanFlavor = Trimmed(flavor);
+    if (![_pull isEqual:ticket] || !Identifier(account) || !SafeGameToken(cleanToken) ||
+        !SafeHeaderToken(cleanPlatform) || !SafeHeaderToken(cleanFlavor)) return nil;
+    NSMutableURLRequest *request = V6Request(@"/ghost-battles/session");
+    request.HTTPMethod = @"POST";
+    request.timeoutInterval = 15;
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    [request setValue:@"BazaarPlusPlus-iOS/1" forHTTPHeaderField:@"User-Agent"];
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{
+        @"game_token": cleanToken, @"game_account_id": account,
+        @"platform": cleanPlatform, @"flavor": cleanFlavor,
+    } options:0 error:NULL];
+    return request.HTTPBody ? request : nil;
+}
+- (BOOL)acceptGhostSession:(NSString *)ticket response:(NSDictionary *)response at:(NSInteger)now {
+    if (![_pull isEqual:ticket] || ![response isKindOfClass:NSDictionary.class]) return NO;
+    id token = [response objectForKey:@"session_token"];
+    id account = [response objectForKey:@"account_id"];
+    id expires = [response objectForKey:@"expires_at_ms"];
+    if (!SafeGhostSessionToken(token) || ![account isEqual:[_session objectForKey:@"account"]] ||
+        !Number(expires) || [expires longLongValue] <= (int64_t)now * 1000) return NO;
+    _ghostToken = [(NSString *)token copy];
+    _ghostTokenExpiresAtMs = [expires longLongValue];
+    return YES;
+}
 - (NSString *)beginLogin {
     if (!_vault || _login) return nil;
     [self cancel];
@@ -294,8 +372,12 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
 }
 - (NSString *)beginPullAt:(NSInteger)now refresh:(BOOL)refresh {
     NSNumber *last = [_state objectForKey:@"sync"];
-    if (!_session || _login || _pull ||
-        (!refresh && Number(last) && now >= last.integerValue && now - last.integerValue < 300)) return nil;
+    if (!_session || _login || _pull) return nil;
+    if (now < _ghostCooldownUntil) {
+        _pullError = YES;
+        return nil;
+    }
+    if (!refresh && Number(last) && now >= last.integerValue && now - last.integerValue < 300) return nil;
     _pullError = NO;
     _pull = [NSUUID.UUID.UUIDString copy];
     return _pull;
@@ -385,6 +467,8 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
     NSString *escaped = [account stringByReplacingOccurrencesOfString:@":" withString:@"%3A"];
     NSMutableURLRequest *request = V6Request([NSString stringWithFormat:@"/ghost-battles?player_account_id=%@&limit=200", escaped]);
     [request setValue:@"BazaarPlusPlus-iOS/1" forHTTPHeaderField:@"User-Agent"];
+    if (_ghostToken.length)
+        [request setValue:[@"Bearer " stringByAppendingString:_ghostToken] forHTTPHeaderField:@"Authorization"];
     return request;
 }
 - (NSURLRequest *)uploadRequest:(NSDictionary *)job length:(NSUInteger)length digest:(NSString *)digest {

@@ -74,6 +74,7 @@ static void Checkpoint(BPPCheckpointWriter *writer, NSDictionary *summary, NSDic
 static NSString *currentRunID; // main thread only, never supplied by WebKit
 
 static NSString *LiveAccount(void);
+static NSDictionary *LiveGameAuth(void);
 static BPPHistoryServices *Services(void) {
     static BPPHistoryServices *services;
     if (!services) {
@@ -101,7 +102,21 @@ void BPPHistorySyncAccount(void) {
 }
 @end
 
-static void Fetch(NSURLRequest *request, void (^finish)(NSInteger,NSData *,BOOL)) {
+static NSInteger ParseRetryAfter(NSURLResponse *response) {
+    if (![response isKindOfClass:NSHTTPURLResponse.class]) return 0;
+    id raw = [(NSHTTPURLResponse *)response valueForHTTPHeaderField:@"Retry-After"];
+    if (![raw isKindOfClass:NSString.class]) return 0;
+    NSString *text = [(NSString *)raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!text.length || text.length > 10) return 0;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c < '0' || c > '9') return 0;
+    }
+    long long value = text.longLongValue;
+    return value > 0 ? (NSInteger)MIN(value, 86400LL) : 0;
+}
+
+static void Fetch(NSURLRequest *request, void (^finish)(NSInteger,NSData *,BOOL,NSInteger)) {
     NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.URLCache = nil;
     config.HTTPCookieStorage = nil;
@@ -109,12 +124,81 @@ static void Fetch(NSURLRequest *request, void (^finish)(NSInteger,NSData *,BOOL)
     NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:[BPPHistoryTransport new] delegateQueue:nil];
     [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        NSInteger retryAfter = ParseRetryAfter(response);
         dispatch_async(dispatch_get_main_queue(), ^{
             BPPHistorySyncAccount();
-            dispatch_async(BPPHistoryQueue(), ^{ finish(status,data,error != nil); });
+            dispatch_async(BPPHistoryQueue(), ^{ finish(status,data,error != nil,retryAfter); });
         });
     }] resume];
     [session finishTasksAndInvalidate];
+}
+
+static void RunGhostQuery(BPPHistoryServices *services, NSString *ticket, BOOL usedCached);
+
+static void RunGhostSessionAndQuery(BPPHistoryServices *services, NSString *ticket, NSDictionary *auth) {
+    NSInteger now = (NSInteger)NSDate.date.timeIntervalSince1970;
+    if (![services isPullActive:ticket]) return;
+    NSURLRequest *sessionReq = auth ? [services ghostSessionRequest:ticket
+        gameToken:auth[@"token"] platform:auth[@"platform"] flavor:auth[@"flavor"]] : nil;
+    if (!sessionReq) {
+        [services finishPull:ticket response:nil at:now];
+        return;
+    }
+    Fetch(sessionReq, ^(NSInteger status, NSData *data, BOOL failed, NSInteger retryAfter) {
+        NSInteger doneAt = (NSInteger)NSDate.date.timeIntervalSince1970;
+        if (![services isPullActive:ticket]) return;
+        if (!failed && status == 429) {
+            [services noteGhostRateLimitAt:doneAt retryAfter:retryAfter];
+            [services finishPull:ticket response:nil at:doneAt];
+            return;
+        }
+        id json = !failed && status == 200 && data ?
+            [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+        if (![services acceptGhostSession:ticket response:json at:doneAt]) {
+            [services finishPull:ticket response:nil at:doneAt];
+            return;
+        }
+        RunGhostQuery(services, ticket, NO);
+    });
+}
+
+static void RunGhostQuery(BPPHistoryServices *services, NSString *ticket, BOOL usedCached) {
+    NSInteger now = (NSInteger)NSDate.date.timeIntervalSince1970;
+    if (![services isPullActive:ticket]) return;
+    NSURLRequest *queryReq = ([services ghostTokenAt:now] || !usedCached) ? [services ghostRequest:ticket] : nil;
+    if (!queryReq || ![queryReq valueForHTTPHeaderField:@"Authorization"]) {
+        [services finishPull:ticket response:nil at:now];
+        return;
+    }
+    Fetch(queryReq, ^(NSInteger status, NSData *data, BOOL failed, NSInteger retryAfter) {
+        NSInteger doneAt = (NSInteger)NSDate.date.timeIntervalSince1970;
+        if (![services isPullActive:ticket]) return;
+        if (!failed && status == 200 && data) {
+            id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+            [services finishPull:ticket response:json at:doneAt];
+            return;
+        }
+        if (!failed && (status == 401 || status == 409)) {
+            [services clearGhostToken];
+            if (usedCached) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    NSString *liveAccount = LiveAccount();
+                    NSDictionary *freshAuth = LiveGameAuth();
+                    dispatch_async(BPPHistoryQueue(), ^{
+                        [services updateAccount:liveAccount];
+                        RunGhostSessionAndQuery(services, ticket, freshAuth);
+                    });
+                });
+                return;
+            }
+            [services finishPull:ticket response:nil at:doneAt];
+            return;
+        }
+        if (!failed && status == 429) {
+            [services noteGhostRateLimitAt:doneAt retryAfter:retryAfter];
+        }
+        [services finishPull:ticket response:nil at:doneAt];
+    });
 }
 #endif
 
@@ -122,7 +206,9 @@ void BPPHistoryRequest(NSDictionary *request, BOOL (^sourceOpen)(void), void (^r
     if (NRRequest(request,sourceOpen,reply)) return;
     NSString *action = request[@"action"];
     BOOL online = [@[@"services",@"uploadChoice",@"ghosts",@"bazaarDbRedeem",@"bazaarDbMarkLinked"] containsObject:action];
+    BOOL startGhost = [action isEqual:@"ghosts"] && ![request[@"poll"] isEqual:@YES];
     NSString *account = online ? LiveAccount() : nil;
+    NSDictionary *gameAuth = startGhost ? LiveGameAuth() : nil;
     NSString *current = currentRunID;
     dispatch_async(BPPHistoryQueue(), ^{
         static BPPHistoryArchive *archive;
@@ -133,22 +219,19 @@ void BPPHistoryRequest(NSDictionary *request, BOOL (^sourceOpen)(void), void (^r
             [services updateAccount:account];
             result = [services panel:request];
 #ifdef __APPLE__
-            if ([action isEqual:@"ghosts"] && result && ![request[@"poll"] isEqual:@YES]) {
-                NSString *ticket = [services beginPullAt:(NSInteger)NSDate.date.timeIntervalSince1970
-                    refresh:[request[@"refresh"] isEqual:@YES]];
+            if (startGhost && result) {
+                NSInteger now = (NSInteger)NSDate.date.timeIntervalSince1970;
+                NSString *ticket = [services beginPullAt:now refresh:[request[@"refresh"] isEqual:@YES]];
                 if (ticket) {
-                    Fetch([services ghostRequest:ticket], ^(NSInteger status, NSData *data, BOOL failed) {
-                        id json = !failed && status == 200 && data ?
-                            [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
-                        [services finishPull:ticket response:json at:(NSInteger)NSDate.date.timeIntervalSince1970];
-                    });
-                    result = [services panel:request];
+                    if ([services ghostTokenAt:now]) RunGhostQuery(services, ticket, YES);
+                    else RunGhostSessionAndQuery(services, ticket, gameAuth);
                 }
+                result = [services panel:request];
             } else if ([action isEqual:@"bazaarDbRedeem"]) {
                 NSURLRequest *post = [services bazaarDbRedeemRequestWithCode:request[@"code"] account:account];
                 NSString *ticket = post ? [services beginBazaarDbLink] : nil;
                 if (ticket) {
-                    Fetch(post, ^(NSInteger status, __unused NSData *data, BOOL failed) {
+                    Fetch(post, ^(NSInteger status, __unused NSData *data, BOOL failed, __unused NSInteger retryAfter) {
                         NSString *outcome = [services finishBazaarDbLink:ticket status:status transportError:failed];
                         dispatch_async(dispatch_get_main_queue(), ^{
                             reply(outcome, outcome ? nil : @"绑定已取消");
@@ -620,6 +703,46 @@ static NSString *LiveAccount(void) {
     NSString *account = nil;
     ReadProfile(nil,&account);
     return account;
+}
+
+static NSString *TrimmedAuthText(NSString *value) {
+    if (!value) return nil;
+    NSString *trimmed = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return trimmed.length ? trimmed : nil;
+}
+
+static NSString *ManagedAuthFlavor(Object *value) {
+    if (!value) return nil;
+    NSString *text = UnityManagedString(value) ?: UnityEnumName(value);
+    if (!text) {
+        const MethodInfo *toString = Method(FindClass("System", "Object"), "ToString", 0);
+        if (toString)
+            text = UnityManagedString(Call(unity.object_get_virtual_method(value, toString), value, NULL, NULL));
+    }
+    return TrimmedAuthText(text);
+}
+
+static NSDictionary *LiveGameAuth(void) {
+    if (![NSThread isMainThread] || !BindUnity()) return nil;
+    Object *inst = UnityStaticGetter(FindClass("TheBazaar", "GameInstance"), "get_Instance");
+    if (!inst) return nil;
+    Object *provider = Get(inst, "get_AccessTokenProvider")
+        ?: Get(inst, "get__accessTokenProvider")
+        ?: UnityFieldObject(inst, "_accessTokenProvider")
+        ?: UnityFieldObject(inst, "<AccessTokenProvider>k__BackingField");
+    if (!provider) return nil;
+    Object *tokenObj = Get(provider, "get_AccessToken")
+        ?: UnityFieldObject(provider, "AccessToken")
+        ?: UnityFieldObject(provider, "<AccessToken>k__BackingField")
+        ?: UnityFieldObject(provider, "_accessToken");
+    NSString *token = TrimmedAuthText(UnityManagedString(tokenObj));
+    if (!token) return nil;
+    ClassInfo *dataProvider = FindClass("Core.Data.Providers", "DataProvider");
+    if (!dataProvider) return nil;
+    NSString *platform = TrimmedAuthText(UnityManagedString(UnityStaticGetter(dataProvider, "GetPlatform")));
+    NSString *flavor = ManagedAuthFlavor(UnityStaticGetter(dataProvider, "GetClientFlavor"));
+    if (!platform || !flavor) return nil;
+    return @{@"token": token, @"platform": platform, @"flavor": flavor};
 }
 
 void BPPHistoryTick(GameFrameSnapshot *frame) {
