@@ -211,8 +211,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
               }
               mark();
             }, battle.note ?? ""));
-          group.append(edit, button("取消收藏", () => dialog("移除本场收藏和备注？原对局不受影响。",
-            "确认取消收藏", { action: "remove", ...key }, refresh)));
+          group.append(edit, button("取消收藏", () => dialog("取消本场收藏？本场备注会一并移除，原对局记录不受影响。",
+            "移出收藏", { action: "remove", ...key }, refresh)));
         } else {
           const add = button("收藏", async () => {
             if (busy) return;
@@ -788,32 +788,6 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     return ++generation;
   }
 
-  async function probe(select, action = "probeStatus") {
-    const token = switchSection("跨重启对照 · 仅本机");
-    const box = el("section", "history-services");
-    const top = el("div", "history-service-line");
-    top.append(el("h2", "", "只读取证"), button("返回更多", () => services(select)));
-    const message = el("p", "", "正在读取取证状态…");
-    box.append(top, message);
-    content.replaceChildren(box);
-    try {
-      const { active } = await request({action});
-      if (token !== generation) return;
-      message.textContent = active ? "取证中 · 最多 6 小时，重启后继续" : "取证已关闭 · 开始会覆盖旧日志";
-      if (active) message.className = "history-online";
-      const controls = el("div", "history-service-line");
-      controls.append(button(active ? "停止取证" : "开始取证",
-        () => probe(select, active ? "probeStop" : "probeStart")),
-        button("清除取证", () => dialog("停止取证并删除本次日志和密钥？普通历史会保留。",
-          "确认清除", {action:"probeClear"}, () => probe(select))));
-      box.append(el("p", "", "比较候选局标识、账号和英雄的临时代号。取证只记录时间、事件与代号，不上传，不参与续写。"),
-        controls, el("p", "", "开局后跨日、重启续局，再结算回大厅，使用同一英雄新开一局。"),
-        el("p", "", "停止后仅取出 Library/Caches/BPPHistoryProbe.log。停止会删除密钥，日志自开始起保留至多 24 小时，过期后下次运行清理。"));
-    } catch {
-      if (generation === token) message.replaceChildren(button("取证操作失败，刷新状态", () => probe(select)));
-    }
-  }
-
   function binding(state) {
     const section = el("section","db-binding");
     const header = el("div","history-service-line");
@@ -886,7 +860,6 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const box = el("section","history-services more-sheet");
     const health = el("p", "", "正在检查本地数据库…");
     const tools = el("div","history-service-line tools");
-    tools.append(button("只读取证",()=>probe(select)));
     const close = button("返回对局",()=>{ dismissCard(); archive(select); });
     const heading = el("div","history-service-line");
     heading.append(health,close);
@@ -919,10 +892,10 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       if (overlay.isConnected) health.replaceChildren(button("本机设置读取失败，点按重试", () => services(select)));
     }
     if (!clear.hidden) tools.append(clear);
-    body.append(tools);
+    if (tools.childElementCount) body.append(tools);
   }
 
-  async function ghosts(select, offset = 0, refresh = false, poll = false) {
+  function ghosts(select, offset = 0, refresh = false) {
     const token = switchSection("幽灵 · 仅显示当前账号");
     detail.classList.remove("loading");
     const sidebar = el("div", "history-sidebar");
@@ -933,35 +906,62 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     root.querySelector(".history-filters > :nth-child(4)").replaceWith(reload);
     sidebar.append(list);
     content.replaceChildren(sidebar, detail);
-    try {
-      const { signedIn, rows, total, syncing, error } = await request({action:"ghosts", offset, refresh, poll});
-      if (generation !== token) return;
-      reload.disabled = !!syncing;
-      if (syncing) setTimeout(() => {
-        if (generation === token && !root.querySelector(".more-overlay")) ghosts(select,offset,false,true);
-        else if (generation === token) reload.disabled = false;
-      }, 1000);
-      const message = !signedIn ? "请先登录游戏 · 幽灵同步不可用" : syncing ? "正在同步…" :
-        error ? (rows.length ? "同步失败，显示缓存" : "同步失败，请刷新重试") : "";
-      if (signedIn && !rows.length && offset) return ghosts(select,0,false,true);
-      if (!signedIn || !rows.length) {
-        const empty = el("div", "history-empty");
-        empty.append(el("h2","",message || "此账号尚无已保存的幽灵对战。"),
-          el("p","","云端仅返回近 5 天最多 200 场，已保存的本地历史仍可继续浏览。"));
-        sidebar.replaceChildren();
-        content.replaceChildren(sidebar, empty);
-        empty.classList.add("history-ghost-empty");
+    let snapshot, selected, emptyMessage;
+    const key = row => JSON.stringify([row.time, row.display_name, row.hero, row.day, row.hour]);
+    function stopped() {
+      if (generation !== token) return true;
+      if (!root.querySelector(".more-overlay")) return false;
+      reload.disabled = false;
+      return true;
+    }
+    return load(false);
+
+    async function load(poll) {
+      if (stopped()) return;
+      reload.disabled = true;
+      let data;
+      try {
+        data = await request({action:"ghosts", offset, refresh: !poll && refresh, poll});
+      } catch {
+        if (stopped()) return;
+        reload.disabled = false;
+        if (snapshot) notice("同步失败，显示缓存");
+        else showEmpty("缓存读取失败，请刷新重试");
         return;
       }
+      if (stopped()) return;
+      const { signedIn, rows, total, syncing, error } = data;
+      if (signedIn && !syncing && !rows.length && offset) {
+        offset = 0;
+        return load(true);
+      }
+      reload.disabled = !!syncing;
+      if (syncing) {
+        setTimeout(() => load(true), 1000);
+        if (emptyMessage || (!rows.length && snapshot)) return;
+      }
+      const message = !signedIn ? "请先登录游戏 · 幽灵同步不可用" : syncing ? "正在同步…" :
+        error ? (rows.length ? "同步失败，显示缓存" : "同步失败，请刷新重试") : "";
+      if (!signedIn || !rows.length) {
+        showEmpty(message || "此账号尚无已保存的幽灵对战。");
+        return;
+      }
+      const next = JSON.stringify([rows, total]);
+      if (snapshot === next) return notice(message);
+      snapshot = next;
+      if (emptyMessage) content.replaceChildren(sidebar, detail);
+      const scroll = list.scrollTop;
+      const current = rows.find(row => key(row) === selected) ?? rows[0];
       list.replaceChildren();
-      if (message) list.append(el("small","ghost-notice",message));
+      notice(message);
       for (const row of rows) {
         const hero = heroName(row.hero) ?? "未知英雄";
         const visitor = row.display_name || "未知挑战者";
         const result = {win:"胜利", loss:"失败"}[row.result] ?? "未确认";
         const item = button("", () => render(true), "history-run");
         function render(expand) {
-          for (const other of list.children) other.setAttribute("aria-pressed", String(other === item));
+          selected = key(row);
+          for (const other of list.querySelectorAll(".history-run")) other.setAttribute("aria-pressed", String(other === item));
           const report = el("article", "history-loadout history-ghost");
           report.append(el("div", "history-info", "幽灵战报 · " + stamp(row.time) + " · 本方" + result),
             el("h3", "", "挑战者 · " + visitor),
@@ -975,15 +975,33 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
             root.classList.add("show-detail");
           }
         }
-        if (!list.childElementCount) render(false);
         item.append(el("strong", "", hero), el("span", "history-score", result),
           el("small", "", visitor), el("small", "", "第 " + row.day + " 天 · " + row.hour + " 时"));
         list.append(item);
+        if (row === current) render(false);
+        else item.setAttribute("aria-pressed", "false");
       }
-      sidebar.append(pager(offset, total, start => ghosts(select, start)));
-      list.firstElementChild.setAttribute("aria-pressed", "true");
-    } catch {
-      if (token === generation) list.replaceChildren(button("缓存读取失败，点按重试", () => ghosts(select, offset)));
+      sidebar.replaceChildren(list, pager(offset, total, start => ghosts(select, start)));
+      list.scrollTop = scroll;
+    }
+
+    function notice(message) {
+      const hint = list.querySelector(".ghost-notice");
+      if (!message) hint?.remove();
+      else if (!hint) list.prepend(el("small","ghost-notice",message));
+      else if (hint.textContent !== message) hint.textContent = message;
+    }
+
+    function showEmpty(message) {
+      if (!emptyMessage) {
+        returnToList();
+        emptyMessage = el("h2");
+        const empty = el("div", "history-empty history-ghost-empty");
+        empty.append(emptyMessage, el("p","","云端仅返回近 5 天最多 200 场，已保存的本地历史仍可继续浏览。"));
+        sidebar.replaceChildren();
+        content.replaceChildren(sidebar, empty);
+      }
+      emptyMessage.textContent = message;
     }
   }
 

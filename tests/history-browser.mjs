@@ -54,6 +54,7 @@ try {
         if (action === "uploadChoice") window.choice = enabled;
         if (action === "services" || action === "uploadChoice") return { signedIn:!!window.signed, enabled: !!window.choice, available:false, queue:{pending:0,failed:0,done:0,sending:false} };
         if (action === "ghosts") {
+          if (window.syncing) window.syncing = ++window.syncCalls < 3;
           const all = window.ghosts || [];
           if (window.pauseGhost) await new Promise(resolve => { window.resumeGhost = resolve; });
           return { signedIn:!!window.ghosts, error:refresh, syncing:window.syncing, available: !!window.ghosts, rows: all.slice(offset,offset+6), total: all.length };
@@ -897,7 +898,10 @@ try {
   await root.getByText("暂无本机对局").waitFor();
   await action("收藏夹").click();
   await action("取消收藏").click();
-  await action("确认取消收藏").click();
+  const [cancelRect, removeRect] = await root.locator(".history-controls button").evaluateAll(buttons =>
+    buttons.map(button => button.getBoundingClientRect().toJSON()));
+  assert.ok(cancelRect.right <= removeRect.left - 4);
+  await action("移出收藏").click();
   await root.getByText("暂无收藏").waitFor();
   await page.evaluate(() => {
     window.runs = Array.from({length: 7}, (_, i) => ({
@@ -1015,21 +1019,12 @@ try {
     return window.openHistory({nativeClose:true,replayFocus:{run,battle,...focus}});
   },favorite);
   await action("取消收藏").click();
-  await action("确认取消收藏").click();
+  await action("移出收藏").click();
   await root.getByText("暂无收藏").waitFor();
   assert.deepEqual(await page.evaluate(() => window.payloads),[]);
   await action("更多").click();
-  await action("只读取证").click();
-  await root.getByText(/跨重启/).first().waitFor();
-  await action("开始取证").click();
-  await action("停止取证").waitFor();
-  await page.screenshot({path:join(output,"probe.png")});
-  await action("停止取证").click();
-  await action("清除取证").click();
-  await action("取消").click();
-  await action("清除取证").click();
-  await action("确认清除").click();
-  await action("返回更多").click();
+  await action("上传偏好 · 关").waitFor();
+  assert.equal(await action("只读取证").count(), 0);
   await action("上传偏好 · 关").click();
   await action("取消").click();
   await action("上传偏好 · 关").click();
@@ -1067,12 +1062,12 @@ try {
       return {
         frame: getComputedStyle(sheet).overflowY, offset: sheet.scrollTop,
         titleTop: sheet.querySelector("h2").getBoundingClientRect().top,
-        scrolled: body.scrollTop > 0 && getComputedStyle(body).overflowY === "auto",
+        scrolled: (body.scrollHeight <= body.clientHeight || body.scrollTop > 0) && getComputedStyle(body).overflowY === "auto",
         separated: close.bottom <= back.top && close.bottom <= bounds.top,
-        toolsVisible: body.querySelector(".tools").getBoundingClientRect().bottom <= bounds.bottom + 1,
+        lastSectionVisible: body.lastElementChild.getBoundingClientRect().bottom <= bounds.bottom + 1,
       };
     });
-    assert.deepEqual(layout, {frame:"hidden", offset:0, titleTop, scrolled:true, separated:true, toolsVisible:true});
+    assert.deepEqual(layout, {frame:"hidden", offset:0, titleTop, scrolled:true, separated:true, lastSectionVisible:true});
   };
   await checkMoreScroll();
   await action("输入绑定码").click();
@@ -1112,6 +1107,30 @@ try {
   await action("较新").click();
   await root.locator(".history-detail").getByText(/挑战者0/).waitFor();
   await page.screenshot({path:join(output,"ghost-mock.png")});
+  await page.evaluate(() => { window.syncCalls = 0; window.syncing = true; });
+  await action("幽灵").click();
+  await root.locator(".ghost-notice").waitFor();
+  assert.ok(await action("刷新").isDisabled());
+  await root.locator(".history-run").nth(2).click();
+  await root.evaluate(node => {
+    window.filters = node.querySelector(".history-filters");
+    window.chosen = node.querySelector('.history-run[aria-pressed="true"]');
+    window.flashed = false;
+    window.watchCache = new MutationObserver(records => {
+      for (const record of records) for (const child of record.addedNodes)
+        if (child.textContent.includes("读取缓存…")) window.flashed = true;
+    });
+    window.watchCache.observe(node, {childList:true, subtree:true});
+  });
+  await page.waitForFunction(() => window.syncCalls === 3, null, {timeout:5000});
+  await root.locator(".ghost-notice").waitFor({state:"detached"});
+  assert.ok(await action("刷新").isEnabled());
+  assert.ok(await root.evaluate(node => {
+    window.watchCache.disconnect();
+    return !window.flashed && window.filters === node.querySelector(".history-filters") &&
+      window.chosen === node.querySelector('.history-run[aria-pressed="true"]');
+  }));
+  await root.locator(".history-detail").getByText(/挑战者2/).waitFor();
   await page.evaluate(() => { window.pauseGhost = true; });
   await action("较早").click();
   await page.waitForFunction(() => !!window.resumeGhost);
