@@ -52,6 +52,76 @@ static void checkLocal(NSString *path, BOOL seed) {
 }
 @end
 
+static void checkLive(NSString *path, NSArray *rows) {
+    uint8_t guid[] = {0x33,0x22,0x11,0,0x55,0x44,0x77,0x66,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff};
+    assert([BPPHistoryGuid(guid) isEqual:@"00112233-4455-6677-8899-aabbccddeeff"]);
+    assert(!BPPHistoryGuid((uint8_t[16]){0}));
+    NSString *account = @"private:Account-42";
+    BPPHistoryServices *live = [[BPPHistoryServices alloc] initWithVault:nil path:path];
+    NSDictionary *status = @{@"action":@"services"};
+    [live updateAccount:@"invalid?"];
+    assert(![live hasSession] && ![live markBazaarDbLinked]);
+    [live updateAccount:account];
+    assert(![live beginBazaarDbLink] && ![live markBazaarDbLinked]);
+    assert(![live bazaarDbRedeemRequestWithCode:@"X" account:account]);
+    assert(([live panel:@{@"action":@"uploadChoice",@"enabled":@(YES)}]));
+    assert(![live allowUploads:YES]);
+    assert(![live bazaarDbRedeemRequestWithCode:@"X" account:@"other"]);
+    assert(![live bazaarDbRedeemRequestWithCode:@" " account:account]);
+    NSString *longCode = [@"x" stringByPaddingToLength:65 withString:@"x" startingAtIndex:0];
+    assert(![live bazaarDbRedeemRequestWithCode:longCode account:account]);
+    NSURLRequest *post = [live bazaarDbRedeemRequestWithCode:@" AbC " account:account];
+    assert([post.URL.absoluteString isEqual:@"https://bazaardb.gg/api/profile/link/redeem"]);
+    assert([post.HTTPMethod isEqual:@"POST"] && post.timeoutInterval == 30 && !post.HTTPShouldHandleCookies);
+    assert([[post valueForHTTPHeaderField:@"Content-Type"] isEqual:@"application/json"]);
+    assert([[post valueForHTTPHeaderField:@"Accept"] isEqual:@"application/json"]);
+    assert([[post valueForHTTPHeaderField:@"User-Agent"] isEqual:@"BazaarPlusPlus-iOS/1 (BazaarDbLink)"]);
+    assert(![post valueForHTTPHeaderField:@"Authorization"]);
+    id body = [NSJSONSerialization JSONObjectWithData:post.HTTPBody options:0 error:NULL];
+    assert(([body isEqual:@{@"code":@"AbC",@"account_id":account}]));
+    NSDictionary *cases = @{@409:@"already_linked",@400:@"invalid_or_expired",@404:@"invalid_or_expired",
+        @422:@"invalid_or_expired",@429:@"server_error",@500:@"server_error",@599:@"server_error",@403:@"offline"};
+    for (NSNumber *code in cases) {
+        NSString *ticket = [live beginBazaarDbLink];
+        assert(ticket && ![live beginBazaarDbLink] && ![live markBazaarDbLinked]);
+        assert([[live finishBazaarDbLink:ticket status:code.integerValue transportError:NO] isEqual:[cases objectForKey:code]]);
+        assert(![[[live panel:status] objectForKey:@"bazaarDbLinked"] boolValue]);
+    }
+    assert([[live finishBazaarDbLink:[live beginBazaarDbLink] status:200 transportError:YES] isEqual:@"offline"]);
+    assert([[live finishBazaarDbLink:[live beginBazaarDbLink] status:200 transportError:NO] isEqual:@"linked"]);
+    NSString *ticket = [live beginBazaarDbLink], *pull = [live beginPullAt:1];
+    assert([[[live ghostRequest:pull] URL].absoluteString containsString:@"private%3AAccount-42"]);
+    [live updateAccount:@"A"];
+    assert(![live finishBazaarDbLink:ticket status:200 transportError:NO]);
+    assert(![live finishPull:pull response:@{@"battles":rows} at:2]);
+    assert(![[[live panel:status] objectForKey:@"bazaarDbLinked"] boolValue]);
+    assert([live finishPull:[live beginPullAt:3] response:@{@"battles":rows} at:4]);
+    [live updateAccount:@"A"];
+    assert(![live beginPullAt:5]);
+    assert(![live finishPull:[live beginPullAt:5 refresh:YES] response:nil at:6]);
+    NSDictionary *page = [live panel:@{@"action":@"ghosts",@"offset":@0}];
+    assert([[page objectForKey:@"error"] boolValue] && [[page objectForKey:@"total"] intValue] == 8);
+    assert([live markBazaarDbLinked]);
+    ticket = [live beginBazaarDbLink];
+    [live updateAccount:nil];
+    assert(![live finishBazaarDbLink:ticket status:200 transportError:NO]);
+    assert(![live hasSession] && ![[[live ghostsAtOffset:0] objectForKey:@"total"] intValue]);
+    [live updateAccount:account];
+    assert([[[live panel:status] objectForKey:@"bazaarDbLinked"] boolValue]);
+    assert(![[[live panel:status] description] containsString:account]);
+    NSString *dir = path.stringByDeletingLastPathComponent;
+    NSUInteger hints = 0;
+    for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:NULL]) {
+        if (![file hasPrefix:path.lastPathComponent]) continue;
+        NSString *full = [dir stringByAppendingPathComponent:file];
+        assert(![file containsString:account]);
+        assert([[NSString stringWithContentsOfFile:full encoding:NSUTF8StringEncoding error:NULL] isEqual:@"1"]);
+        if ([file containsString:@".linked."]) hints++;
+        [NSFileManager.defaultManager removeItemAtPath:full error:NULL];
+    }
+    assert(hints == 2);
+}
+
 int main(void) {
     @autoreleasepool {
         NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -92,6 +162,7 @@ int main(void) {
         }
         [rows addObject:rows.lastObject];
         [rows addObject:[NSNull null]];
+        checkLive([path stringByAppendingString:@".live"], rows);
         NSString *pull = [service beginPullAt:100];
         assert(pull && ![service beginPullAt:101]);
         NSURLRequest *query = [service ghostRequest:pull];

@@ -814,6 +814,72 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     }
   }
 
+  function binding(state) {
+    const section = el("section","db-binding");
+    const header = el("div","history-service-line");
+    const hint = el("p");
+    const notice = el("p","db-notice");
+    notice.setAttribute("role","status");
+    header.append(el("h3","","BazaarDB 账号"));
+    section.append(header,hint,notice);
+    const eligible = state.signedIn && state.enabled;
+    hint.textContent = !state.signedIn ? "请先登录游戏" : !state.enabled ? "请先开启数据共享开关" :
+      state.bazaarDbLinked ? "已绑定" : "尚未确认绑定";
+    if (!eligible) return section;
+    const toggle = button(state.bazaarDbLinked ? "重新绑定" : "输入绑定码", () => {
+      if (section.querySelector("input")) return;
+      const form = el("div","db-form");
+      const input = el("input");
+      input.placeholder = "绑定码";
+      input.setAttribute("aria-label","绑定码");
+      input.setAttribute("autocapitalize","none");
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      const site = button("前往 bazaardb.gg", async () => {
+        try { await request({action:"bazaarDbSite"}); }
+        catch { notice.textContent = "请在浏览器打开 bazaardb.gg"; }
+      });
+      const submit = button("确认绑定", () => send(false));
+      const mark = button("已经绑定", () => send(true));
+      async function send(manual) {
+        const code = input.value.trim();
+        if (!manual && (!code || code.length > 64)) {
+          notice.textContent = "请输入 1 至 64 位绑定码";
+          return;
+        }
+        submit.disabled = mark.disabled = true;
+        notice.textContent = "正在绑定…";
+        let result;
+        try {
+          result = await request(manual ? {action:"bazaarDbMarkLinked"} : {action:"bazaarDbRedeem",code});
+          if (manual && result?.bazaarDbLinked) result = "linked";
+        } catch { result = "offline"; }
+        submit.disabled = mark.disabled = false;
+        notice.textContent = ({
+          linked:manual ? "已在本机标记绑定" : "绑定成功",
+          unavailable:"请先登录游戏并开启数据共享开关",
+          already_running:"绑定正在进行中",
+          already_linked:"账号已有关联，请前往 BazaarDB 核对",
+          invalid_or_expired:"绑定码无效或已过期",
+          server_error:"服务器繁忙，请稍后重试",
+        })[result] || "绑定未完成，请检查网络和游戏账号";
+        if (result === "linked") {
+          form.remove();
+          hint.textContent = "已绑定";
+          toggle.textContent = "重新绑定";
+        }
+      }
+      form.append(el("p","","前往 bazaardb.gg 获取绑定码 · 10 分钟有效 · 区分大小写"),
+        input,site,submit,mark);
+      section.append(form);
+      input.focus();
+    });
+    toggle.disabled = state.bazaarDbLinking;
+    if (toggle.disabled) hint.textContent = "正在绑定…";
+    header.append(toggle);
+    return section;
+  }
+
   async function services(select) {
     root.querySelector(".more-overlay")?.remove();
     const overlay = el("div","more-overlay");
@@ -829,14 +895,15 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     root.append(overlay);
     layer("more");
     try {
-      const { enabled, queue } = await request({action:"services"});
+      const state = await request({action:"services"});
+      const { enabled, queue } = state;
       if (!overlay.isConnected) return;
       health.className = "history-online";
       health.textContent = "本地数据库已连接 · 普通对局可离线查看";
       const sharing = el("div", "history-service-line");
       const label = enabled ? "关闭" : "开启";
       sharing.append(el("h3", "", "BazaarDB 数据共享"), button("上传偏好 · " + (enabled ? "开" : "关"),
-        () => dialog(label + "本机上传偏好？本版不会发送数据，后续上传需另行授权。",
+        () => dialog(label + "本机上传偏好？当前不发送对局包，绑定时会提交游戏账号和绑定码。",
           "确认" + label, { action:"uploadChoice", enabled:!enabled }, () => services(select))));
       const account = el("div", "history-service-line");
       const hint = el("p", "", "查看状态或解绑请登录 bazaarplusplus.com/account。插件不读取网站会话。");
@@ -844,8 +911,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         try { await request({action:"accountSite"}); }
         catch { hint.textContent = "请手动在浏览器打开 bazaarplusplus.com/account。"; }
       }));
-      box.append(sharing, el("p", "", "上传不可用 · 未发送 · 待处理 " + queue.pending + " · 失败 " + queue.failed),
-        account, hint);
+      box.append(sharing, el("p", "", "数据上传待 V6 封包接入 · 当前不发送对局包 · 未发送 · 待处理 " + queue.pending + " · 失败 " + queue.failed),
+        binding(state), account, hint);
     } catch {
       if (overlay.isConnected) health.replaceChildren(button("本机设置读取失败，点按重试", () => services(select)));
     }
@@ -853,32 +920,39 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     box.append(tools);
   }
 
-  async function ghosts(select, offset = 0) {
+  async function ghosts(select, offset = 0, refresh = false, poll = false) {
     const token = switchSection("幽灵 · 仅显示当前账号");
     detail.classList.remove("loading");
     const sidebar = el("div", "history-sidebar");
     const list = el("div", "history-runs", "读取缓存…");
     tabs(select,"ghost");
+    const reload = button("刷新", () => ghosts(select,0,true));
+    reload.disabled = true;
+    root.querySelector(".history-filters > :nth-child(4)").replaceWith(reload);
     sidebar.append(list);
     content.replaceChildren(sidebar, detail);
     try {
-      const { available, rows, total } = await request({action:"ghosts", offset});
+      const { signedIn, rows, total, syncing, error } = await request({action:"ghosts", offset, refresh, poll});
       if (generation !== token) return;
-      if (!available || !rows.length) {
+      reload.disabled = !!syncing;
+      if (syncing) setTimeout(() => {
+        if (generation === token && !root.querySelector(".more-overlay")) ghosts(select,offset,false,true);
+        else if (generation === token) reload.disabled = false;
+      }, 1000);
+      const message = !signedIn ? "请先登录游戏 · 幽灵同步不可用" : syncing ? "正在同步…" :
+        error ? (rows.length ? "同步失败，显示缓存" : "同步失败，请刷新重试") : "";
+      if (signedIn && !rows.length && offset) return ghosts(select,0,false,true);
+      if (!signedIn || !rows.length) {
         const empty = el("div", "history-empty");
-        empty.append(el("h2","","此账号尚无已保存的幽灵对战。"),
-          el("p","","云端仅返回近 5 天最多 200 场；已保存的本地历史仍可继续浏览。"));
-        if (!available) {
-          const filter = root.querySelector(".history-filters > :nth-child(4)");
-          filter.title = "幽灵同步不可用";
-          filter.after(el("small","ghost-status","幽灵同步不可用"));
-        }
+        empty.append(el("h2","",message || "此账号尚无已保存的幽灵对战。"),
+          el("p","","云端仅返回近 5 天最多 200 场，已保存的本地历史仍可继续浏览。"));
         sidebar.replaceChildren();
         content.replaceChildren(sidebar, empty);
         empty.classList.add("history-ghost-empty");
         return;
       }
       list.replaceChildren();
+      if (message) list.append(el("small","ghost-notice",message));
       for (const row of rows) {
         const hero = heroName(row.hero) ?? "未知英雄";
         const visitor = row.display_name || "未知挑战者";

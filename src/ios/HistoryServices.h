@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 
+NSString *BPPHistoryGuid(const uint8_t *bytes);
+
 // Native only. The website cookie and game credentials are never plugin grants.
 @protocol BPPHistoryVault <NSObject>
 - (NSDictionary *)session;
@@ -16,11 +18,20 @@
 @interface BPPHistoryServices : NSObject {
     id<BPPHistoryVault> _vault;
     NSString *_path, *_login, *_pull;
+    NSString *_link;
+    BOOL _pullError, _linked;
     NSDictionary *_sending;
     NSDictionary *_session, *_state;
 }
 - (instancetype)initWithVault:(id<BPPHistoryVault>)vault path:(NSString *)path;
 - (NSDictionary *)panel:(NSDictionary *)request;
+- (void)updateAccount:(NSString *)account;
+- (BOOL)canLink;
+- (NSURLRequest *)bazaarDbRedeemRequestWithCode:(NSString *)code account:(NSString *)account;
+- (NSString *)beginBazaarDbLink;
+- (NSString *)finishBazaarDbLink:(NSString *)ticket status:(NSInteger)status transportError:(BOOL)error;
+- (BOOL)markBazaarDbLinked;
+- (NSString *)beginPullAt:(NSInteger)now refresh:(BOOL)refresh;
 - (BOOL)hasSession;
 - (NSString *)beginLogin;
 - (BOOL)completeLogin:(NSString *)ticket account:(NSString *)account grant:(NSString *)grant;

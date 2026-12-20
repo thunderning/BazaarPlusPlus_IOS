@@ -73,22 +73,99 @@ static void Checkpoint(BPPCheckpointWriter *writer, NSDictionary *summary, NSDic
 
 static NSString *currentRunID; // main thread only, never supplied by WebKit
 
+static NSString *LiveAccount(void);
+static BPPHistoryServices *Services(void) {
+    static BPPHistoryServices *services;
+    if (!services) {
+        sqlite3 *db = BPPHistoryDatabase();
+        const char *file = db ? sqlite3_db_filename(db,"main") : NULL;
+        if (file) services = [[BPPHistoryServices alloc] initWithVault:nil
+            path:[[NSString stringWithUTF8String:file] stringByAppendingString:@".services"]];
+    }
+    return services;
+}
+
+void BPPHistorySyncAccount(void) {
+    NSString *account = LiveAccount();
+    dispatch_async(BPPHistoryQueue(), ^{ [Services() updateAccount:account]; });
+}
+
+#ifdef __APPLE__
+@interface BPPHistoryTransport : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation BPPHistoryTransport
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+    completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    completionHandler(nil);
+}
+@end
+
+static void Fetch(NSURLRequest *request, void (^finish)(NSInteger,NSData *,BOOL)) {
+    NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.URLCache = nil;
+    config.HTTPCookieStorage = nil;
+    config.URLCredentialStorage = nil;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:[BPPHistoryTransport new] delegateQueue:nil];
+    [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BPPHistorySyncAccount();
+            dispatch_async(BPPHistoryQueue(), ^{ finish(status,data,error != nil); });
+        });
+    }] resume];
+    [session finishTasksAndInvalidate];
+}
+#endif
+
 void BPPHistoryRequest(NSDictionary *request, BOOL (^sourceOpen)(void), void (^reply)(id, NSString *)) {
     if (NRRequest(request,sourceOpen,reply)) return;
+    NSString *action = request[@"action"];
+    BOOL online = [@[@"services",@"uploadChoice",@"ghosts",@"bazaarDbRedeem",@"bazaarDbMarkLinked"] containsObject:action];
+    NSString *account = online ? LiveAccount() : nil;
     NSString *current = currentRunID;
     dispatch_async(BPPHistoryQueue(), ^{
         static BPPHistoryArchive *archive;
         sqlite3 *db = BPPHistoryDatabase();
         id result = nil;
-        if ([@[@"services", @"uploadChoice", @"ghosts"] containsObject:request[@"action"]]) {
-            static BPPHistoryServices *services;
-            const char *file = db ? sqlite3_db_filename(db, "main") : NULL;
-            if (!services && file) {
-                NSString *path = [[NSString stringWithUTF8String:file] stringByAppendingString:@".services"];
-                // No supported plugin grant at V6. Do not read website sessions or activate Keychain.
-                services = [[BPPHistoryServices alloc] initWithVault:nil path:path];
-            }
+        if (online) {
+            BPPHistoryServices *services = Services();
+            [services updateAccount:account];
             result = [services panel:request];
+#ifdef __APPLE__
+            if ([action isEqual:@"ghosts"] && result && ![request[@"poll"] isEqual:@YES]) {
+                NSString *ticket = [services beginPullAt:(NSInteger)NSDate.date.timeIntervalSince1970
+                    refresh:[request[@"refresh"] isEqual:@YES]];
+                if (ticket) {
+                    Fetch([services ghostRequest:ticket], ^(NSInteger status, NSData *data, BOOL failed) {
+                        id json = !failed && status == 200 && data ?
+                            [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+                        [services finishPull:ticket response:json at:(NSInteger)NSDate.date.timeIntervalSince1970];
+                    });
+                    result = [services panel:request];
+                }
+            } else if ([action isEqual:@"bazaarDbRedeem"]) {
+                NSURLRequest *post = [services bazaarDbRedeemRequestWithCode:request[@"code"] account:account];
+                NSString *ticket = post ? [services beginBazaarDbLink] : nil;
+                if (ticket) {
+                    Fetch(post, ^(NSInteger status, __unused NSData *data, BOOL failed) {
+                        NSString *outcome = [services finishBazaarDbLink:ticket status:status transportError:failed];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            reply(outcome, outcome ? nil : @"绑定已取消");
+                        });
+                    });
+                    return;
+                }
+                if (![services canLink]) result = @"unavailable";
+                else if (post) result = @"already_running";
+                else {
+                    NSString *code = request[@"code"];
+                    NSUInteger length = [code isKindOfClass:NSString.class] ?
+                        [code stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length : 0;
+                    result = !length || length > 64 ? @"invalid_or_expired" : @"offline";
+                }
+            }
+#endif
         } else if (db && [request[@"action"] isEqual:@"clear"]) {
             if (BPPHistoryClear(db)) {
                 NRClear(db);
@@ -475,7 +552,7 @@ void BPPHistoryProbeRequest(NSString *action, void (^reply)(id, NSString *)) {
 
 // Only box a declared Guid or String field. No object description, fallback
 // traversal, deserialization or calls to the message's methods.
-static BPPProbeCode ScalarCode(NSData *key, Object *owner, const char *name, char domain) {
+static BPPProbeCode ReadScalar(NSData *key, Object *owner, const char *name, char domain, NSString **account) {
     if (!owner) return 0;
     FieldInfo *field = unity.class_get_field_from_name(unity.object_get_class(owner),name);
     if (!field || (unity.field_get_flags(field) & 0x50)) return 0;
@@ -490,11 +567,20 @@ static BPPProbeCode ScalarCode(NSData *key, Object *owner, const char *name, cha
         if (unity.class_value_size(declared,&alignment) != 16) return 0;
         const void *bytes = unity.object_unbox(value);
         if (!bytes || !memcmp(bytes,(uint8_t[16]){0},16)) return 0;
+        if (account) { *account = BPPHistoryGuid(bytes); return 0; }
         return BPPProbeAlias(key,domain,bytes,16);
     }
     int32_t length = unity.string_length(value);
     if (length < 1 || length > 128) return 0;
+    if (account) {
+        *account = [NSString stringWithCharacters:(const unichar *)unity.string_chars(value) length:length];
+        return 0;
+    }
     return BPPProbeAlias(key,domain,unity.string_chars(value),length * sizeof(uint16_t));
+}
+
+static BPPProbeCode ScalarCode(NSData *key, Object *owner, const char *name, char domain) {
+    return ReadScalar(key,owner,name,domain,NULL);
 }
 
 static BPPProbeCode CachedCandidate(NSData *key, ClassInfo *app, BOOL *empty) {
@@ -511,22 +597,34 @@ static BPPProbeCode CachedCandidate(NSData *key, ClassInfo *app, BOOL *empty) {
     return ScalarCode(key,cached,"<RunId>k__BackingField",'r');
 }
 
-static BPPProbeCode ProfileCandidate(NSData *key) {
+static BPPProbeCode ReadProfile(NSData *key, NSString **account) {
     ClassInfo *cache = FindClass("TheBazaar","ClientCache");
     if (!cache || !unity.class_is_inited(cache)) return 0;
     Object *profile = UnityStaticFieldObject(cache,"Profile");
     BOOL present = NO, dirty = YES;
-    if (!UnityFieldBool(profile,"<HasData>k__BackingField",&present) || !present ||
-        !UnityFieldBool(profile,"<IsDirty>k__BackingField",&dirty) || dirty) return 0;
+    if (!UnityFieldBool(profile,"<HasData>k__BackingField",&present) || !present) return 0;
+    if (!account && (!UnityFieldBool(profile,"<IsDirty>k__BackingField",&dirty) || dirty)) return 0;
     Object *value = UnityFieldObject(profile,"_value");
     if (UnityIsKind(value,FindClass("BazaarGameShared.TempoNet.Models","PlayerProfileResponse")))
-        return ScalarCode(key,value,"<AccountId>k__BackingField",'a');
+        return ReadScalar(key,value,"<AccountId>k__BackingField",'a',account);
     if (UnityIsKind(value,FindClass("TheBazaar","PlayerProfile")))
-        return ScalarCode(key,value,"AccountId",'a');
+        return ReadScalar(key,value,"AccountId",'a',account);
     return 0;
 }
 
+static BPPProbeCode ProfileCandidate(NSData *key) { return ReadProfile(key,NULL); }
+
+static NSString *LiveAccount(void) {
+    if (![NSThread isMainThread] || !BindUnity() || !unity.class_is_inited ||
+        !unity.field_get_value_object || !unity.class_value_size || !unity.object_unbox) return nil;
+    NSString *account = nil;
+    ReadProfile(nil,&account);
+    return account;
+}
+
 void BPPHistoryTick(GameFrameSnapshot *frame) {
+    if (frame.isLowFreq && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+        BPPHistorySyncAccount();
     if (NativeReplayPlaybackActive()) {
         NRPlaybackTick(frame);
         return;

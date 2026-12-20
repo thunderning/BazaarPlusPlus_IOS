@@ -1,4 +1,5 @@
 #import "HistoryServices.h"
+#include <string.h>
 
 #ifdef __APPLE__
 #import <Security/Security.h>
@@ -32,6 +33,30 @@
 }
 @end
 #endif
+
+#ifdef __APPLE__
+#import <CommonCrypto/CommonDigest.h>
+#else
+#import <openssl/sha.h>
+#endif
+
+NSString *BPPHistoryGuid(const uint8_t *b) {
+    if (!b || !memcmp(b,(uint8_t[16]){0},16)) return nil;
+    return [NSString stringWithFormat:@"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        b[3],b[2],b[1],b[0],b[5],b[4],b[7],b[6],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15]];
+}
+
+static NSString *AccountScope(NSString *account) {
+    unsigned char hash[32];
+#ifdef __APPLE__
+    CC_SHA256(account.UTF8String, (CC_LONG)account.length, hash);
+#else
+    SHA256((const unsigned char *)account.UTF8String, account.length, hash);
+#endif
+    NSMutableString *scope = [NSMutableString string];
+    for (unsigned i = 0; i < sizeof(hash); i++) [scope appendFormat:@"%02x",hash[i]];
+    return scope;
+}
 
 static BOOL Text(id value) {
     return [value isKindOfClass:NSString.class] && [value length] && [value length] <= 256;
@@ -81,6 +106,11 @@ static NSDictionary *Ghost(id row, NSString *account) {
         if (Number([local objectForKey:key])) [item setObject:[local objectForKey:key] forKey:key];
     if (Number([visitor objectForKey:@"rating"])) [item setObject:[visitor objectForKey:@"rating"] forKey:@"rating"];
     if (Text([local objectForKey:@"hero_name"])) [item setObject:[local objectForKey:@"hero_name"] forKey:@"hero"];
+    for (NSString *key in @[@"display_name",@"hero_name",@"hero",@"rank"]) {
+        NSString *value = [item objectForKey:key];
+        if ([value isEqual:account] || [value isEqual:[visitor objectForKey:@"account_id"]])
+            [item removeObjectForKey:key];
+    }
     return item;
 }
 
@@ -130,6 +160,70 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
     }
     return self;
 }
+- (NSString *)hintPath {
+    return [_path stringByAppendingFormat:@".linked.%@", [_session objectForKey:@"scope"]];
+}
+- (void)updateAccount:(NSString *)account {
+    if (_vault) return;
+    if ([account isEqual:[_session objectForKey:@"account"]]) return;
+    if (!Identifier(account)) account = nil;
+    if (!account && !_session) return;
+    [self cancel];
+    _state = nil;
+    _session = nil;
+    _linked = _pullError = NO;
+    if (!account) {
+        [NSFileManager.defaultManager removeItemAtPath:_path error:NULL];
+        return;
+    }
+    NSString *scope = AccountScope(account);
+    _session = [@{@"account":[account copy], @"scope":scope} copy];
+    _linked = [[NSString stringWithContentsOfFile:self.hintPath encoding:NSUTF8StringEncoding error:NULL] isEqual:@"1"];
+    NSData *data = [NSData dataWithContentsOfFile:_path];
+    id state = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    if (ValidState(state,scope)) _state = [state copy];
+    else if (data) [NSFileManager.defaultManager removeItemAtPath:_path error:NULL];
+}
+- (BOOL)canLink {
+    return !_vault && _session && [[NSString stringWithContentsOfFile:[_path stringByAppendingString:@".choice"]
+        encoding:NSUTF8StringEncoding error:NULL] isEqual:@"1"];
+}
+- (BOOL)markBazaarDbLinked {
+    if (![self canLink] || _link || ![@"1" writeToFile:self.hintPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return NO;
+    _linked = YES;
+    return YES;
+}
+- (NSURLRequest *)bazaarDbRedeemRequestWithCode:(NSString *)code account:(NSString *)account {
+    if (![self canLink] || ![account isEqual:[_session objectForKey:@"account"]] ||
+        ![code isKindOfClass:NSString.class]) return nil;
+    code = [code stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!code.length || code.length > 64) return nil;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:
+        [NSURL URLWithString:@"https://bazaardb.gg/api/profile/link/redeem"]
+        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
+    req.HTTPShouldHandleCookies = NO;
+    req.HTTPMethod = @"POST";
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    [req setValue:@"BazaarPlusPlus-iOS/1 (BazaarDbLink)" forHTTPHeaderField:@"User-Agent"];
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"code":code,@"account_id":account} options:0 error:NULL];
+    return req.HTTPBody ? req : nil;
+}
+- (NSString *)beginBazaarDbLink {
+    if (_link || ![self canLink]) return nil;
+    _link = [NSUUID.UUID.UUIDString copy];
+    return _link;
+}
+- (NSString *)finishBazaarDbLink:(NSString *)ticket status:(NSInteger)status transportError:(BOOL)error {
+    if (![_link isEqual:ticket]) return nil;
+    _link = nil;
+    if (error) return @"offline";
+    if (status == 200) return [self markBazaarDbLinked] ? @"linked" : @"offline";
+    if (status == 409) return @"already_linked";
+    if (status == 400 || status == 404 || status == 422) return @"invalid_or_expired";
+    if (status == 429 || (status >= 500 && status < 600)) return @"server_error";
+    return @"offline";
+}
 // A preference is not consent to transmit. V6 has no native authorization
 // provider here. Do not arm the queue from a WebKit request or a saved choice.
 - (NSDictionary *)panel:(NSDictionary *)request {
@@ -139,6 +233,9 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
         if (!Number(offset)) return nil;
         NSMutableDictionary *page = [[self ghostsAtOffset:offset.unsignedIntegerValue] mutableCopy];
         [page setObject:@([self hasSession] && !_login) forKey:@"available"];
+        [page setObject:@(_session != nil) forKey:@"signedIn"];
+        [page setObject:@(_pull != nil) forKey:@"syncing"];
+        [page setObject:@(_pullError) forKey:@"error"];
         return page;
     }
     NSString *choice = [_path stringByAppendingString:@".choice"];
@@ -148,12 +245,17 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
         if (![enabled boolValue] && _session && ![self allowUploads:NO]) return nil;
         NSString *value = [enabled boolValue] ? @"1" : @"0";
         if (![value writeToFile:choice atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return nil;
+        if (![enabled boolValue]) _link = nil;
+    } else if ([action isEqual:@"bazaarDbMarkLinked"]) {
+        if (![self markBazaarDbLinked]) return nil;
     } else if (![action isEqual:@"services"]) return nil;
     NSString *saved = [NSString stringWithContentsOfFile:choice encoding:NSUTF8StringEncoding error:NULL];
-    return @{@"enabled":@([saved isEqual:@"1"]), @"available":@(NO), @"queue":[self uploadStatus]};
+    return @{@"enabled":@([saved isEqual:@"1"]), @"available":@(NO), @"queue":[self uploadStatus],
+        @"uploadAvailable":@(NO), @"signedIn":@(_session != nil), @"bazaarDbLinked":@(_linked),
+        @"bazaarDbLinking":@(_link != nil)};
 }
 - (BOOL)hasSession { return _session != nil; }
-- (void)cancel { _login = _pull = nil; _sending = nil; }
+- (void)cancel { _login = _pull = _link = nil; _pullError = NO; _sending = nil; }
 - (NSString *)beginLogin {
     if (!_vault || _login) return nil;
     [self cancel];
@@ -188,15 +290,20 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
     return YES;
 }
 - (NSString *)beginPullAt:(NSInteger)now {
+    return [self beginPullAt:now refresh:NO];
+}
+- (NSString *)beginPullAt:(NSInteger)now refresh:(BOOL)refresh {
     NSNumber *last = [_state objectForKey:@"sync"];
     if (!_session || _login || _pull ||
-        (Number(last) && now >= last.integerValue && now - last.integerValue < 300)) return nil;
+        (!refresh && Number(last) && now >= last.integerValue && now - last.integerValue < 300)) return nil;
+    _pullError = NO;
     _pull = [NSUUID.UUID.UUIDString copy];
     return _pull;
 }
 - (BOOL)finishPull:(NSString *)ticket response:(NSDictionary *)response at:(NSInteger)now {
     if (![_pull isEqual:ticket]) return NO;
     _pull = nil;
+    _pullError = YES;
     if (![response isKindOfClass:NSDictionary.class]) return NO;
     NSArray *rows = [response objectForKey:@"battles"];
     if (![rows isKindOfClass:NSArray.class] || rows.count > 200) return NO;
@@ -208,7 +315,8 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
     if (rows.count && !unique.count) return NO;
     NSArray *items = [unique.allValues sortedArrayUsingDescriptors:@[
         [NSSortDescriptor sortDescriptorWithKey:@"time" ascending:NO]]];
-    return [self save:@{@"ghosts":items, @"sync":@(now)}];
+    _pullError = ![self save:@{@"ghosts":items, @"sync":@(now)}];
+    return !_pullError;
 }
 - (NSDictionary *)ghostsAtOffset:(NSUInteger)offset {
     NSArray *items = [_state objectForKey:@"ghosts"];
@@ -229,7 +337,7 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
     return @{@"pending":@(pending), @"failed":@(failed), @"done":@(done), @"sending":@(_sending != nil)};
 }
 - (BOOL)allowUploads:(BOOL)enabled {
-    if (enabled) return [self save:@{@"enabled":@(YES)}];
+    if (enabled) return _vault && [self save:@{@"enabled":@(YES)}];
     _sending = nil;
     NSMutableDictionary *done = [NSMutableDictionary dictionary];
     NSDictionary *jobs = [_state objectForKey:@"jobs"];
@@ -258,7 +366,7 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
     return [self saveJob:@{@"bundle_id":bundle, @"status":@"pending", @"due":@0, @"attempt":@0} run:key];
 }
 - (NSDictionary *)nextUploadAt:(NSInteger)now {
-    if (_sending || _login || ![[_state objectForKey:@"enabled"] isEqual:@(YES)]) return nil;
+    if (!_vault || _sending || _login || ![[_state objectForKey:@"enabled"] isEqual:@(YES)]) return nil;
     NSDictionary *jobs = [_state objectForKey:@"jobs"];
     for (NSString *key in jobs) {
         NSDictionary *job = [jobs objectForKey:key];
@@ -274,7 +382,10 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
 - (NSURLRequest *)ghostRequest:(NSString *)ticket {
     NSString *account = [_session objectForKey:@"account"];
     if (![_pull isEqual:ticket] || !Identifier(account)) return nil;
-    return V6Request([NSString stringWithFormat:@"/ghost-battles?player_account_id=%@&limit=200", account]);
+    NSString *escaped = [account stringByReplacingOccurrencesOfString:@":" withString:@"%3A"];
+    NSMutableURLRequest *request = V6Request([NSString stringWithFormat:@"/ghost-battles?player_account_id=%@&limit=200", escaped]);
+    [request setValue:@"BazaarPlusPlus-iOS/1" forHTTPHeaderField:@"User-Agent"];
+    return request;
 }
 - (NSURLRequest *)uploadRequest:(NSDictionary *)job length:(NSUInteger)length digest:(NSString *)digest {
     if (![_sending isEqual:job] || length <= 16 || length > 8388607 ||
