@@ -1053,7 +1053,31 @@ try {
   await action("上传偏好 · 关").click();
   await action("确认开启").click();
   await root.getByText("尚未确认绑定").waitFor();
+  await page.setViewportSize({width:844,height:390});
+  const moreSheet = root.locator(".more-sheet");
+  const titleTop = await moreSheet.locator("> h2").evaluate(h => h.getBoundingClientRect().top);
+  const checkMoreScroll = async () => {
+    const layout = await moreSheet.evaluate(sheet => {
+      const body = sheet.querySelector(".more-body");
+      const close = document.querySelector("#history-close").getBoundingClientRect();
+      body.scrollTop = 0;
+      const back = body.querySelector("button").getBoundingClientRect();
+      body.scrollTop = body.scrollHeight;
+      const bounds = body.getBoundingClientRect();
+      return {
+        frame: getComputedStyle(sheet).overflowY, offset: sheet.scrollTop,
+        titleTop: sheet.querySelector("h2").getBoundingClientRect().top,
+        scrolled: body.scrollTop > 0 && getComputedStyle(body).overflowY === "auto",
+        separated: close.bottom <= back.top && close.bottom <= bounds.top,
+        toolsVisible: body.querySelector(".tools").getBoundingClientRect().bottom <= bounds.bottom + 1,
+      };
+    });
+    assert.deepEqual(layout, {frame:"hidden", offset:0, titleTop, scrolled:true, separated:true, toolsVisible:true});
+  };
+  await checkMoreScroll();
   await action("输入绑定码").click();
+  await checkMoreScroll();
+  await page.setViewportSize({width:393,height:852});
   await action("前往 bazaardb.gg").click();
   assert.ok(await page.evaluate(() => window.site));
   await root.getByLabel("绑定码").fill(" AbC ");

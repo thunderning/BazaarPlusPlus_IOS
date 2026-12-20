@@ -157,7 +157,8 @@
 .skill-terms { width:100%; margin-top:1em; font-weight:400; }
 .skill-terms p { font-size:.78em; line-height:1.55; }
 .skill-terms .effect { font-size:1em; border-top:1px solid #ffffff17; margin:.4em 0 .15em; padding-top:.4em; }
-#history-root .more-sheet { width:var(--more-w); height:92vh; padding:8px 12px; overflow:auto; }
+#history-root .more-sheet { width:var(--more-w); height:92vh; padding:8px 12px; display:grid; grid-template-rows:44px minmax(0,1fr); }
+.more-body { min-height:0; overflow:auto; scrollbar-width:thin; }
 .more-sheet h2 { height:44px; line-height:44px; }
 #history-root .more-sheet .history-service-line { margin:0; padding:4px 0; border:0; }
 .more-sheet .tools { justify-content:flex-end; }
