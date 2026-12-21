@@ -1480,14 +1480,14 @@ static void SettingsLabels(Object *root, NSString *text) {
     SettingsLabels(header, @"BazaarPlusPlus");
     SettingsLabels(nav, @"BazaarPlusPlus");
     NSString *language = PreviewLanguage().lowercaseString;
-    SettingsLabels(row, [language hasPrefix:@"zh-t"] ? @"預設開啟附魔預覽" :
-        !language.length || [language hasPrefix:@"zh"] ? @"附魔预览默认开启" : @"Show enchant previews by default");
-    SettingsLabels(combatRow, [language hasPrefix:@"zh-t"] ? @"戰鬥狀態" :
-        !language.length || [language hasPrefix:@"zh"] ? @"战斗状态" : @"Combat status");
-    SettingsLabels(perfHudRow, [language hasPrefix:@"zh-t"] ? @"效能監控浮窗" :
-        !language.length || [language hasPrefix:@"zh"] ? @"性能监控浮窗" : @"Performance overlay");
-    SettingsLabels(replayRow, [language hasPrefix:@"zh-t"] ? @"戰鬥回放採錄" :
-        !language.length || [language hasPrefix:@"zh"] ? @"战斗回放采录" : @"Record combat replays");
+    SettingsLabels(row, [language hasPrefix:@"zh-t"] ? @"物品詳情預設展開附魔預覽" :
+        !language.length || [language hasPrefix:@"zh"] ? @"物品详情默认展开附魔预览" : @"Show enchant previews by default");
+    SettingsLabels(combatRow, [language hasPrefix:@"zh-t"] ? @"戰鬥計時與變速欄（暫停/減速）" :
+        !language.length || [language hasPrefix:@"zh"] ? @"战斗计时与变速栏（暂停/减速）" : @"Combat status");
+    SettingsLabels(perfHudRow, [language hasPrefix:@"zh-t"] ? @"顯示幀率與記憶體監控浮窗" :
+        !language.length || [language hasPrefix:@"zh"] ? @"显示帧率与内存监控浮窗" : @"Performance overlay");
+    SettingsLabels(replayRow, [language hasPrefix:@"zh-t"] ? @"自動儲存 PvP 戰鬥回放" :
+        !language.length || [language hasPrefix:@"zh"] ? @"自动保存 PvP 战斗回放" : @"Record combat replays");
     _replayRecordingSetting = unity.gchandle_new(replayToggle, false);
     _section = unity.gchandle_new(section, false);
     _navigation = unity.gchandle_new(navToggle, false);
