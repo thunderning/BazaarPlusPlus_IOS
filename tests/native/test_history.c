@@ -522,10 +522,21 @@ static void ambiguous_edges(void) {
         if (i == 3) BPPHistoryEdge(&e, BPPBoundaryEnd, old, false, 5, 4);
         BPPHistoryEdge(&e, BPPBoundaryLobby, old, false, 6, 0);
         BPPHistoryEdge(&e, BPPBoundaryTransition, old, false, 10, 0);
-        assert(!BPPHistoryEdge(&e, BPPBoundaryStart, old, false, i == 4 ? 60 : 15, i == 5 ? 1 : 4));
+        BPPHistoryEvidence copy = e;
+        assert(!BPPHistoryEdge(&copy, BPPBoundaryStart, other, false, 15, 1));
+        copy = e;
+        assert(!BPPHistoryEdge(&copy, BPPBoundaryStart, (BPPHistoryIdentity){8,1}, false, 15, 1));
+        assert(BPPHistoryEdge(&e, BPPBoundaryStart, old, false, i == 4 ? 60 : 15, 1) == (i == 5));
     }
 }
 int main(void) {
+    BPPHistoryProgress last = {NULL,1,0,0};
+    assert(BPPHistoryRecoveredResult(last,(BPPHistoryProgress){NULL,1,1,0}) == BPPHistoryWon);
+    assert(BPPHistoryRecoveredResult(last,(BPPHistoryProgress){NULL,2,0,1}) == BPPHistoryLost);
+    assert(!BPPHistoryRecoveredResult(last,(BPPHistoryProgress){NULL,1,2,0}));
+    assert(!BPPHistoryRecoveredResult(last,(BPPHistoryProgress){NULL,1,1,1}));
+    assert(!BPPHistoryRecoveredResult(last,(BPPHistoryProgress){NULL,3,1,0}));
+    assert(!BPPHistoryRecoveredResult(last,(BPPHistoryProgress){NULL,1,-1,1}));
     disable_sqlite_json();
     restart_and_lobby();
     linked_checkpoints();

@@ -681,7 +681,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         const later = battle.duringCombat?.opponent;
         // The profile may arrive after the first frame. Keep rank and name from one sample.
         const opponent = !opening || (!heroName(opening.hero) && heroName(later?.hero)) ||
-          (!opponentName(opening) && opponentName(later) && opening.hero === later.hero) ? later : opening;
+          (opening.hero && opening.hero === later?.hero && !rankText(opening,"simOpponent") &&
+            (rankText(later,"simOpponent") || (!opponentName(opening) && opponentName(later)))) ? later : opening;
         const avatar = portrait(opponent?.hero);
         if (rankText(opponent,"simOpponent")) avatar.append(rankBadge(opponent, "simOpponent"));
         if (battle.result === "win" || battle.result === "loss")
@@ -716,7 +717,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       const legacy = value.source === "rankResponse" && bounded(value.season, 1, 9999) && rated;
       const sdk = value.source === "sdk" && (value.rank !== "Legendary" || rated);
       if (!legacy && !sdk) return "";
-    } else if (value.rankSource !== source || !rated) return "";
+    } else if (source !== "simOpponent" || value.rankSource !== source || (value.rank === "Legendary" && !rated)) return "";
     return tiers.get(value.rank) + (value.division ? " " + value.division : "") +
       (rated ? " · 评分 " + value.rating : "");
   }

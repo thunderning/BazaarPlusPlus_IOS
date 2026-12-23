@@ -15,6 +15,7 @@ static const MethodInfo *pushReplay;
 static BOOL dirty;
 static NSDictionary *recordedOpening;
 static double quietSince;
+static unsigned retriedSkills;
 static ClassInfo *ClassOf(Object *o) { return o ? unity.object_get_class(o) : NULL; }
 static Object *Target(GCHandle h) { return h ? unity.gchandle_get_target(h) : NULL; }
 static void Drop(GCHandle *h) { if (*h) unity.gchandle_free(*h); *h=0; }
@@ -553,6 +554,16 @@ static BOOL Restore(void) {
     return !Count(opening) || Await(Call(Method(ClassOf(h),"ProcessEvents",1),h,(void *[]){opening},NULL));
 }
 
+static BOOL NeedsSkills(int expected,int actual,unsigned retries,int side) {
+    return expected>0 && actual>=0 && actual<expected && !(retries & (1u<<side));
+}
+
+static void ActivateCombat(Object *c,Object *player) {
+    const MethodInfo *activate=Method(ClassOf(c),"ActivateCombatUI",1);
+    if (activate) Call(activate,c,(void *[]){player},NULL);
+    if (!Flag(c,"get_IsHealthBarActive")) Invoke(c,"ActivateHealthBar",0,NULL);
+}
+
 static void Health(BOOL bind) {
     Object *ui[2]={0};
     for (NSValue *v in Components(FindClass("TheBazaar.UI.Components","BoardUIController"))) {
@@ -585,6 +596,18 @@ static void Health(BOOL bind) {
         Object *xp=UnityStaticGetter(DATA,"get_PlayerExperienceBar");
         UnitySetArg(xp,"ToggleExperienceBarAndText",&off);
         Trigger("TryShowEmptyOpponentHealthBar");
+        for (int i=0;i<2;i++) {
+            Object *player=Live(i);
+            if (ui[i] && player) ActivateCombat(ui[i],player);
+        }
+        if (BPPDebugLogIsEnabled()) {
+            BPPDebugLog(@"replay",[NSString stringWithFormat:
+                @"present ui=%d/%d active=%d/%d expected=%d/%d proxies=%d/%d retryMask=%u",
+                !!ui[0],!!ui[1],Flag(ui[0],"get_IsHealthBarActive"),Flag(ui[1],"get_IsHealthBarActive"),
+                Count(Target(skillLists[0])),Count(Target(skillLists[1])),
+                Count(Get(Skills(0),"GetOrderedSkillProxies")),Count(Get(Skills(1),"GetOrderedSkillProxies")),
+                retriedSkills]);
+        }
     }
     Object *portrait=Target(portraitHandle) ?: UnityStaticGetter(DATA,"get_CurrentEncounterController");
     if (!portrait && bind) Invoke(Board(),"ShowPlayerPortraitInOpponentSocket",0,NULL);
@@ -763,11 +786,23 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
             HidePicker();
             Health(YES);
             quietSince=0;
+            retriedSkills=0;
             return NRPresent;
         case NRPresent:
             if (elapsed<0.15 || !Ready(board)) { quietSince=0; return phase; }
-            if (!quietSince) { quietSince=elapsed; Health(NO); return phase; }
+            if (!quietSince) { quietSince=elapsed; return phase; }
             if (elapsed-quietSince<0.3) return phase;
+            for (int side=0;side<2;side++) {
+                Object *skills=Skills(side),*list=Target(skillLists[side]);
+                if (!skills || !NeedsSkills(Count(list),Count(Get(skills,"GetOrderedSkillProxies")),
+                                            retriedSkills,side)) continue;
+                retriedSkills|=1u<<side;
+                quietSince=0;
+                REQUIRE(Await(Call(Method(ClassOf(skills),"Initialize",1),skills,(void *[]){list},NULL)),
+                        @"技能展示补初始化失败");
+                return phase;
+            }
+            Health(NO);
             REQUIRE(NREngineReplay(),@"调用原生回放失败");
             return NRStarting;
         case NRStarting: case NRPlaying: case NRFinished: {

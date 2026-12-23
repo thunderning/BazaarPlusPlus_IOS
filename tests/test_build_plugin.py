@@ -13,6 +13,14 @@ import build_injector  # noqa: E402
 import build_plugin  # noqa: E402
 
 
+class ShortcutLayoutTests(unittest.TestCase):
+    def test_ten_win_below_catalog_only_inside_safe_area(self):
+        source = (ROOT / "src/ios/Launcher.m").read_text(encoding="utf8")
+        self.assertIn("twX = CGRectGetMinX(catFrame)", source)
+        self.assertIn("twY = CGRectGetMaxY(catFrame) + gap", source)
+        self.assertIn("showTenWin = showTenWin && CGRectContainsRect(safe, twFrame)", source)
+
+
 class InjectorPackageTests(unittest.TestCase):
     def test_injector_zip_contains_only_desktop_tools_and_docs(self):
         with tempfile.TemporaryDirectory() as tmp:

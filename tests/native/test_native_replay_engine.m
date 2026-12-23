@@ -87,7 +87,12 @@ BOOL UnitySetObjectField(Object *o,const char *name,Object *value) {
     else exitAction=value;
     return YES;
 }
+BOOL BPPDebugLogIsEnabled(void) { return NO; }
+void BPPDebugLog(NSString *tag,NSString *message) { abort(); }
+static int activated,fallback;
+static BOOL activeBar;
 Object *Get(Object *o,const char *method) {
+    if (!strcmp(method,"get_IsHealthBarActive")) return activeBar ? &done : &off;
     if (!o) return NULL;
     if (o==&player && !strcmp(method,"get_Hand")) return &hand;
     if (o==&hand && !strcmp(method,"get_Container")) return &container;
@@ -144,6 +149,8 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (ok) *ok=m!=NULL;
     if (!m) return NULL;
     const char *name=(const char *)m;
+    if (!strcmp(name,"ActivateCombatUI")) { activated++; return NULL; }
+    if (!strcmp(name,"ActivateHealthBar")) { fallback++; return NULL; }
     if (!strcmp(name,"GetComponent")) {
         assert(o==&recapObject && args[0]==&recapHint);
         return &recapHint;
@@ -240,6 +247,13 @@ static void RecapFrames(double start,int frames) {
 }
 
 int main(void) {
+    ActivateCombat(&controller,&player);
+    activeBar=YES;
+    ActivateCombat(&controller,&player);
+    assert(activated==2 && fallback==1);
+    assert(NeedsSkills(2,0,0,0) && NeedsSkills(2,1,1,1));
+    assert(!NeedsSkills(2,0,1,0) && !NeedsSkills(2,2,0,1));
+    assert(!NeedsSkills(0,0,0,0) && !NeedsSkills(2,-1,0,0));
     @autoreleasepool {
         NSDictionary *card=@{@"instanceId":@"i",@"id":@"43038b47-ca68-440a-aec8-b32f7da96cf6",@"type":@"Item",@"slot":@2,
             @"size":@"Medium",@"tier":@"Gold",@"enchantment":@"Shiny",@"attributes":@{@"DamageAmount":@27},@"tags":@[@"Weapon"]};

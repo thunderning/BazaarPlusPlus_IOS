@@ -58,6 +58,14 @@ unsigned BPPHistoryObserve(BPPHistoryState *state, BPPHistoryPhase phase, int wi
     return actions;
 }
 
+unsigned BPPHistoryRecoveredResult(BPPHistoryProgress last, BPPHistoryProgress current) {
+    if (last.day < 1 || current.day < last.day || current.day - last.day > 1 ||
+        last.wins < 0 || last.losses < 0 || current.wins < 0 || current.losses < 0) return 0;
+    if (current.wins - 1 == last.wins && current.losses == last.losses) return BPPHistoryWon;
+    if (current.losses - 1 == last.losses && current.wins == last.wins) return BPPHistoryLost;
+    return 0;
+}
+
 bool BPPHistoryContinues(bool sameRun, BPPHistoryProgress previous, BPPHistoryProgress current) {
     return sameRun && previous.hero && current.hero && *current.hero &&
         !strcmp(previous.hero, current.hero) && current.day >= previous.day &&
@@ -73,9 +81,9 @@ bool BPPHistoryEdge(BPPHistoryEvidence *s, BPPBoundary event, BPPHistoryIdentity
     bool recent = now >= s->since && now - s->since <= 45;
     if (event == BPPBoundaryStart) {
         // A carry across a lobby needs the still-live, previously verified
-        // binding, a return transition and progress beyond a new game's day.
+        // binding and a return transition, even on the first day.
         bool accept = same && sample.run && recent &&
-            (s->fresh || (s->bound && s->lobby && s->returning && day > 1));
+            (s->fresh || (s->bound && s->lobby && s->returning && day >= 1));
         *s = (BPPHistoryEvidence){.last = valid ? sample : (BPPHistoryIdentity){0}, .bound = accept};
         return accept;
     }
