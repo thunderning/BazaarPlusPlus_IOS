@@ -134,7 +134,12 @@ void UnitySetArg(Object *o,const char *method,void *arg) {
         else abort();
     }
 }
-const MethodInfo *Method(ClassInfo *k,const char *name,int arity) { return k ? (const MethodInfo *)name : NULL; }
+static BOOL missingBoardToggle;
+static int controllerTransitions;
+const MethodInfo *Method(ClassInfo *k,const char *name,int arity) {
+    if (missingBoardToggle && !strcmp(name,"ShowReplayAndRecapButtons") && arity==2) return NULL;
+    return k ? (const MethodInfo *)name : NULL;
+}
 Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (ok) *ok=m!=NULL;
     if (!m) return NULL;
@@ -167,6 +172,12 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (!strcmp(name,"GetAtSocket")) return placed ? &item : NULL;
     if (!strcmp(name,"TryAddToContainer")) { assert(unlocked && args[0]==&item); placed++; return &done; }
     if (o==&skills && !strcmp(name,"Add")) { assert(args[0]==&skill); added++; }
+    if (o==&controller && (!strcmp(name,"Show") || !strcmp(name,"Disappear"))) {
+        assert(missingBoardToggle);
+        controllerTransitions++;
+        replayShown=!strcmp(name,"Show");
+        if (replayShown) shows++;
+    }
     if (!strcmp(name,"ShowReplayAndRecapButtons")) {
         assert(*(bool *)args[0] != *(bool *)args[1]);
         replayShown=*(bool *)args[0];
@@ -256,6 +267,7 @@ int main(void) {
         EnterRecapPointer();
         assert(hintVisible && hintInterceptsTouches);
         continueAction=exitAction=&handler;
+        missingBoardToggle=YES;
         assert(NREngineReplay() && continueAction==&action && exitAction==&action && disabled && hidden && calls==1);
         AssertNoRecapHint();
         playing=YES; replayShown=NO;
@@ -269,6 +281,8 @@ int main(void) {
         AssertNoRecapHint();
         playing=NO;
         assert(NREngineTick(NRPlaying,3.1,YES,&failure)==NRFinished && !failure);
+        assert(controllerTransitions==2);
+        missingBoardToggle=NO;
         assert(shows==1 && activeButton && interactable && roots==2);
         assert(NREngineTick(NRFinished,0,NO,&failure)==NRFinished);
         assert(NREngineControls().replay && NREngineControls().exit);

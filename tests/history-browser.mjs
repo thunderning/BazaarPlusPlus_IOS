@@ -331,6 +331,9 @@ try {
       mode: "Ranked", firstRank: { source:"rankResponse", rank: "Gold", division: 2, rating:1200,season:1 }, endRank:{source:"rankResponse",rank:"Gold",division:2,rating:1212,season:1}, ratingDelta: 12, observedDurationMs: 125000,
       day: 12 - i, finished: i !== 1, wins: 10 - i, losses: 2, count: i === 1 ? 0 : 2,
     }));
+    window.runs[1].firstRank = {source:"sdk",rank:"Silver",division:3};
+    window.runs[2].endRank = {source:"sdk",rank:"Legendary",division:0,rating:1530};
+    window.runs[3].endRank = {source:"sdk",rank:"Legendary",division:0};
     return window.openHistory();
   });
   await root.getByText("第 1-6 局 · 共 8 局").waitFor();
@@ -353,6 +356,10 @@ try {
   assert.equal(await root.locator(".history-result.loss").count(), 4);
   assert.match(await firstRun.locator(".date").innerText(), /^\d{2}\/\d{2} \d{2}:\d{2}$/);
   assert.doesNotMatch(await firstRun.innerText(), /观测|分|秒|评分|黄金|胜|负|◆|⌛/);
+  const runs = root.locator(".history-run");
+  assert.match(await runs.nth(1).locator(".history-rank.Silver").getAttribute("title"), /^\S+ 3$/);
+  assert.match(await runs.nth(2).locator(".history-rank.Legendary").getAttribute("title"), /1530$/);
+  assert.equal(await runs.nth(3).locator(".history-rank.Gold").count(), 1);
   assert.equal(await firstRun.locator(".history-rank.Gold svg").count(), 1);
   await root.getByRole("button", { name: "较早场次" }).click();
   await root.locator(".history-fight").first().getByText(/2天/).waitFor();

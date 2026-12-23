@@ -463,11 +463,38 @@ static NSDictionary *NativeDescriptions(NSArray *ids) {
     return descriptions;
 }
 
-static Object *PassiveEffect(Object *controller) {
+static Object *SelectPassiveEffect(Object *controller, NSString *__strong *selection) {
     if (!controller) return NULL;
     ClassInfo *controllerType = FindClass("TheBazaar.UI.Tooltips", "CardTooltipController");
     if (!UnityIsKind(controller, controllerType)) return NULL;
-    return Field(controller, "passiveEffectText");
+    if (BoxedTrue(Get(controller, "get_IsLegendTrayOnlyMode"))) return NULL;
+    Object *card = Get(controller, "get_CurrentCard") ?: Get(Get(controller, "get_CurrentTooltipData"), "get_CardInstance");
+    if ([EnumName(Get(card, "get_Type")) isEqual:@"SocketEffect"]) return NULL;
+    Object *legacy = Field(controller, "passiveEffectText");
+    if (legacy) {
+        if (selection) *selection = @"legacy";
+        return legacy;
+    }
+    Object *array = Field(controller, "passiveEffectObjects");
+    if (!array || unity.class_get_rank(unity.object_get_class(array)) != 1) return NULL;
+    Object *const *slots = (void *)((uint8_t *)array + unity.array_object_header_size());
+    uint32_t count = unity.array_length(array), chosen = count;
+    for (uint32_t i = count; i; --i) {
+        Object *slot = slots[i - 1];
+        if (!slot) continue;
+        if (chosen == count) chosen = i - 1; // Empty block for level rewards.
+        if (ManagedString(Get(Field(slot, "textObject"), "get_text")).length) {
+            chosen = i - 1;
+            break;
+        }
+    }
+    if (chosen == count) return NULL;
+    if (selection) *selection = [NSString stringWithFormat:@"passiveEffectObjects[%u/%u]", chosen, count];
+    return slots[chosen];
+}
+
+static Object *PassiveEffect(Object *controller) {
+    return SelectPassiveEffect(controller, NULL);
 }
 
 static Object *PassiveText(Object *effect) {
@@ -519,8 +546,7 @@ static void RestoreLevelRewardStrip(Object *controller, NSInteger previousIndex)
     SetProperty(strip, "SetSiblingIndex", &index);
 }
 
-static BOOL WriteText(Object *controller, NSString *text) {
-    Object *effect = PassiveEffect(controller);
+static BOOL WriteText(Object *controller, Object *effect, NSString *text) {
     if (!effect) return NO;
     ClassInfo *type = unity.object_get_class(effect);
     void *args[] = {unity.string_new(text.UTF8String)};
@@ -1346,6 +1372,68 @@ static void SettingsLabels(Object *root, NSString *text) {
     }
 }
 
+// Resolve only the component attached to this transform, never a nested label's layout.
+static Object *SettingsComponent(Object *root, const char *name, BOOL add) {
+    Object *go = Get(root, "get_gameObject");
+    ClassInfo *type = FindClass("UnityEngine.UI", name);
+    if (!go || !type) return NULL;
+    Object *key = unity.type_get_object(unity.class_get_type(type));
+    const MethodInfo *method = Overload(FindClass("UnityEngine", "GameObject"),
+        add ? "AddComponent" : "GetComponent", 1, 0, FindClass("System", "Type"));
+    return key ? Call(method, go, (void *[]){key}, NULL) : NULL;
+}
+
+static float SettingsHeight(Object *root) {
+    Object *rect = Get(root, "get_rect");
+    return rect ? ((const float *)unity.object_unbox(rect))[3] : 0;
+}
+
+static float SettingsFloat(Object *target, const char *getter) {
+    float value = 0;
+    UnityUnboxFloat(Get(target, getter), &value);
+    return value;
+}
+
+static float SettingsLayout(Object *donor, Object *donorSection, Object *section, Object **rows, size_t count) {
+    Object *source = SettingsComponent(Get(donor, "get_parent"), "VerticalLayoutGroup", NO) ?:
+        SettingsComponent(donorSection, "VerticalLayoutGroup", NO);
+    Object *group = SettingsComponent(section, "VerticalLayoutGroup", NO);
+    if (source && group) {
+        static const char *const properties[][2] = {
+            {"get_spacing", "set_spacing"},
+            {"get_childControlHeight", "set_childControlHeight"},
+            {"get_childForceExpandHeight", "set_childForceExpandHeight"},
+            {"get_childScaleHeight", "set_childScaleHeight"},
+            {"get_childControlWidth", "set_childControlWidth"},
+            {"get_childForceExpandWidth", "set_childForceExpandWidth"}
+        };
+        for (size_t i = 0; i < sizeof(properties) / sizeof(properties[0]); i++) {
+            Object *value = Get(source, properties[i][0]);
+            if (value) SetProperty(group, properties[i][1], unity.object_unbox(value));
+        }
+    }
+    Object *delta = Get(donor, "get_sizeDelta");
+    float donorH = SettingsHeight(donor);
+    float height = fmaxf(donorH, delta ? ((const float *)unity.object_unbox(delta))[1] : 0);
+    if (!isfinite(height) || height < 16) height = 44;
+    Object *element = SettingsComponent(donor, "LayoutElement", NO);
+    float minimum = fmaxf(height, SettingsFloat(element, "get_minHeight"));
+    float preferred = fmaxf(minimum, SettingsFloat(element, "get_preferredHeight"));
+    BOOL controlsHeight = BoxedTrue(Get(group, "get_childControlHeight"));
+    for (size_t i = 0; i < count; i++) {
+        Object *size = Get(rows[i], "get_sizeDelta");
+        if (size) {
+            float dimensions[] = {((const float *)unity.object_unbox(size))[0], minimum};
+            SetProperty(rows[i], "set_sizeDelta", dimensions);
+        }
+        Object *layout = SettingsComponent(rows[i], "LayoutElement", NO);
+        if (!layout && controlsHeight) layout = SettingsComponent(rows[i], "LayoutElement", YES);
+        SetProperty(layout, "set_minHeight", &minimum);
+        SetProperty(layout, "set_preferredHeight", &preferred);
+    }
+    return donorH;
+}
+
 @interface PreviewSettings : NSObject
 - (void)updateWithSnapshot:(GameFrameSnapshot *)snapshot coordinator:(GameFrameCoordinator *)coordinator;
 @end
@@ -1356,6 +1444,12 @@ static void SettingsLabels(Object *root, NSString *text) {
     GCHandle _setting;
     GCHandle _combatSetting;
     GCHandle _perfHudSetting;
+    GCHandle _debugSetting;
+    BOOL _previousDebugSetting;
+    BOOL _sectionVisible;
+    float _donorHeight;
+    NSString *_mountStatus;
+    NSString *_metrics;
     GCHandle _replayRecordingSetting;
     GCHandle _scroll;
     GCHandle _navigationBackground;
@@ -1378,12 +1472,13 @@ static void SettingsLabels(Object *root, NSString *text) {
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
     }
     _selected = NO;
+    _sectionVisible = NO;
     _nativeNavigation = NO;
 }
 
@@ -1404,6 +1499,19 @@ static void SettingsLabels(Object *root, NSString *text) {
     Call(Method(type, "set_normalColor", 1), block, normalArgs, NULL);
     Call(Method(type, "set_pressedColor", 1), block, pressedArgs, NULL);
     SetProperty(toggle, "set_colors", block);
+}
+
+- (void)rebuildSection:(Object *)section content:(Object *)content {
+    const MethodInfo *rebuild = Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1);
+    Call(rebuild, NULL, (void *[]){section}, NULL);
+    if (content) Call(rebuild, NULL, (void *[]){content}, NULL);
+    Object *group = SettingsComponent(section, "VerticalLayoutGroup", NO);
+    Object *row = SettingsChildOf(section, Get(unity.gchandle_get_target(_setting), "get_transform"));
+    _metrics = [NSString stringWithFormat:@"rows=5 group=%d spacing=%.1f ctrlH=%d donorH=%.1f rowH=%.1f sectionH=%.1f",
+        group != NULL, SettingsFloat(group, "get_spacing"), BoxedTrue(Get(group, "get_childControlHeight")),
+        _donorHeight, SettingsHeight(row), SettingsHeight(section)];
+    [self record:[NSString stringWithFormat:@"%@ %@", _mountStatus, _metrics]];
+    BPPDebugLog(@"settings", _metrics);
 }
 
 - (void)installInDialog:(Object *)dialog {
@@ -1461,6 +1569,9 @@ static void SettingsLabels(Object *root, NSString *text) {
     Object *perfHudToggle = [UnityComponentsInChildren(perfHudRow, toggleType) firstObject].pointerValue;
     Object *replayRow = perfHudRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
     Object *replayToggle = [UnityComponentsInChildren(replayRow, toggleType) firstObject].pointerValue;
+    Object *debugRow = replayRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
+    Object *debugToggle = [UnityComponentsInChildren(debugRow, toggleType) firstObject].pointerValue;
+    _previousDebugSetting = BPPDebugLogIsEnabled();
     _previousReplayRecordingSetting = NRIsRecordingEnabled();
     _previousSetting = EnchantAlways();
     _previousCombatSetting = BPPCombatStatusIsEnabled();
@@ -1470,9 +1581,10 @@ static void SettingsLabels(Object *root, NSString *text) {
     NSString *combatFailure = SettingsResetToggle(combatToggle, _previousCombatSetting);
     NSString *perfHudFailure = SettingsResetToggle(perfHudToggle, _previousPerfHudSetting);
     NSString *replayFailure = SettingsResetToggle(replayToggle, _previousReplayRecordingSetting);
-    if (navigationFailure || settingFailure || combatFailure || perfHudFailure || replayFailure) {
-        [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@ perf=%@ replay=%@",
-            navigationFailure ?: @"ready", settingFailure ?: @"ready", combatFailure ?: @"ready", perfHudFailure ?: @"ready", replayFailure ?: @"ready"]];
+    NSString *debugFailure = SettingsResetToggle(debugToggle, _previousDebugSetting);
+    if (navigationFailure || settingFailure || combatFailure || perfHudFailure || replayFailure || debugFailure) {
+        [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@ perf=%@ replay=%@ debug=%@",
+            navigationFailure ?: @"ready", settingFailure ?: @"ready", combatFailure ?: @"ready", perfHudFailure ?: @"ready", replayFailure ?: @"ready", debugFailure ?: @"ready"]];
         UnityDestroyImmediate(Get(nav, "get_gameObject"));
         UnityDestroyImmediate(Get(section, "get_gameObject"));
         return;
@@ -1488,6 +1600,11 @@ static void SettingsLabels(Object *root, NSString *text) {
         !language.length || [language hasPrefix:@"zh"] ? @"显示帧率与内存监控浮窗" : @"Performance overlay");
     SettingsLabels(replayRow, [language hasPrefix:@"zh-t"] ? @"自動儲存 PvP 戰鬥回放" :
         !language.length || [language hasPrefix:@"zh"] ? @"自动保存 PvP 战斗回放" : @"Record combat replays");
+    SettingsLabels(debugRow, [language hasPrefix:@"zh-t"] ? @"診斷除錯日誌" :
+        !language.length || [language hasPrefix:@"zh"] ? @"诊断调试日志" : @"Diagnostic debug log");
+    _debugSetting = unity.gchandle_new(debugToggle, false);
+    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow};
+    _donorHeight = SettingsLayout(donorRoot, donorSection, section, rows, sizeof(rows) / sizeof(rows[0]));
     _replayRecordingSetting = unity.gchandle_new(replayToggle, false);
     _section = unity.gchandle_new(section, false);
     _navigation = unity.gchandle_new(navToggle, false);
@@ -1507,18 +1624,15 @@ static void SettingsLabels(Object *root, NSString *text) {
     }
     SetProperty(Get(section, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(nav, "get_gameObject"), "SetActive", &active);
-    SetProperty(Get(row, "get_gameObject"), "SetActive", &active);
-    SetProperty(Get(combatRow, "get_gameObject"), "SetActive", &active);
-    SetProperty(Get(perfHudRow, "get_gameObject"), "SetActive", &active);
-    SetProperty(Get(replayRow, "get_gameObject"), "SetActive", &active);
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
+        SetProperty(Get(rows[i], "get_gameObject"), "SetActive", &active);
 
     NSString *navigationIssue = SettingsInsertSection(spy, nav, section, mobileSection);
     _nativeNavigation = !navigationIssue;
     if (navigationIssue) [self prepareManualNavigation:nav toggle:navToggle];
-    [self record:_nativeNavigation ? @"settings-mounted-native-scroll-spy" :
-        [@"settings-mounted-manual-scroll " stringByAppendingString:navigationIssue]];
-    void *layoutArgs[] = {content};
-    Call(Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1), NULL, layoutArgs, NULL);
+    _mountStatus = _nativeNavigation ? @"settings-mounted-native-scroll-spy" :
+        [@"settings-mounted-manual-scroll " stringByAppendingString:navigationIssue];
+    [self rebuildSection:section content:content];
 }
 
 - (void)updateWithSnapshot:(GameFrameSnapshot *)snapshot coordinator:(GameFrameCoordinator *)coordinator {
@@ -1552,7 +1666,14 @@ static void SettingsLabels(Object *root, NSString *text) {
         if (dialog && BoxedTrue(Get(Get(dialog, "get_gameObject"), "get_activeInHierarchy"))) [self installInDialog:dialog];
         return;
     }
-    if (!BoxedTrue(Get(sectionObject, "get_activeInHierarchy"))) return;
+    if (!BoxedTrue(Get(sectionObject, "get_activeInHierarchy"))) {
+        _sectionVisible = NO;
+        return;
+    }
+    if (!_sectionVisible) {
+        _sectionVisible = YES;
+        [self rebuildSection:section content:Get(section, "get_parent")];
+    }
     Object *nav = unity.gchandle_get_target(_navigation);
     Object *toggle = unity.gchandle_get_target(_setting);
     Object *scroll = unity.gchandle_get_target(_scroll);
@@ -1601,6 +1722,15 @@ static void SettingsLabels(Object *root, NSString *text) {
         if (perfHudOn != _previousPerfHudSetting) {
             _previousPerfHudSetting = perfHudOn;
             BPPDebugPerfHUDSetEnabled(perfHudOn);
+        }
+    }
+    Object *debugToggle = _debugSetting ? unity.gchandle_get_target(_debugSetting) : NULL;
+    if (debugToggle) {
+        BOOL enabled = BoxedTrue(Get(debugToggle, "get_isOn"));
+        if (enabled != _previousDebugSetting) {
+            _previousDebugSetting = enabled;
+            BPPDebugLogSetEnabled(enabled);
+            if (enabled) BPPDebugLog(@"settings", _metrics);
         }
     }
     Object *replayToggle = _replayRecordingSetting ? unity.gchandle_get_target(_replayRecordingSetting) : NULL;
@@ -2342,6 +2472,9 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) BOOL waiting;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL level;
+@property(nonatomic) uintptr_t passiveSlot;
+@property(nonatomic) BOOL slotVisible;
+@property(nonatomic) BOOL questBorder;
 @property(nonatomic) BOOL passiveVisible;
 @property(nonatomic) BOOL dividerVisible;
 @property(nonatomic) NSInteger stripIndex;
@@ -2740,21 +2873,33 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     }
 }
 
+- (void)restoreSlot:(Object *)effect state:(TooltipPresentation *)state {
+    bool visible = state.slotVisible, border = state.questBorder;
+    SetProperty(effect, "SetVisible", &visible);
+    SetProperty(effect, "ShowQuestBorder", &border);
+}
+
 - (void)restoreText:(TooltipPresentation *)state {
     if (!state.rendered) return;
     Object *controller = unity.gchandle_get_target(state.controller);
-    Object *label = PassiveText(PassiveEffect(controller));
+    Object *effect = PassiveEffect(controller);
+    if (!effect || (uintptr_t)effect != state.passiveSlot) return;
+    Object *label = PassiveText(effect);
     BOOL ownsText = [ManagedString(Get(label, "get_text")) isEqual:state.rendered];
-    if (state.level) {
+    if (state.level && ownsText) {
         RestoreLevelRewardStrip(controller, state.stripIndex);
-        if (ownsText) SetLevelVisibility(controller, state.passiveVisible, state.dividerVisible);
+        SetLevelVisibility(controller, state.passiveVisible, state.dividerVisible);
     }
-    if (ownsText) WriteText(controller, state.original);
+    if (ownsText) {
+        WriteText(controller, effect, state.original);
+        if (state.level) [self restoreSlot:effect state:state];
+    }
 }
 
 - (void)keepRenderedText:(TooltipPresentation *)state on:(Object *)controller {
     if (!state.rendered.length) return;
     Object *effect = PassiveEffect(controller);
+    if (!effect || (uintptr_t)effect != state.passiveSlot) return;
     NSString *text = ManagedString(Get(PassiveText(effect), "get_text"));
     if ([text isEqual:state.rendered] || (text.length && ![text isEqual:state.original])) return;
     SetProperty(effect, "SetText", unity.string_new(state.rendered.UTF8String));
@@ -2801,8 +2946,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 }
 
 - (BOOL)composePreview:(NSString *)preview on:(Object *)controller state:(TooltipPresentation *)state
-                  text:(NSString *)original level:(BOOL)level {
+                  text:(NSString *)original level:(BOOL)level event:(BOOL)event {
     if (!preview.length || preview.length > 8192) return YES;
+    NSString *selection = nil;
+    Object *effect = SelectPassiveEffect(controller, BPPDebugLogIsEnabled() ? &selection : NULL);
+    if (!effect) return YES;
+    NSString *native = ManagedString(Get(PassiveText(effect), "get_text")) ?: @"";
+    if (!level && (!native.length || ![native isEqual:original])) return NO;
     NSString *formatted = [[preview stringByReplacingOccurrencesOfString:@"<line-height=1.4em>" withString:@"<line-height=1.55em>"]
         stringByReplacingOccurrencesOfString:@"<line-height=1.9em>" withString:@"<line-height=1.85em>"];
     NSString *combined = [NSString stringWithFormat:@"%@<size=85%%><line-height=1.55em>%@</line-height></size>",
@@ -2812,18 +2962,28 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         state.dividerVisible = BoxedTrue(Get(Field(controller, "dividerParent"), "get_activeSelf"));
         ClearLevelQuestRows(controller);
         state.stripIndex = PlaceLevelRewardStrip(controller);
+        Object *visibility = Get(Field(effect, "_uiVisibilityControl"), "IsVisible");
+        state.slotVisible = visibility ? BoxedTrue(visibility) : BoxedTrue(Get(PassiveText(effect), "get_isActiveAndEnabled"));
+        state.questBorder = BoxedTrue(Get(Field(effect, "_questBorderGameObject"), "get_activeSelf"));
+        bool show = true, border = false;
         SetLevelVisibility(controller, YES, YES);
+        SetProperty(effect, "SetVisible", &show);
+        SetProperty(effect, "ShowQuestBorder", &border);
     }
-    if (!WriteText(controller, combined)) {
+    if (!WriteText(controller, effect, combined)) {
         if (level) {
+            [self restoreSlot:effect state:state];
             SetLevelVisibility(controller, state.passiveVisible, state.dividerVisible);
             RestoreLevelRewardStrip(controller, state.stripIndex);
         }
         return NO;
     }
     state.level = level;
-    state.original = original;
-    state.rendered = ManagedString(Get(PassiveText(PassiveEffect(controller)), "get_text")) ?: combined;
+    if (selection) BPPDebugLog(@"tooltip", [NSString stringWithFormat:@"%@ %@ length=%lu",
+        level ? @"level" : event ? @"event" : @"package", selection, (unsigned long)combined.length]);
+    state.passiveSlot = (uintptr_t)effect;
+    state.original = native;
+    state.rendered = ManagedString(Get(PassiveText(effect), "get_text")) ?: combined;
     return YES;
 }
 
@@ -3166,7 +3326,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             [self presentController:controller state:state ready:NO];
             continue;
         }
-        if (!level && !event && !package) {
+        if (!label || (!level && !event && !package)) {
             [self presentController:controller state:state ready:YES];
             continue;
         }
@@ -3184,7 +3344,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             player:levelPlayer ?: player includeInventory:event];
         NSString *preview = [self.previews objectForKey:query];
         if (!preview) [self request:query warm:NO];
-        BOOL ready = preview && [self composePreview:preview on:controller state:state text:native level:level != nil];
+        BOOL ready = preview && [self composePreview:preview on:controller state:state text:native level:level != nil event:event];
         if (ready && preview.length) [self record:@"ready-before-fade" query:nil preview:nil];
         [self presentController:controller state:state ready:ready];
     }

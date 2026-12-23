@@ -13,6 +13,8 @@ int main(void) {
 #define CHECK(field,value,reason) do { NRPlayFacts copy=f; copy.field=value; \
     assert(NRPlayRejection(copy)==reason); } while(0)
     CHECK(supported,false,NRVersion);
+    assert(strstr(NRDenialMessage(NRVersion),"1.0.10 (13334)"));
+    assert(strstr(NRDenialMessage(NRVersion),"1.0.14 (13629)"));
     CHECK(validRow,false,NRInvalidRow);
     CHECK(busy,true,NRBusy);
     CHECK(fresh,false,NRStale);
@@ -46,7 +48,7 @@ int main(void) {
     NRMenuObserve(&samples,11.6,true);
     assert(!NRMenuStable(&samples,11.6));
     for (int i=NRVersion;i<=NRException;i++) assert(*NRDenialMessage((NRDenial)i));
-    char dir[]="/tmp/gate-XXXXXX";
+    char dir[]="gate-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
     assert(!NRLogDenial(NULL,NRBusy,0,0));
     assert(NRLogDenial("private-account-placeholder",NRSync,12,31));
@@ -59,7 +61,7 @@ int main(void) {
     assert(fgets(line,sizeof line,log) && strstr(line,"gate=ready "));
     assert(!fgets(line,sizeof line,log));
     fclose(log);
-    assert(!unlink("private-account-placeholder") && !chdir("/") && !rmdir(dir));
+    assert(!unlink("private-account-placeholder") && !chdir("..") && !rmdir(dir));
     assert(NRLobbyScene==2 && NRGameScene==0 && NRGameplayLoading==10);
     assert(NRIdleState(false,true,NRNo,NRNo));
     assert(!NRIdleState(false,true,NRUnknown,NRNo));

@@ -88,7 +88,8 @@ static BOOL ReadLive(NRPlayFacts *facts,NSString **snapshot) {
     facts->emptyState=read && NRIdleState(UnityIsKind(state,FindClass("TheBazaar","EmptyState")),
                                           !state,present,initialized);
     facts->replay=UnityIsKind(state,FindClass("TheBazaar","ReplayState"));
-    facts->inRun=UnityIsKind(state,FindClass("TheBazaar","RunAppState")) ||
+    facts->inRun=UnityIsKind(state,FindClass("TheBazaar","StartTournamentSpectateAppState")) ||
+                 UnityIsKind(state,FindClass("TheBazaar","RunAppState")) ||
                  UnityIsKind(state,FindClass("TheBazaar","StartRunAppState"));
     if (snapshot) {
         facts->resume=ResumeFlag(data);

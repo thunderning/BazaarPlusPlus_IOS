@@ -52,9 +52,17 @@ static BOOL SupportedBuild(void) {
     static dispatch_once_t once;
     dispatch_once(&once,^{
         NSDictionary *info=NSBundle.mainBundle.infoDictionary;
-        supported=[info[@"CFBundleVersion"] isEqual:@"13334"] &&
-            [info[@"CFBundleShortVersionString"] isEqual:@"1.0.10"];
+        supported=([info[@"CFBundleVersion"] isEqual:@"13334"] &&
+            [info[@"CFBundleShortVersionString"] isEqual:@"1.0.10"]) ||
+            ([info[@"CFBundleVersion"] isEqual:@"13629"] &&
+             [info[@"CFBundleShortVersionString"] isEqual:@"1.0.14"]);
     });
+    if (BPPDebugLogIsEnabled()) {
+        static dispatch_once_t logged;
+        dispatch_once(&logged, ^{
+            BPPDebugLog(@"replay-build", supported ? @"supported=1" : @"supported=0");
+        });
+    }
     return supported;
 }
 
@@ -87,9 +95,14 @@ static void Reset(void) {
     runID=battleID=nil;
 }
 
+static void AbortCapture(NSString *reason) {
+    if (battleID) BPPDebugLog(@"capture", reason);
+    Reset();
+}
+
 void NRSetRecordingEnabled(BOOL enabled) {
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:RecordReplayPreference];
-    if (!enabled) Reset();
+    if (!enabled) AbortCapture(@"abort=disabled");
 }
 
 static BOOL CanRecord(void) {
@@ -107,26 +120,31 @@ static BOOL RunExists(sqlite3 *db, NSString *run) {
 static void SavePayload(NSArray<NSData *> *parts,NSDictionary *summary) {
     NSString *run=runID,*battle=battleID;
     Reset();
-    if (parts.count!=3 || !summary || !run || !battle) return;
+    if (parts.count!=3 || !summary || !run || !battle) { BPPDebugLog(@"capture", @"abort=encode"); return; }
     dispatch_async(BPPHistoryQueue(),^{
         sqlite3 *db=BPPHistoryDatabase();
-        if (!RunExists(db,run)) return;
+        if (!RunExists(db,run)) { BPPDebugLog(@"capture", @"abort=missing-run"); return; }
         NSFileManager *files=NSFileManager.defaultManager;
         NSString *path=Path(run,battle,@".mpack.gz");
-        if (!path) return;
+        if (!path) { BPPDebugLog(@"capture", @"abort=path"); return; }
         NSURL *folder=[NSURL fileURLWithPath:path.stringByDeletingLastPathComponent];
         if (![files createDirectoryAtURL:folder withIntermediateDirectories:YES
             attributes:@{NSFileProtectionKey:NSFileProtectionComplete} error:nil] ||
-            ![folder setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil]) return;
+            ![folder setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil]) {
+            BPPDebugLog(@"capture", @"abort=folder");
+            return;
+        }
         NSData *meta=[NSJSONSerialization dataWithJSONObject:@{@"summary":summary} options:0 error:nil];
-        if (!meta.length || meta.length>65536) return;
+        if (!meta.length || meta.length>65536) { BPPDebugLog(@"capture", @"abort=metadata"); return; }
         NRParts payload={{meta.bytes},{(uint32_t)meta.length}};
         for (int i=0;i<3;i++) {
             payload.data[i+1]=parts[i].bytes;
             payload.size[i+1]=(uint32_t)parts[i].length;
         }
         size_t size=0;
-        if (NRSave(path.fileSystemRepresentation,battle.UTF8String,&payload,&size)) NRPrune(db);
+        BOOL saved=NRSave(path.fileSystemRepresentation,battle.UTF8String,&payload,&size);
+        BPPDebugLog(@"capture", saved ? @"saved=1" : @"abort=write");
+        if (saved) NRPrune(db);
     });
 }
 
@@ -150,7 +168,11 @@ void NRBaseline(GameFrameSnapshot *f) {
 
 void NRBegin(NSString *run,NSString *bid,GameFrameSnapshot *f) {
     if (!CanRecord() || !UUID(run) || !UUID(bid)) return;
-    if (battleID || !baseline || f.now-baseline>15) { Reset(); return; }
+    if (battleID || !baseline || f.now-baseline>15) {
+        BPPDebugLog(@"capture", battleID ? @"abort=busy" : @"abort=baseline");
+        Reset();
+        return;
+    }
     runID=run;
     battleID=bid;
     start=Now();
@@ -174,19 +196,19 @@ void NRObserve(GameFrameSnapshot *f,BOOL interrupted) {
     observedFrame=f;
     NRMenuObserve(&menuSamples,f.now,LobbyForRebuild() && NRSceneLoaded(NRLobbyScene)==NRYes);
     if (!CanRecord() || interrupted || !f.inGameScene || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
-        if (board) Reset();
+        if (board) AbortCapture(interrupted ? @"abort=interrupted" : @"abort=inactive");
         return;
     }
     if (!battleID) {
         if (baseline && f.now-baseline>15) Reset();
         return;
     }
-    if (Now()-start>300 || (rewardAt && Now()-rewardAt>2)) { Reset(); return; }
+    if (Now()-start>300 || (rewardAt && Now()-rewardAt>2)) { AbortCapture(@"abort=timeout"); return; }
     if (f.changing) return;
     @try {
         BOOL known=NO;
         Object *b=BPPCombatBoard(f.now), *s=NRBoardSim(b,&known);
-        if (!known || b!=unity.gchandle_get_target(board)) { Reset(); return; }
+        if (!known || b!=unity.gchandle_get_target(board)) { AbortCapture(@"abort=board"); return; }
         if (!f.isReplay && UnityIsKind(f.appState,FindClass("TheBazaar","PVPCombatState")) && !sequence) {
             if (!replaced && s && (!sim || s!=unity.gchandle_get_target(sim))) {
                 Release(&sim);
@@ -194,45 +216,45 @@ void NRObserve(GameFrameSnapshot *f,BOOL interrupted) {
                 replaced=sim!=0;
             }
             if (!replaced || s==unity.gchandle_get_target(sim)) return;
-            Reset();
+            AbortCapture(@"abort=simulation");
             return;
         }
 
         BOOL playing=YES,pvp=NO;
         if (!f.isReplay || !replaced || s!=unity.gchandle_get_target(sim) ||
             !UnityFieldBool(f.appState,"<IsReplaying>k__BackingField",&playing) || playing ||
-            !UnityFieldBool(f.appState,"_wasPVPCombat",&pvp) || !pvp) { Reset(); return; }
+            !UnityFieldBool(f.appState,"_wasPVPCombat",&pvp) || !pvp) { AbortCapture(@"abort=not-pvp-reward"); return; }
 
         if (!rewardAt) rewardAt=Now();
         Object *seq=UnityFieldObject(f.appState,"_sequence");
         Object *latest=NRLatest();
         // The processor and reward UI must refer to this exact combat.
         if (!sequence && (!seq || !latest) && Now()-rewardAt<1) return;
-        if (!seq || seq!=latest || NRCombat(seq)!=s) { Reset(); return; }
+        if (!seq || seq!=latest || NRCombat(seq)!=s) { AbortCapture(@"abort=sequence"); return; }
         Object *messages[]={UnityFieldObject(seq,"SpawnMessage"), UnityFieldObject(seq,"CombatMessage"),
             UnityFieldObject(seq,"DespawnMessage")};
         if (!sequence) {
             sequence=unity.gchandle_new(seq,false);
             for (int i=0;i<3;i++) segments[i]=unity.gchandle_new(messages[i],false);
-            if (!sequence || !segments[0] || !segments[1] || !segments[2]) Reset();
+            if (!sequence || !segments[0] || !segments[1] || !segments[2]) AbortCapture(@"abort=handles");
             return;
         }
-        if (unity.gchandle_get_target(sequence)!=seq) { Reset(); return; }
+        if (unity.gchandle_get_target(sequence)!=seq) { AbortCapture(@"abort=sequence-changed"); return; }
         for (int i=0;i<3;i++) {
-            if (unity.gchandle_get_target(segments[i])!=messages[i]) { Reset(); return; }
+            if (unity.gchandle_get_target(segments[i])!=messages[i]) { AbortCapture(@"abort=segment-changed"); return; }
         }
         NSDictionary *summary=nil;
         NSString *reason=nil;
         NSArray *parts=NREncode(seq,&summary,&reason);
         SavePayload(parts,summary);
-    } @catch (__unused NSException *e) { Reset(); }
+    } @catch (__unused NSException *e) { AbortCapture(@"abort=exception"); }
 }
 
 static NSString *DenialText(NRDenial reason) {
     if (reason==NRAllowed) return @"";
     if (reason==NRInRun || reason==NRNotMenu || reason==NRReplay) return @"请先返回主菜单大厅";
     if (reason==NRInvalidRow) return @"暂无回放素材";
-    if (reason==NRVersion) return @"当前版本不适配 · 仅支持 1.0.10 (13334)";
+    if (reason==NRVersion) return @"当前版本不适配 · 仅支持 1.0.10 (13334) / 1.0.14 (13629)";
     return [NSString stringWithUTF8String:NRDenialMessage(reason)] ?: @"";
 }
 
@@ -315,6 +337,7 @@ static void UpdateFallback(void) {
 
 static void Advance(NRPhase next) {
     StageTime(@"完成");
+    BPPDebugLog(@"playback", Stage(next));
     NRMove(&playback,next,Now());
     watch=(NRPlaybackWatch){0};
     UpdateFallback();
@@ -324,6 +347,7 @@ static void StopPlayback(NSString *error) {
     playError=error ? [NSString stringWithFormat:@"%@ · %@",Stage(playback.phase),error] : nil;
     StageTime(error ?: @"退出");
     if (!NRStop(&playback,Now())) return;
+    BPPDebugLog(@"playback", error ? @"returning error=1" : @"returning error=0");
     returned=(NRMenuSamples){0};
     [overlay removeFromSuperview];
     overlay=nil;
@@ -357,11 +381,13 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
             if (stable) StageTime(@"大厅稳定");
             BOOL timeout=NRExpired(&playback,now);
             if (NRRecover(&playback,now,stable)) {
+                BPPDebugLog(@"playback", @"idle");
                 NSMutableDictionary *position=[focus mutableCopy];
                 if (playError) position[@"message"]=playError;
                 [[CoreWebHost sharedHost] openHistoryAfterReplay:position];
                 focus=nil;
             } else if (timeout) {
+                BPPDebugLog(@"playback", @"return-timeout");
                 Note(@"返回大厅超时，请重启游戏");
                 for (UIWindowScene *scene in UIApplication.sharedApplication.connectedScenes) {
                     if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState!=UISceneActivationStateForegroundActive) continue;
@@ -445,8 +471,9 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
     attempt=begin;
     timings=[NSMutableArray array];
     [timings addObject:[NSString stringWithFormat:@"门控 %@ms",MS(begin)]];
+    BPPDebugLog(@"playback", Stage(playback.phase));
     Note(@"门控通过");
-    Reset();
+    AbortCapture(@"abort=playback");
     reply(@{@"started":@YES},nil);
     [[CoreWebHost sharedHost] closeAll];
     recordedFrames=0;
@@ -461,7 +488,17 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
             NSString *why=nil;
             double decode=Now();
             NSDictionary *decoded=NRDecodeSequence(parts,expected,YES,&why,&sequence);
-            if (!decoded) { StopPlayback(why ?: @"解码失败"); return; }
+            if (!decoded) {
+                // Classify codec failures without forwarding diagnostic strings or payloads.
+                if (BPPDebugLogIsEnabled()) {
+                    NSString *code = [why containsString:@"超时"] ? @"timeout" :
+                        [why containsString:@"不一致"] ? @"mismatch" :
+                        [why containsString:@"解码"] ? @"deserialize" : @"validation";
+                    BPPDebugLog(@"decode", code);
+                }
+                StopPlayback(why ?: @"解码失败");
+                return;
+            }
             recordedFrames=[decoded[@"帧"] unsignedIntValue];
             [timings addObject:[NSString stringWithFormat:@"解码 %@ms",MS(decode)]];
             Note(timings.lastObject);

@@ -41,6 +41,8 @@ NSString *BPPHistoryGuid(const uint8_t *bytes);
 - (void)noteGhostRateLimitAt:(NSInteger)now retryAfter:(NSInteger)seconds;
 - (NSURLRequest *)ghostSessionRequest:(NSString *)ticket gameToken:(NSString *)token
                              platform:(NSString *)platform flavor:(NSString *)flavor;
+- (NSURLRequest *)ghostSessionRequest:(NSString *)ticket gameToken:(NSString *)token
+                             platform:(NSString *)platform flavor:(NSString *)flavor authProvider:(NSString *)authProvider;
 - (BOOL)acceptGhostSession:(NSString *)ticket response:(NSDictionary *)response at:(NSInteger)now;
 - (BOOL)hasSession;
 - (NSString *)beginLogin;

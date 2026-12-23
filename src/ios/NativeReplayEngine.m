@@ -261,7 +261,9 @@ static BOOL ToggleBoard(Object *board,bool show) {
     if (show && (Flag(board,"get_IsRecapViewOpen") || Get(controller,"get_ShownBack") ||
                  Get(controller,"get_ShownReplay")))
         return Suppress(board,show);
-    return Invoke(board,"ShowReplayAndRecapButtons",2,(void *[]){&show,&deactivate}) && Suppress(board,show);
+    if (Method(ClassOf(board),"ShowReplayAndRecapButtons",2))
+        return Invoke(board,"ShowReplayAndRecapButtons",2,(void *[]){&show,&deactivate}) && Suppress(board,show);
+    return Invoke(controller,show ? "Show" : "Disappear",0,NULL) && Suppress(board,show);
 }
 
 static Object *CollectionItem(Object *list,int index) {
@@ -533,7 +535,13 @@ static BOOL Restore(void) {
     if ([[[recordedOpening objectForKey:@"player"] objectForKey:@"attributes"] count]) {
         for (NSValue *v in Components(FindClass("TheBazaar.UI.Components","PrestigeBarController")))
             Invoke(v.pointerValue,"ImmediateUpdate",0,NULL);
-        for (NSValue *v in Components(GAME("BankToyController"))) Invoke(v.pointerValue,"UpdateUI",0,NULL);
+        Object *run=UnityStaticGetter(DATA,"get_Run");
+        for (NSValue *v in Components(GAME("BankToyController"))) {
+            Object *toy=v.pointerValue;
+            if (Method(ClassOf(toy),"RefreshFromRun",1)) {
+                if (run) Invoke(toy,"RefreshFromRun",1,(void *[]){run});
+            } else Invoke(toy,"UpdateUI",0,NULL);
+        }
     }
     for (int i=count-1;i>=0;i--) {
         Object *e=CollectionItem(events,i);

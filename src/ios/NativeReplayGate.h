@@ -6,7 +6,7 @@ void NRMenuObserve(NRMenuSamples *samples,double now,bool idle);
 bool NRMenuStable(const NRMenuSamples *samples,double now);
 
 typedef enum { NRUnknown, NRNo, NRYes } NRFlag;
-// 13334 SceneID.HeroSelectScene and SceneID.MainMenuScene are aliases.
+// 13334 and 13629 SceneID.HeroSelectScene and SceneID.MainMenuScene are aliases.
 enum { NRGameScene=0, NRLobbyScene=2, NRGameplayLoading=10 };
 bool NRIdleState(bool empty,bool nullState,NRFlag handler,NRFlag initialized);
 typedef struct {

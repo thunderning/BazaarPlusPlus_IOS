@@ -36,7 +36,7 @@ NRDenial NRPlayRejection(NRPlayFacts f) {
 
 
 static const struct { const char *code,*message; } denials[]={
-    [NRVersion]={"version","仅支持 1.0.10 (13334)"},
+    [NRVersion]={"version","仅支持 1.0.10 (13334) / 1.0.14 (13629)"},
     [NRInvalidRow]={"row","场次无效或本机回放文件缺失"},
     [NRBusy]={"busy","正在校验，请稍后重试"},
     [NRStale]={"frame","未取得最新前台游戏画面"},
