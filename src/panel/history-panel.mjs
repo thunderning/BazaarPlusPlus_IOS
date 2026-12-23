@@ -710,11 +710,15 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   }
 
   function rankText(value, source) {
-    if (!value || !source || (source === "rankResponse" ? value.source !== source ||
-        !bounded(value.season, 1, 9999) : value.rankSource !== source) ||
-        !tiers.has(value.rank) || !bounded(value.division, 0, 5) ||
-        !bounded(value.rating, 1, 9999)) return "";
-    return tiers.get(value.rank) + (value.division ? " " + value.division : "") + " · 评分 " + value.rating;
+    if (!value || !source || !tiers.has(value.rank) || !bounded(value.division, 0, 5)) return "";
+    const rated = bounded(value.rating, 1, 9999);
+    if (source === "rankResponse") {
+      const legacy = value.source === "rankResponse" && bounded(value.season, 1, 9999) && rated;
+      const sdk = value.source === "sdk" && (value.rank !== "Legendary" || rated);
+      if (!legacy && !sdk) return "";
+    } else if (value.rankSource !== source || !rated) return "";
+    return tiers.get(value.rank) + (value.division ? " " + value.division : "") +
+      (rated ? " · 评分 " + value.rating : "");
   }
 
   function rankBadge(value, source) {

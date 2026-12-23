@@ -318,30 +318,37 @@ static NSDictionary *RankSnapshot(void) {
     Object *session = AccountSession();
     Object *rating = Get(session, "get_RatingRanking");
     Object *standing = Get(session, "get_RankStanding") ?: Get(rating, "get_Standing");
-    if (standing && rating) {
+    if (standing) {
         Object *rank = Get(standing, "get_Rank");
         NSString *name = UnityIsKind(rank, FindClass("Bazaar", "Rank")) ? UnityEnumName(rank) : nil;
-        NSNumber *division = UnityBoxedInt(Get(Get(standing, "get_Progress"), "get_Division"));
+        BOOL legendary = [name isEqual:@"Legendary"];
+        Object *progress = Get(standing, "get_Progress");
+        NSNumber *division = legendary && !progress ? @0 : UnityBoxedInt(Get(progress, "get_Division"));
         NSNumber *score = UnityBoxedInt(Get(rating, "get_Score"));
+        BOOL rated = score.intValue >= 1 && score.intValue <= 9999;
         if (name && [@[@"Bronze",@"Silver",@"Gold",@"Diamond",@"Legendary"] containsObject:name] &&
-            division && division.intValue >= 0 && division.intValue <= 5 && score.intValue > 0 && score.intValue <= 9999)
-            return @{@"rank":name, @"division":division, @"rating":score, @"source":@"sdk"};
+            division && division.intValue >= 0 && division.intValue <= 5 && (!legendary || rated)) {
+            NSMutableDictionary *result = [@{@"rank":name, @"division":division, @"source":@"sdk"} mutableCopy];
+            if (rated) result[@"rating"] = score;
+            return [result copy];
+        }
     }
     Object *cache = UnityStaticFieldObject(FindClass("TheBazaar", "ClientCache"), "Rank");
     if (!UnityUnboxBool(Get(cache, "get_HasData")) || UnityUnboxBool(Get(cache, "get_IsDirty"))) return nil;
     return BPPHistoryRank(Get(cache, "get_Value"));
 }
 
-// Only a changed rating in the same season is evidence of a refresh. Never turn
-// an unchanged (possibly stale) cache into a zero delta.
+// Compare changed ratings from one source. Only legacy responses carry a season.
 static NSDictionary *WithRefreshedRank(NSDictionary *summary) {
     NSDictionary *before = summary[@"firstRank"];
     if (![summary[@"mode"] isEqual:@"Ranked"] || ![before isKindOfClass:NSDictionary.class] ||
-        ![before[@"source"] isEqual:@"rankResponse"] ||
-        !before[@"rating"] || !before[@"season"]) return nil;
+        !before[@"rating"]) return nil;
+    BOOL sdk = [before[@"source"] isEqual:@"sdk"];
+    if (!sdk && (![before[@"source"] isEqual:@"rankResponse"] || !before[@"season"])) return nil;
     NSDictionary *after = RankSnapshot();
-    if (![before[@"season"] isEqual:after[@"season"]] || !after[@"rating"] ||
-        [before[@"rating"] isEqual:after[@"rating"]]) return nil;
+    if (![before[@"source"] isEqual:after[@"source"]] ||
+        (!sdk && ![before[@"season"] isEqual:after[@"season"]]) ||
+        !after[@"rating"] || [before[@"rating"] isEqual:after[@"rating"]]) return nil;
     NSMutableDictionary *result = [summary mutableCopy];
     result[@"endRank"] = after;
     result[@"ratingDelta"] = @([after[@"rating"] longLongValue] - [before[@"rating"] longLongValue]);

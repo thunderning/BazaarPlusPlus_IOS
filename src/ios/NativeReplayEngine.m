@@ -261,10 +261,9 @@ static BOOL ToggleBoard(Object *board,bool show) {
     if (show && (Flag(board,"get_IsRecapViewOpen") || Get(controller,"get_ShownBack") ||
                  Get(controller,"get_ShownReplay")))
         return Suppress(board,show);
-    const char *transition=show ? "Show" : "Disappear";
-    if (controller && Method(ClassOf(controller),transition,0))
-        return Invoke(controller,transition,0,NULL) && Suppress(board,show);
-    return Invoke(board,"ShowReplayAndRecapButtons",2,(void *[]){&show,&deactivate}) && Suppress(board,show);
+    if (Method(ClassOf(board),"ShowReplayAndRecapButtons",2))
+        return Invoke(board,"ShowReplayAndRecapButtons",2,(void *[]){&show,&deactivate}) && Suppress(board,show);
+    return Invoke(controller,show ? "Show" : "Disappear",0,NULL) && Suppress(board,show);
 }
 
 static Object *CollectionItem(Object *list,int index) {
