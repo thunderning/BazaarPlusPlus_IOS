@@ -307,17 +307,24 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
 }
 - (NSURLRequest *)ghostSessionRequest:(NSString *)ticket gameToken:(NSString *)token
                              platform:(NSString *)platform flavor:(NSString *)flavor {
+    return [self ghostSessionRequest:ticket gameToken:token platform:platform flavor:flavor authProvider:nil];
+}
+- (NSURLRequest *)ghostSessionRequest:(NSString *)ticket gameToken:(NSString *)token
+                             platform:(NSString *)platform flavor:(NSString *)flavor authProvider:(NSString *)authProvider {
     NSString *account = [_session objectForKey:@"account"];
     NSString *cleanToken = Trimmed(token), *cleanPlatform = Trimmed(platform), *cleanFlavor = Trimmed(flavor);
+    BOOL sdk = [authProvider isEqual:@"sdk"];
     if (![_pull isEqual:ticket] || !Identifier(account) || !SafeGameToken(cleanToken) ||
-        !SafeHeaderToken(cleanPlatform) || !SafeHeaderToken(cleanFlavor)) return nil;
+        (!sdk && (authProvider || !SafeHeaderToken(cleanPlatform) || !SafeHeaderToken(cleanFlavor)))) return nil;
     NSMutableURLRequest *request = V6Request(@"/ghost-battles/session");
     request.HTTPMethod = @"POST";
     request.timeoutInterval = 15;
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
     [request setValue:@"BazaarPlusPlus-iOS/1" forHTTPHeaderField:@"User-Agent"];
-    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:sdk ? @{
+        @"game_token": cleanToken, @"game_account_id": account, @"auth_provider": @"sdk"
+    } : @{
         @"game_token": cleanToken, @"game_account_id": account,
         @"platform": cleanPlatform, @"flavor": cleanFlavor,
     } options:0 error:NULL];

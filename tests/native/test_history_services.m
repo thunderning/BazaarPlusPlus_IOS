@@ -61,6 +61,16 @@ static void checkLive(NSString *path, NSArray *rows) {
     NSDictionary *status = @{@"action":@"services"};
     [live updateAccount:@"invalid?"];
     assert(![live hasSession] && ![live markBazaarDbLinked]);
+    assert(![live beginPullAt:1]);
+    [live updateAccount:@"123456"];
+    NSString *sdkPull = [live beginPullAt:1];
+    assert(![live ghostSessionRequest:sdkPull gameToken:@"bad\ntoken" platform:nil flavor:nil authProvider:@"sdk"]);
+    NSURLRequest *sdk = [live ghostSessionRequest:sdkPull gameToken:@" tok " platform:nil flavor:nil authProvider:@"sdk"];
+    assert([sdk.HTTPMethod isEqual:@"POST"]);
+    assert(([[NSJSONSerialization JSONObjectWithData:sdk.HTTPBody options:0 error:NULL]
+        isEqual:@{@"game_account_id":@"123456",@"game_token":@"tok",@"auth_provider":@"sdk"}]));
+    [live updateAccount:@"invalid?"];
+    assert(![live ghostSessionRequest:sdkPull gameToken:@"tok" platform:nil flavor:nil authProvider:@"sdk"]);
     [live updateAccount:account];
     assert(![live beginBazaarDbLink] && ![live markBazaarDbLinked]);
     assert(![live bazaarDbRedeemRequestWithCode:@"X" account:account]);

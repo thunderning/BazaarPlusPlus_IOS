@@ -70,7 +70,7 @@ typedef struct {
     ClassInfo *stream,*bytes;
 } Codec;
 
-// 13334 only. M60683 derives Options from Standard with compression 2 and
+// On 13334, M60683 derives Options from Standard with compression 2 and
 // minimum length 1024. M29516 reaches the same class initializer as the native
 // export, but runtime_invoke gives Call an exception channel. Never invoke the
 // .cctor directly, initialize other game classes or relax UnityRuntime's guard.
@@ -121,7 +121,7 @@ static BOOL Resolve(Codec *c,NSString **why) {
     if (!unity.class_is_valuetype(token)) return NO;
     c->none=Call(Exact(token,"get_None",YES,token,0,NULL),NULL,NULL,NULL);
     if (!Is(c->none,token)) return NO;
-    *why=@"13334 序列化签名 M130208 / M130212 或构造器不匹配";
+    *why=@"序列化签名或构造器不匹配";
     if (!SYS("Byte")) return NO;
     Object *array=unity.array_new(SYS("Byte"),0);
     if (!array) return NO;

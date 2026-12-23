@@ -52,8 +52,10 @@ static BOOL SupportedBuild(void) {
     static dispatch_once_t once;
     dispatch_once(&once,^{
         NSDictionary *info=NSBundle.mainBundle.infoDictionary;
-        supported=[info[@"CFBundleVersion"] isEqual:@"13334"] &&
-            [info[@"CFBundleShortVersionString"] isEqual:@"1.0.10"];
+        supported=([info[@"CFBundleVersion"] isEqual:@"13334"] &&
+            [info[@"CFBundleShortVersionString"] isEqual:@"1.0.10"]) ||
+            ([info[@"CFBundleVersion"] isEqual:@"13629"] &&
+             [info[@"CFBundleShortVersionString"] isEqual:@"1.0.14"]);
     });
     return supported;
 }
@@ -232,7 +234,7 @@ static NSString *DenialText(NRDenial reason) {
     if (reason==NRAllowed) return @"";
     if (reason==NRInRun || reason==NRNotMenu || reason==NRReplay) return @"请先返回主菜单大厅";
     if (reason==NRInvalidRow) return @"暂无回放素材";
-    if (reason==NRVersion) return @"当前版本不适配 · 仅支持 1.0.10 (13334)";
+    if (reason==NRVersion) return @"当前版本不适配 · 仅支持 1.0.10 (13334) / 1.0.14 (13629)";
     return [NSString stringWithUTF8String:NRDenialMessage(reason)] ?: @"";
 }
 

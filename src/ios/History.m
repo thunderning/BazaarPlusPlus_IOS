@@ -139,7 +139,7 @@ static void RunGhostSessionAndQuery(BPPHistoryServices *services, NSString *tick
     NSInteger now = (NSInteger)NSDate.date.timeIntervalSince1970;
     if (![services isPullActive:ticket]) return;
     NSURLRequest *sessionReq = auth ? [services ghostSessionRequest:ticket
-        gameToken:auth[@"token"] platform:auth[@"platform"] flavor:auth[@"flavor"]] : nil;
+        gameToken:auth[@"token"] platform:auth[@"platform"] flavor:auth[@"flavor"] authProvider:auth[@"provider"]] : nil;
     if (!sessionReq) {
         [services finishPull:ticket response:nil at:now];
         return;
@@ -290,7 +290,7 @@ static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame) {
         BPPHistoryMetadata(hero.UTF8String, UnityEnumName(Get(sim, "get_Hero")).UTF8String)) {
         NSString *name = UnityManagedString(Get(sim, "get_Name"));
         if (name.length) row[@"name"] = name;
-        NSDictionary *rank = BPPHistoryOpponentRank(Get(sim,"get_Rank"),Get(sim,"get_Division"),Get(sim,"get_Rating"));
+        NSDictionary *rank = BPPHistoryOpponentRank(Get(sim,"get_Rank"),Get(sim,"get_Division") ?: UnityFieldObject(sim,"<Division>k__BackingField"),Get(sim,"get_Rating"));
         if (rank) [row addEntriesFromDictionary:rank];
         row[@"level"] = Counter(sim, "get_Level");
         row[@"prestige"] = Counter(sim, "get_Prestige");
@@ -299,7 +299,34 @@ static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame) {
     return row.count ? [row copy] : nil;
 }
 
+static Object *HistoryService(const char *space, const char *name) {
+    ClassInfo *type = FindClass(space, name);
+    if (!type) return NULL;
+    Object *map = UnityStaticFieldObject(FindClass("TheBazaar.AppFramework", "Services"), "_serviceMap");
+    Object *key = map ? unity.type_get_object(unity.class_get_type(type)) : NULL;
+    Object *value = NULL;
+    if (key) Call(Method(unity.object_get_class(map), "TryGetValue", 2), map,
+                  (void *[]){key, &value}, NULL);
+    return UnityIsKind(value, type) ? value : NULL;
+}
+
+static Object *AccountSession(void) {
+    return HistoryService("TheBazaar.Auth", "AccountSessionCoordinator");
+}
+
 static NSDictionary *RankSnapshot(void) {
+    Object *session = AccountSession();
+    Object *rating = Get(session, "get_RatingRanking");
+    Object *standing = Get(session, "get_RankStanding") ?: Get(rating, "get_Standing");
+    if (standing && rating) {
+        Object *rank = Get(standing, "get_Rank");
+        NSString *name = UnityIsKind(rank, FindClass("Bazaar", "Rank")) ? UnityEnumName(rank) : nil;
+        NSNumber *division = UnityBoxedInt(Get(Get(standing, "get_Progress"), "get_Division"));
+        NSNumber *score = UnityBoxedInt(Get(rating, "get_Score"));
+        if (name && [@[@"Bronze",@"Silver",@"Gold",@"Diamond",@"Legendary"] containsObject:name] &&
+            division && division.intValue >= 0 && division.intValue <= 5 && score.intValue > 0 && score.intValue <= 9999)
+            return @{@"rank":name, @"division":division, @"rating":score, @"source":@"sdk"};
+    }
     Object *cache = UnityStaticFieldObject(FindClass("TheBazaar", "ClientCache"), "Rank");
     if (!UnityUnboxBool(Get(cache, "get_HasData")) || UnityUnboxBool(Get(cache, "get_IsDirty"))) return nil;
     return BPPHistoryRank(Get(cache, "get_Value"));
@@ -701,7 +728,13 @@ static NSString *LiveAccount(void) {
     if (![NSThread isMainThread] || !BindUnity() || !unity.class_is_inited ||
         !unity.field_get_value_object || !unity.class_value_size || !unity.object_unbox) return nil;
     NSString *account = nil;
+    Object *identifier = Get(AccountSession(), "get_AccountId");
+    if (UnityIsClass(identifier, "Int64")) {
+        int64_t value = *(const int64_t *)unity.object_unbox(identifier);
+        if (value > 0) return [NSString stringWithFormat:@"%lld", (long long)value];
+    }
     ReadProfile(nil,&account);
+    if ([account isEqual:@"00000000-0000-0000-0000-000000000000"]) return nil;
     return account;
 }
 
@@ -724,6 +757,8 @@ static NSString *ManagedAuthFlavor(Object *value) {
 
 static NSDictionary *LiveGameAuth(void) {
     if (![NSThread isMainThread] || !BindUnity()) return nil;
+    NSString *sdkToken = TrimmedAuthText(UnityManagedString(Get(AccountSession(), "get_AccessToken")));
+    if (sdkToken) return @{@"token":sdkToken, @"provider":@"sdk"};
     Object *inst = UnityStaticGetter(FindClass("TheBazaar", "GameInstance"), "get_Instance");
     if (!inst) return nil;
     Object *provider = Get(inst, "get_AccessTokenProvider")
@@ -750,6 +785,11 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         BPPHistorySyncAccount();
     if (NativeReplayPlaybackActive()) {
         NRPlaybackTick(frame);
+        return;
+    }
+    if (UnityIsKind(frame.appState, FindClass("TheBazaar", "StartTournamentSpectateAppState")) ||
+        UnityUnboxBool(Get(HistoryService("Networking", "TournamentSpectatorService"), "get_IsSpectating"))) {
+        NRObserve(frame, YES);
         return;
     }
     RecordHistory(frame);

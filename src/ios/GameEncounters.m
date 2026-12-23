@@ -467,7 +467,22 @@ static Object *PassiveEffect(Object *controller) {
     if (!controller) return NULL;
     ClassInfo *controllerType = FindClass("TheBazaar.UI.Tooltips", "CardTooltipController");
     if (!UnityIsKind(controller, controllerType)) return NULL;
-    return Field(controller, "passiveEffectText");
+    if (BoxedTrue(Get(controller, "get_IsLegendTrayOnlyMode"))) return NULL;
+    Object *card = Get(controller, "get_CurrentCard") ?: Get(Get(controller, "get_CurrentTooltipData"), "get_CardInstance");
+    if ([EnumName(Get(card, "get_Type")) isEqual:@"SocketEffect"]) return NULL;
+    Object *legacy = Field(controller, "passiveEffectText");
+    if (legacy) return legacy;
+    Object *array = Field(controller, "passiveEffectObjects");
+    if (!array || unity.class_get_rank(unity.object_get_class(array)) != 1) return NULL;
+    Object *const *slots = (void *)((uint8_t *)array + unity.array_object_header_size());
+    Object *last = NULL;
+    for (uint32_t i = unity.array_length(array); i; --i) {
+        Object *slot = slots[i - 1];
+        if (!slot) continue;
+        if (!last) last = slot;
+        if (ManagedString(Get(Field(slot, "textObject"), "get_text")).length) return slot;
+    }
+    return last; // Only level rewards can write without native text.
 }
 
 static Object *PassiveText(Object *effect) {
@@ -519,8 +534,7 @@ static void RestoreLevelRewardStrip(Object *controller, NSInteger previousIndex)
     SetProperty(strip, "SetSiblingIndex", &index);
 }
 
-static BOOL WriteText(Object *controller, NSString *text) {
-    Object *effect = PassiveEffect(controller);
+static BOOL WriteText(Object *controller, Object *effect, NSString *text) {
     if (!effect) return NO;
     ClassInfo *type = unity.object_get_class(effect);
     void *args[] = {unity.string_new(text.UTF8String)};
@@ -2342,6 +2356,9 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) BOOL waiting;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL level;
+@property(nonatomic) uintptr_t passiveSlot;
+@property(nonatomic) BOOL slotVisible;
+@property(nonatomic) BOOL questBorder;
 @property(nonatomic) BOOL passiveVisible;
 @property(nonatomic) BOOL dividerVisible;
 @property(nonatomic) NSInteger stripIndex;
@@ -2740,21 +2757,33 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     }
 }
 
+- (void)restoreSlot:(Object *)effect state:(TooltipPresentation *)state {
+    bool visible = state.slotVisible, border = state.questBorder;
+    SetProperty(effect, "SetVisible", &visible);
+    SetProperty(effect, "ShowQuestBorder", &border);
+}
+
 - (void)restoreText:(TooltipPresentation *)state {
     if (!state.rendered) return;
     Object *controller = unity.gchandle_get_target(state.controller);
-    Object *label = PassiveText(PassiveEffect(controller));
+    Object *effect = PassiveEffect(controller);
+    if (!effect || (uintptr_t)effect != state.passiveSlot) return;
+    Object *label = PassiveText(effect);
     BOOL ownsText = [ManagedString(Get(label, "get_text")) isEqual:state.rendered];
-    if (state.level) {
+    if (state.level && ownsText) {
         RestoreLevelRewardStrip(controller, state.stripIndex);
-        if (ownsText) SetLevelVisibility(controller, state.passiveVisible, state.dividerVisible);
+        SetLevelVisibility(controller, state.passiveVisible, state.dividerVisible);
     }
-    if (ownsText) WriteText(controller, state.original);
+    if (ownsText) {
+        WriteText(controller, effect, state.original);
+        if (state.level) [self restoreSlot:effect state:state];
+    }
 }
 
 - (void)keepRenderedText:(TooltipPresentation *)state on:(Object *)controller {
     if (!state.rendered.length) return;
     Object *effect = PassiveEffect(controller);
+    if (!effect || (uintptr_t)effect != state.passiveSlot) return;
     NSString *text = ManagedString(Get(PassiveText(effect), "get_text"));
     if ([text isEqual:state.rendered] || (text.length && ![text isEqual:state.original])) return;
     SetProperty(effect, "SetText", unity.string_new(state.rendered.UTF8String));
@@ -2803,6 +2832,10 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 - (BOOL)composePreview:(NSString *)preview on:(Object *)controller state:(TooltipPresentation *)state
                   text:(NSString *)original level:(BOOL)level {
     if (!preview.length || preview.length > 8192) return YES;
+    Object *effect = PassiveEffect(controller);
+    if (!effect) return YES;
+    NSString *native = ManagedString(Get(PassiveText(effect), "get_text")) ?: @"";
+    if (!level && (!native.length || ![native isEqual:original])) return NO;
     NSString *formatted = [[preview stringByReplacingOccurrencesOfString:@"<line-height=1.4em>" withString:@"<line-height=1.55em>"]
         stringByReplacingOccurrencesOfString:@"<line-height=1.9em>" withString:@"<line-height=1.85em>"];
     NSString *combined = [NSString stringWithFormat:@"%@<size=85%%><line-height=1.55em>%@</line-height></size>",
@@ -2812,18 +2845,26 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         state.dividerVisible = BoxedTrue(Get(Field(controller, "dividerParent"), "get_activeSelf"));
         ClearLevelQuestRows(controller);
         state.stripIndex = PlaceLevelRewardStrip(controller);
+        Object *visibility = Get(Field(effect, "_uiVisibilityControl"), "IsVisible");
+        state.slotVisible = visibility ? BoxedTrue(visibility) : BoxedTrue(Get(PassiveText(effect), "get_isActiveAndEnabled"));
+        state.questBorder = BoxedTrue(Get(Field(effect, "_questBorderGameObject"), "get_activeSelf"));
+        bool show = true, border = false;
         SetLevelVisibility(controller, YES, YES);
+        SetProperty(effect, "SetVisible", &show);
+        SetProperty(effect, "ShowQuestBorder", &border);
     }
-    if (!WriteText(controller, combined)) {
+    if (!WriteText(controller, effect, combined)) {
         if (level) {
+            [self restoreSlot:effect state:state];
             SetLevelVisibility(controller, state.passiveVisible, state.dividerVisible);
             RestoreLevelRewardStrip(controller, state.stripIndex);
         }
         return NO;
     }
     state.level = level;
-    state.original = original;
-    state.rendered = ManagedString(Get(PassiveText(PassiveEffect(controller)), "get_text")) ?: combined;
+    state.passiveSlot = (uintptr_t)effect;
+    state.original = native;
+    state.rendered = ManagedString(Get(PassiveText(effect), "get_text")) ?: combined;
     return YES;
 }
 
@@ -3166,7 +3207,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             [self presentController:controller state:state ready:NO];
             continue;
         }
-        if (!level && !event && !package) {
+        if (!label || (!level && !event && !package)) {
             [self presentController:controller state:state ready:YES];
             continue;
         }

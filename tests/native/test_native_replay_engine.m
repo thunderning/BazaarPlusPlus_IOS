@@ -167,6 +167,10 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (!strcmp(name,"GetAtSocket")) return placed ? &item : NULL;
     if (!strcmp(name,"TryAddToContainer")) { assert(unlocked && args[0]==&item); placed++; return &done; }
     if (o==&skills && !strcmp(name,"Add")) { assert(args[0]==&skill); added++; }
+    if (o==&controller && (!strcmp(name,"Show") || !strcmp(name,"Disappear"))) {
+        replayShown=!strcmp(name,"Show");
+        if (replayShown) shows++;
+    }
     if (!strcmp(name,"ShowReplayAndRecapButtons")) {
         assert(*(bool *)args[0] != *(bool *)args[1]);
         replayShown=*(bool *)args[0];
