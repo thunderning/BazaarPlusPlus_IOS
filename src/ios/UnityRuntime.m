@@ -5,6 +5,63 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <stdatomic.h>
+
+static NSString *const DebugPreference = @"BPPDiagnosticDebugLog";
+static atomic_bool debugEnabled;
+
+BOOL BPPDebugLogIsEnabled(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        atomic_store(&debugEnabled, [NSUserDefaults.standardUserDefaults boolForKey:DebugPreference]);
+    });
+    return atomic_load(&debugEnabled);
+}
+
+void BPPDebugLogSetEnabled(BOOL enabled) {
+    BPPDebugLogIsEnabled();
+    atomic_store(&debugEnabled, enabled);
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:DebugPreference];
+}
+
+void BPPDebugLog(NSString *tag, NSString *message) {
+    if (!BPPDebugLogIsEnabled()) return;
+    static dispatch_queue_t queue;
+    static NSMutableDictionary<NSString *, NSString *> *last;
+    static NSMutableDictionary<NSString *, NSNumber *> *times;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("bpp.diagnostics", DISPATCH_QUEUE_SERIAL);
+        last = [NSMutableDictionary dictionary];
+        times = [NSMutableDictionary dictionary];
+    });
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    dispatch_async(queue, ^{
+        if (!BPPDebugLogIsEnabled() || ([last[tag] isEqual:message] && now - times[tag].doubleValue < 30)) return;
+        NSString *line = [NSString stringWithFormat:@"%.3f [%@] %@\n", now, tag, message];
+        const size_t limit = 128 * 1024;
+        size_t bytes = [line lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+        if (bytes > limit) return;
+        NSURL *cache = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+        NSURL *url = [cache URLByAppendingPathComponent:@"BPPDebug.log"];
+        if (!url) return;
+        FILE *file = fopen(url.fileSystemRepresentation, "a");
+        if (!file) return;
+        long offset = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+        if (offset < 0) {
+            fclose(file);
+            return;
+        }
+        if ((size_t)offset + bytes > limit) file = freopen(url.fileSystemRepresentation, "w", file);
+        if (!file) return;
+        if (fputs(line.UTF8String, file) >= 0) {
+            last[tag] = message;
+            times[tag] = @(now);
+        }
+        fclose(file);
+    });
+}
+
 UnityApi unity;
 
 static BOOL unityBound;

@@ -67,6 +67,11 @@ typedef struct { UNITY_API(MEMBER) } UnityApi;
 extern UnityApi unity;
 #undef MEMBER
 
+BOOL BPPDebugLogIsEnabled(void);
+void BPPDebugLogSetEnabled(BOOL enabled);
+// Only fixed labels, validated enums, counts and status flags. No user or network content.
+void BPPDebugLog(NSString *tag, NSString *message);
+
 BOOL BindUnity(void);
 ClassInfo *FindClass(const char *space, const char *name);
 ClassInfo *FindClassIn2(const char *ns1, const char *ns2, const char *name);

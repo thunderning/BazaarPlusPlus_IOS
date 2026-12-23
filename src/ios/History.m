@@ -145,6 +145,8 @@ static void RunGhostSessionAndQuery(BPPHistoryServices *services, NSString *tick
         return;
     }
     Fetch(sessionReq, ^(NSInteger status, NSData *data, BOOL failed, NSInteger retryAfter) {
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"ghost-session",
+            [NSString stringWithFormat:@"http=%ld failed=%d", (long)status, failed]);
         NSInteger doneAt = (NSInteger)NSDate.date.timeIntervalSince1970;
         if (![services isPullActive:ticket]) return;
         if (!failed && status == 429) {
@@ -171,6 +173,8 @@ static void RunGhostQuery(BPPHistoryServices *services, NSString *ticket, BOOL u
         return;
     }
     Fetch(queryReq, ^(NSInteger status, NSData *data, BOOL failed, NSInteger retryAfter) {
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"ghost-query",
+            [NSString stringWithFormat:@"http=%ld failed=%d", (long)status, failed]);
         NSInteger doneAt = (NSInteger)NSDate.date.timeIntervalSince1970;
         if (![services isPullActive:ticket]) return;
         if (!failed && status == 200 && data) {
@@ -329,10 +333,13 @@ static NSDictionary *RankSnapshot(void) {
         if (name && [@[@"Bronze",@"Silver",@"Gold",@"Diamond",@"Legendary"] containsObject:name] &&
             division && division.intValue >= 0 && division.intValue <= 5 && (!legendary || rated)) {
             NSMutableDictionary *result = [@{@"rank":name, @"division":division, @"source":@"sdk"} mutableCopy];
+            if (BPPDebugLogIsEnabled()) BPPDebugLog(@"rank",
+                [NSString stringWithFormat:@"source=sdk rank=%@ division=%@ rating=%@", name, division, rated ? score.stringValue : @"none"]);
             if (rated) result[@"rating"] = score;
             return [result copy];
         }
     }
+    if (session) BPPDebugLog(@"rank", @"source=sdk valid=0");
     Object *cache = UnityStaticFieldObject(FindClass("TheBazaar", "ClientCache"), "Rank");
     if (!UnityUnboxBool(Get(cache, "get_HasData")) || UnityUnboxBool(Get(cache, "get_IsDirty"))) return nil;
     return BPPHistoryRank(Get(cache, "get_Value"));
@@ -738,10 +745,14 @@ static NSString *LiveAccount(void) {
     Object *identifier = Get(AccountSession(), "get_AccountId");
     if (UnityIsClass(identifier, "Int64")) {
         int64_t value = *(const int64_t *)unity.object_unbox(identifier);
-        if (value > 0) return [NSString stringWithFormat:@"%lld", (long long)value];
+        if (value > 0) {
+            BPPDebugLog(@"account", @"source=sdk present=1");
+            return [NSString stringWithFormat:@"%lld", (long long)value];
+        }
     }
     ReadProfile(nil,&account);
-    if ([account isEqual:@"00000000-0000-0000-0000-000000000000"]) return nil;
+    if ([account isEqual:@"00000000-0000-0000-0000-000000000000"]) account = nil;
+    BPPDebugLog(@"account", account.length ? @"source=legacy present=1" : @"source=none present=0");
     return account;
 }
 
@@ -794,8 +805,14 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         NRPlaybackTick(frame);
         return;
     }
-    if (UnityIsKind(frame.appState, FindClass("TheBazaar", "StartTournamentSpectateAppState")) ||
-        UnityUnboxBool(Get(HistoryService("Networking", "TournamentSpectatorService"), "get_IsSpectating"))) {
+    static BOOL wasSpectating;
+    BOOL spectating = UnityIsKind(frame.appState, FindClass("TheBazaar", "StartTournamentSpectateAppState")) ||
+        UnityUnboxBool(Get(HistoryService("Networking", "TournamentSpectatorService"), "get_IsSpectating"));
+    if (spectating != wasSpectating) {
+        wasSpectating = spectating;
+        BPPDebugLog(@"spectate", spectating ? @"enter" : @"exit");
+    }
+    if (spectating) {
         NRObserve(frame, YES);
         return;
     }
