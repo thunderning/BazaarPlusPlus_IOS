@@ -558,21 +558,114 @@ static BOOL NeedsSkills(int expected,int actual,unsigned retries,int side) {
     return expected>0 && actual>=0 && actual<expected && !(retries & (1u<<side));
 }
 
-static void ActivateCombat(Object *c,Object *player) {
-    const MethodInfo *activate=Method(ClassOf(c),"ActivateCombatUI",1);
-    if (activate) Call(activate,c,(void *[]){player},NULL);
-    if (!Flag(c,"get_IsHealthBarActive")) Invoke(c,"ActivateHealthBar",0,NULL);
+static GCHandle healthUI[2];
+static double playingSince;
+static unsigned healthProbeMask;
+static void ResetHealthProbes(void) {
+    playingSince=0;
+    healthProbeMask=0;
 }
 
-static void Health(BOOL bind) {
-    Object *ui[2]={0};
+static BOOL NeedsHealthRepair(BOOL barActive,BOOL barParentActive,BOOL statusParentActive) {
+    return !barActive || !barParentActive || !statusParentActive;
+}
+
+static unsigned HealthProbeStep(double playedSeconds,unsigned probedMask) {
+    if (playedSeconds>=0.2 && !(probedMask&1u)) return 1u;
+    if (playedSeconds>=0.8 && !(probedMask&2u)) return 2u;
+    return 0u;
+}
+
+static Object *HealthGO(Object *o) {
+    return !o || UnityIsClass(o,"GameObject") ? o : Get(o,"get_gameObject");
+}
+static BOOL SelfActive(Object *go) { return go && Flag(go,"get_activeSelf"); }
+static BOOL HierActive(Object *go) { return go && Flag(go,"get_activeInHierarchy"); }
+
+typedef struct { Object *bar,*go,*parent,*status; } HealthNodes;
+static HealthNodes HealthOf(Object *c) {
+    Object *bar=FIELD(c,"HealthBar");
+    return (HealthNodes){bar,HealthGO(bar),HealthGO(FIELD(bar,"BarParent")),
+                         HealthGO(FIELD(bar,"StatusNumberParent"))};
+}
+
+static void ShowHealthNode(Object *go) {
+    bool on=true;
+    if (go && !SelfActive(go)) UnitySetArg(go,"SetActive",&on);
+}
+
+static void FillHealth(HealthNodes n,float duration) {
+    bool on=true;
+    ShowHealthNode(n.go);
+    UnitySetArg(n.bar,"ToggleBarParent",&on);
+    UnitySetArg(n.bar,"ToggleStatusNumbers",&on);
+    ShowHealthNode(n.parent);
+    ShowHealthNode(n.status);
+    UnitySetArg(n.bar,"RefillHealthBar",&duration);
+}
+
+static void ActivateCombat(Object *c,Object *player) {
+    Invoke(c,"ActivateCombatUI",1,(void *[]){player});
+    HealthNodes n=HealthOf(c);
+    if (!SelfActive(n.go)) Invoke(c,"ActivateHealthBar",0,NULL);
+    FillHealth(n,1.0f);
+}
+
+static NSString *HiddenAncestor(Object *go) {
+    if (!SelfActive(go) || HierActive(go)) return nil;
+    Object *t=Get(go,"get_transform");
+    for (int i=0;t && i<8;i++) {
+        t=Get(t,"get_parent");
+        Object *a=HealthGO(t);
+        if (a && !SelfActive(a)) return UnityManagedString(Get(a,"get_name"));
+    }
+    return nil;
+}
+
+static NSString *HealthSnapshot(Object *c,NSString *side) {
+    HealthNodes n=HealthOf(c);
+    NSString *a=HiddenAncestor(n.go) ?: HiddenAncestor(n.parent) ?: HiddenAncestor(n.status);
+    return [NSString stringWithFormat:@"%@ ui=%d/%d barGo=%d/%d barParent=%d/%d statusParent=%d/%d %@Anc=%@",
+        side,!!c,HierActive(HealthGO(c)),SelfActive(n.go),HierActive(n.go),
+        SelfActive(n.parent),HierActive(n.parent),SelfActive(n.status),HierActive(n.status),side,a ?: @"-"];
+}
+
+static void LogHealth(NSString *stage,Object **ui,unsigned mask) {
+    if (!BPPDebugLogIsEnabled()) return;
+    float scale;
+    if (!UnityUnboxFloat(UnityStaticGetter(FindClass("UnityEngine","Time"),"get_timeScale"),&scale)) scale=-1;
+    BPPDebugLog(@"replay",[NSString stringWithFormat:@"%@ %@ %@ repairMask=%u timeScale=%g",
+        stage,HealthSnapshot(ui[0],@"p"),HealthSnapshot(ui[1],@"o"),mask,scale]);
+}
+
+static void HealthControllers(Object **ui) {
     for (NSValue *v in Components(FindClass("TheBazaar.UI.Components","BoardUIController"))) {
         Object *c=v.pointerValue;
         NSString *side=UnityEnumName(FIELD(c,"combatantId"));
         int i=[side isEqual:@"Opponent"] ? 1 : 0;
         if (!ui[i] || UnityIsActiveInHierarchy(c)) ui[i]=c;
     }
+}
+
+static void ProbeHealth(unsigned bit) {
+    Object *ui[2]={Target(healthUI[0]),Target(healthUI[1])};
+    unsigned repaired=0;
+    for (int i=0;i<2;i++) {
+        HealthNodes n=HealthOf(ui[i]);
+        // Only a closed local node warrants a refill.
+        if (!n.bar || !NeedsHealthRepair(!n.go || SelfActive(n.go),!n.parent || SelfActive(n.parent),
+                                         !n.status || SelfActive(n.status))) continue;
+        FillHealth(n,0.25f);
+        repaired|=1u<<i;
+    }
+    LogHealth(bit==1u ? @"probe1" : @"probe2",ui,repaired);
+}
+
+static void Health(BOOL bind) {
+    Object *ui[2]={0};
+    HealthControllers(ui);
     bool on=true,off=false;
+    if (!bind) UnitySetArg(UnityStaticGetter(DATA,"get_PlayerExperienceBar"),"ToggleExperienceBarAndText",&off);
     for (int i=0;i<2;i++) {
         Object *c=ui[i],*player=Live(i),*bar=FIELD(c,"HealthBar");
         if (!c || !player) continue;
@@ -586,24 +679,19 @@ static void Health(BOOL bind) {
         } else {
             Invoke(c,"UpdateAllUI",1,(void *[]){player});
             if (!i) Invoke(c,"ShowEmptyPlayerHealthBar",0,NULL);
-            UnitySetArg(bar,"ToggleBarParent",&on);
-            UnitySetArg(bar,"ToggleStatusNumbers",&on);
-            float duration=1;
-            UnitySetArg(bar,"RefillHealthBar",&duration);
         }
     }
     if (!bind) {
-        Object *xp=UnityStaticGetter(DATA,"get_PlayerExperienceBar");
-        UnitySetArg(xp,"ToggleExperienceBarAndText",&off);
         Trigger("TryShowEmptyOpponentHealthBar");
         for (int i=0;i<2;i++) {
             Object *player=Live(i);
+            Drop(&healthUI[i]);
+            if (ui[i]) healthUI[i]=unity.gchandle_new(ui[i],false);
             if (ui[i] && player) ActivateCombat(ui[i],player);
         }
         if (BPPDebugLogIsEnabled()) {
             BPPDebugLog(@"replay",[NSString stringWithFormat:
-                @"present ui=%d/%d active=%d/%d expected=%d/%d proxies=%d/%d retryMask=%u",
-                !!ui[0],!!ui[1],Flag(ui[0],"get_IsHealthBarActive"),Flag(ui[1],"get_IsHealthBarActive"),
+                @"skills expected=%d/%d proxies=%d/%d retryMask=%u",
                 Count(Target(skillLists[0])),Count(Target(skillLists[1])),
                 Count(Get(Skills(0),"GetOrderedSkillProxies")),Count(Get(Skills(1),"GetOrderedSkillProxies")),
                 retriedSkills]);
@@ -614,6 +702,7 @@ static void Health(BOOL bind) {
     UnitySetArg(Get(portrait,"get_gameObject"),"SetActive",&on);
     UnitySetArg(portrait,"ShowCard",&on);
     UnitySetArg(Board(),"ToggleOpponentPortrait",&on);
+    if (!bind) LogHealth(@"present",ui,0);
 }
 
 static BOOL Ready(Object *board) {
@@ -802,6 +891,7 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
                         @"技能展示补初始化失败");
                 return phase;
             }
+            ResetHealthProbes();
             Health(NO);
             REQUIRE(NREngineReplay(),@"调用原生回放失败");
             return NRStarting;
@@ -813,6 +903,15 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
             // The Unity Replay button starts playback directly, without ReplayAgain.
             if (UnityUnboxBool(playing)) {
                 if (phase==NRFinished) REQUIRE(Suppress(board ?: Board(),NO),@"重播控制接管失败");
+                if (phase!=NRPlaying) ResetHealthProbes();
+                else {
+                    if (changed) playingSince=elapsed;
+                    unsigned bit=HealthProbeStep(elapsed-playingSince,healthProbeMask);
+                    if (bit) {
+                        healthProbeMask|=bit;
+                        ProbeHealth(bit);
+                    }
+                }
                 return NRPlaying;
             }
             if (phase==NRPlaying) {
@@ -857,6 +956,8 @@ NSString *NREngineExit(BOOL failed) {
 }
 void NREngineRelease(void) {
     DetachContinue();
+    ResetHealthProbes();
+    Drop(&healthUI[0]); Drop(&healthUI[1]);
     lastPhase=NRIdle; lastCheck=0;
     Drop(&pending); Drop(&manager); Drop(&processor); Drop(&saved); Drop(&previous);
     Drop(&portraitHandle); Drop(&skillLists[0]); Drop(&skillLists[1]);
