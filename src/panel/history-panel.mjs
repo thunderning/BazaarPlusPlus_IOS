@@ -717,7 +717,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       const legacy = value.source === "rankResponse" && bounded(value.season, 1, 9999) && rated;
       const sdk = value.source === "sdk" && (value.rank !== "Legendary" || rated);
       if (!legacy && !sdk) return "";
-    } else if (source !== "simOpponent" || value.rankSource !== source || (value.rank === "Legendary" && !rated)) return "";
+    } else if (source !== "simOpponent" || value.rankSource !== source) return "";
     return tiers.get(value.rank) + (value.division ? " " + value.division : "") +
       (rated ? " · 评分 " + value.rating : "");
   }

@@ -439,6 +439,12 @@ static void restart_and_lobby(void) {
     assert(BPPHistorySaveLinked(db,link,id,2,false,"2","opening,second"));
     sqlite3_free(id); sqlite3_free(head); sqlite3_free(body);
     BPPHistoryEdge(&e, BPPBoundaryLobby, first, false, 155, 0);
+    BPPHistoryEvidence delayed = e;
+    BPPHistoryEdge(&delayed, BPPBoundaryTransition, first, false, 455, 0);
+    BPPHistoryEvidence expired = delayed;
+    assert(BPPHistoryEdge(&delayed, BPPBoundaryStart, first, false, 460, 4));
+    BPPHistoryEdge(&expired, BPPBoundaryTransition, first, false, 499, 0);
+    assert(!BPPHistoryEdge(&expired, BPPBoundaryStart, first, false, 501, 4));
     BPPHistoryEdge(&e, BPPBoundaryTransition, first, false, 172, 0);
     trusted = BPPHistoryEdge(&e, BPPBoundaryStart, first, false, 180, 4);
     assert(BPPHistoryContinues(trusted, q, q));

@@ -98,6 +98,7 @@ bool BPPHistoryEdge(BPPHistoryEvidence *s, BPPBoundary event, BPPHistoryIdentity
         if (!s->lobby) s->since = now;
         s->lobby = true;
     } else if (s->lobby) {
+        if (!s->returning) s->since = now;
         s->returning = true;
     }
     return false;

@@ -35,7 +35,7 @@ static BOOL playerUIDestroyed;
 static NSMutableArray *healthTrace;
 static GCHandle RootObject(Object *o,bool pinned) {
     if (o==&playerUI || o==&opponentUI) healthAlloc++;
-    else roots++;
+    else if (o!=&task) roots++;
     return (GCHandle)o;
 }
 static Object player={"Player"},hand={"Hand"},container={"SocketedContainer"},skills={"List"},
@@ -49,7 +49,9 @@ static const Type *Param(const MethodInfo *m,uint32_t index) {
 }
 static Object *Allocate(ClassInfo *k) { return !strcmp((const char *)k,"HashSet") ? &tags : &optional; }
 static int calls,disabled,hidden,initializations;
-static BOOL liveLobby,handlerReady;
+static BOOL liveLobby,handlerReady,sharedReady;
+static Object *servicePlayer,*serviceOpponent;
+static int boardSetups,serviceInits;
 static Object proc={"NetMessageProcessor"},shared={"SharedVariablesSO"},instance={"GameInstance"};
 bool NRLiveLobby(void) { return liveLobby; }
 NRFlag NRSceneLoaded(int sceneID) { return sceneID==NRGameScene ? NRYes : NRNo; }
@@ -78,12 +80,15 @@ Object *UnityStaticGetter(ClassInfo *k,const char *method) {
     return !strcmp(method,"get_Instance") ? &instance : NULL;
 }
 Object *UnityStaticFieldObject(ClassInfo *k,const char *field) {
+    if (!strcmp(field,"_sharedVariablesSo")) return sharedReady ? &shared : NULL;
     if (!strcmp(field,"TryShowEmptyOpponentHealthBar")) return &emptyEvent;
     return !strcmp(field,"_serviceMap") ? &rm : !strcmp(field,"_gameSimHandler") && handlerReady ? &handler : !strcmp(field,"_messageProcessor") && handlerReady ? &proc : NULL; }
 static Object health={"HealthBarController"},healthGo={"GameObject"};
 BOOL UnityUnboxFloat(Object *value,float *out) { return NO; }
 NSString *UnityManagedString(Object *value) { return nil; }
 Object *UnityFieldObject(Object *o,const char *field) {
+    if (o==&service && !strcmp(field,"playerBoardUI")) return servicePlayer;
+    if (o==&service && !strcmp(field,"opponentBoardUI")) return serviceOpponent;
     assert(!playerUIDestroyed || o!=&playerUI);
     if (o==&opponentUI && !strcmp(field,"combatantId")) return &enumBox;
     if (o==&playerUI && !strcmp(field,"HealthBar")) return &playerBar;
@@ -101,6 +106,7 @@ Object *UnityFieldObject(Object *o,const char *field) {
     return NULL;
 }
 BOOL UnitySetObjectField(Object *o,const char *name,Object *value) {
+    if (o==&rm && !strcmp(name,"BoardBuilder")) return value!=NULL;
     assert(o==&controller && (!value || value==&action));
     assert(!strcmp(name,"ContinueClicked") || !strcmp(name,"ExitClicked"));
     bindings++;
@@ -127,6 +133,8 @@ Object *Get(Object *o,const char *method) {
     if (o==&hand && !strcmp(method,"get_Container")) return &container;
     if (o==&player && !strcmp(method,"get_Skills")) return &skills;
     if (!strcmp(method,"get_Attributes")) return o==&player ? &stats : &attrs;
+    if (o==&service && !strcmp(method,"get_IsInitialized")) return &done;
+    if (o==&task && !strcmp(method,"get_Result")) return &board;
     if (o==&task && !strcmp(method,"get_IsCompleted")) return completed ? &done : &off;
     if (o==&task && !strcmp(method,"get_IsFaulted")) return faulted ? &done : &off;
     if (o==&state && !strcmp(method,"get_IsReplaying")) return playing ? &done : &off;
@@ -232,7 +240,17 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     }
     if (!strcmp(name,"Initialize")) {
         assert(!o && args[0]==&shared && args[1]==&proc);
-        initializations++; handlerReady=YES;
+        initializations++; handlerReady=sharedReady=YES;
+    }
+    if (!strcmp(name,"SetUpBoard")) {
+        assert(sharedReady && handlerReady);
+        boardSetups++;
+        return &task;
+    }
+    if (o==&service && !strcmp(name,"Init")) {
+        assert(sharedReady && boardSetups==1 && args[0]==&board);
+        serviceInits++;
+        return &task;
     }
     if (!strcmp(name,"get_Item")) return &rm;
     if (!strcmp(name,"Replay")) { assert(continueAction==&action && exitAction==&action); calls++; continueAction=&handler; }
@@ -309,6 +327,15 @@ int main(void) {
     assert(!NeedsSkills(0,0,0,0) && !NeedsSkills(2,-1,0,0));
     @autoreleasepool {
         healthTrace=[NSMutableArray array];
+        Object *ui[2]={0};
+        servicePlayer=&playerUI;
+        serviceOpponent=&opponentUI;
+        int beforeSearch=searches;
+        HealthControllers(ui);
+        assert(ui[0]==&playerUI && ui[1]==&opponentUI && searches==beforeSearch);
+        serviceOpponent=NULL;
+        HealthControllers(ui);
+        assert(ui[0]==&playerUI && ui[1]==&opponentUI && searches==beforeSearch+1);
         activeBar=NO;
         Health(NO);
         NSArray *expected=@[@"UpdateAllUI",@"ShowEmptyPlayerHealthBar",@"UpdateAllUI",@"TryShowEmptyOpponentHealthBar",
@@ -338,6 +365,16 @@ int main(void) {
         processor=(GCHandle)&proc;
         assert(EnsureHandler() && initializations==1 && handlerReady);
         assert(EnsureHandler() && initializations==1);
+        sharedReady=NO; // Handler survives, but the UI config must be restored before setup.
+        manager=(GCHandle)&rm;
+        assert(NREngineTick(NRBoard,0,YES,&failure)==NRInit && !failure && initializations==2 && boardSetups==1);
+        completed=YES;
+        assert(NREngineTick(NRInit,0,YES,&failure)==NRReady && !failure && serviceInits==1);
+        Drop(&pending);
+        completed=NO;
+        manager=0;
+        serviceOpponent=&opponentUI;
+        assert(NREngineTick(NRBoard,0,YES,&failure)==NRReady && !failure && boardSetups==1);
         processor=0;
         assert(!EnsureHandler());
         EnterRecapPointer();

@@ -301,7 +301,7 @@ static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame) {
         row[@"wins"] = Counter(sim, "get_Victories");
     }
     if (BPPDebugLogIsEnabled()) BPPDebugLog(@"history", [NSString stringWithFormat:
-        @"opponent rank=%d rated=%d", row[@"rank"] != nil, row[@"rating"] != nil]);
+        @"opponent rank=%@ div=%@ rated=%d", row[@"rank"] ?: @"-", row[@"division"] ?: @"-", row[@"rating"] != nil]);
     return row.count ? [row copy] : nil;
 }
 
@@ -427,7 +427,7 @@ static int StoredCounter(id value) {
     return n >= 0 && [value isEqual:@(n)] ? n : -1;
 }
 
-static void RecordHistory(GameFrameSnapshot *frame) {
+static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
     static BPPHistoryState state;
     static BPPHistoryEvidence evidence;
     static BPPHistoryIdentity owner;
@@ -438,6 +438,15 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     if (lastFrame && frame.now - lastFrame > 3) {
         if (state.active) InterruptHistory(&state);
         evidence = (BPPHistoryEvidence){0};
+    }
+    if (playback) {
+        // Track foreground lobby continuity without sampling the replay Run.
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+            evidence = (BPPHistoryEvidence){0};
+            if (state.active) InterruptHistory(&state);
+        }
+        if (!state.active) lastFrame = frame.now;
+        return;
     }
     if (frame.isLowFreq || (lastFrame && frame.now-lastFrame>3))
         NRObserve(frame,state.interrupted || !historyHandle || !frame.run ||
@@ -543,7 +552,8 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         owner = sample;
         writer = [BPPCheckpointWriter new];
         __block NSDictionary *restored = nil;
-        if (BPPHistoryEdge(&evidence, BPPBoundaryStart, sample, empty, frame.now, current.day)) {
+        BOOL edge = BPPHistoryEdge(&evidence, BPPBoundaryStart, sample, empty, frame.now, current.day);
+        if (edge) {
             // One ordered lookup at a qualified start, after any queued checkpoint.
             // No managed pointer crosses the boundary.
             dispatch_sync(BPPHistoryQueue(), ^{
@@ -556,7 +566,8 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         summary = restored[@"summary"];
         latest = restored[@"latest"];
         battles = [restored[@"battles"] mutableCopy];
-        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"history", summary ? @"restore hit" : @"restore miss");
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"history", [NSString stringWithFormat:
+            @"restore %@ run=%d acc=%d edge=%d", summary ? @"hit" : @"miss", !!sample.run, !!sample.account, edge]);
         if (summary) {
             currentRunID = summary[@"id"];
             NSDictionary *last = battles.lastObject;
@@ -767,7 +778,18 @@ static BPPProbeCode ReadProfile(NSData *key, NSString **account) {
     return 0;
 }
 
-static BPPProbeCode ProfileCandidate(NSData *key) { return ReadProfile(key,NULL); }
+static BPPProbeCode SdkAccountCandidate(NSData *key) {
+    Object *identifier = Get(AccountSession(), "get_AccountId");
+    if (!UnityIsClass(identifier, "Int64")) return 0;
+    int64_t value = *(const int64_t *)unity.object_unbox(identifier);
+    if (value <= 0) return 0;
+    NSString *text = [NSString stringWithFormat:@"%lld", (long long)value];
+    return BPPProbeAlias(key, 'a', text.UTF8String, text.length);
+}
+
+static BPPProbeCode ProfileCandidate(NSData *key) {
+    return SdkAccountCandidate(key) ?: ReadProfile(key, NULL);
+}
 
 static NSString *LiveAccount(void) {
     if (![NSThread isMainThread] || !BindUnity() || !unity.class_is_inited ||
@@ -833,6 +855,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
     if (frame.isLowFreq && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
         BPPHistorySyncAccount();
     if (NativeReplayPlaybackActive()) {
+        RecordHistory(frame, YES);
         NRPlaybackTick(frame);
         return;
     }
@@ -847,7 +870,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         NRObserve(frame, YES);
         return;
     }
-    RecordHistory(frame);
+    RecordHistory(frame, NO);
     if (!frame.isLowFreq || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (frame.now >= nextMaintenance) {
         nextMaintenance = frame.now + 60;

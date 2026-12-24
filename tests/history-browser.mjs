@@ -823,7 +823,9 @@ try {
   await page.setViewportSize({ width: 667, height: 320 });
   await page.evaluate(() => { delete window.missingOpeningOpponent; window.late = true; return window.openHistory({ nativeClose: true }); });
   await dooley.click();
-  assert.match(await root.locator(".history-fight").first().getAttribute("aria-label"),/夜航.*白银 1$/);
+  const legendaryFight = root.locator(".history-fight").first();
+  assert.match(await legendaryFight.getAttribute("aria-label"), /opening.*传说$/);
+  assert.equal(await legendaryFight.locator(".history-rank.Legendary").getAttribute("title"), "传说");
   await enemy.getByText(/对手阵容 · 夜航/).waitFor();
   await enemy.getByText("皮皮虾").waitFor();
   await checkBattleControls();

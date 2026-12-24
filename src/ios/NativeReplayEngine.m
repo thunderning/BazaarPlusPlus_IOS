@@ -60,13 +60,14 @@ static BOOL Flag(Object *o,const char *name) { return UnityUnboxBool(Get(o,name)
 static BOOL EnsureHandler(void) {
     Object *proc=Target(processor);
     if (!proc) return NO;
-    if (!Handler()) {
+    if (!Handler() || !UnityStaticFieldObject(APP,"_sharedVariablesSo")) {
         Object *shared=UnityStaticFieldObject(APP,"_sharedVariablesSo");
         if (!shared) shared=FIELD(UnityStaticGetter(GAME("GameInstance"),"get_Instance"),"_sharedVariablesSo");
         if (!UnityIsKind(shared,GAME("SharedVariablesSO")) ||
             !Static(APP,"Initialize",2,(void *[]){shared,proc})) return NO;
     }
     return UnityIsKind(Handler(),GAME("GameSimHandler")) &&
+           UnityIsKind(UnityStaticFieldObject(APP,"_sharedVariablesSo"),GAME("SharedVariablesSO")) &&
            UnityStaticFieldObject(APP,"_messageProcessor")==proc;
 }
 static Object *Scene(const char *name,int scene) {
@@ -636,17 +637,24 @@ static void LogHealth(NSString *stage,Object **ui,unsigned mask) {
     if (!BPPDebugLogIsEnabled()) return;
     float scale;
     if (!UnityUnboxFloat(UnityStaticGetter(FindClass("UnityEngine","Time"),"get_timeScale"),&scale)) scale=-1;
-    BPPDebugLog(@"replay",[NSString stringWithFormat:@"%@ %@ %@ repairMask=%u timeScale=%g",
-        stage,HealthSnapshot(ui[0],@"p"),HealthSnapshot(ui[1],@"o"),mask,scale]);
+    BPPDebugLog(@"replay",[NSString stringWithFormat:@"%@ %@ %@ repairMask=%u timeScale=%g shared=%d",
+        stage,HealthSnapshot(ui[0],@"p"),HealthSnapshot(ui[1],@"o"),mask,scale,!!UnityStaticFieldObject(APP,"_sharedVariablesSo")]);
 }
 
 static void HealthControllers(Object **ui) {
-    for (NSValue *v in Components(FindClass("TheBazaar.UI.Components","BoardUIController"))) {
+    ClassInfo *ctrlClass=FindClass("TheBazaar.UI.Components","BoardUIController");
+    Object *svc=Service();
+    Object *direct[]={FIELD(svc,"playerBoardUI"),FIELD(svc,"opponentBoardUI")};
+    for (int i=0;i<2;i++) ui[i]=UnityIsKind(direct[i],ctrlClass) ? direct[i] : NULL;
+    if (ui[0] && ui[1]) return;
+    Object *fallback[2]={0};
+    for (NSValue *v in Components(ctrlClass)) {
         Object *c=v.pointerValue;
         NSString *side=UnityEnumName(FIELD(c,"combatantId"));
         int i=[side isEqual:@"Opponent"] ? 1 : 0;
-        if (!ui[i] || UnityIsActiveInHierarchy(c)) ui[i]=c;
+        if (!ui[i] && (!fallback[i] || UnityIsActiveInHierarchy(c))) fallback[i]=c;
     }
+    for (int i=0;i<2;i++) if (!ui[i]) ui[i]=fallback[i];
 }
 
 static void ProbeHealth(unsigned bit) {
@@ -797,7 +805,10 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
             if (!Service()) return phase;
             return NRBoard;
         case NRBoard: {
-            if (board && Flag(Service(),"get_IsInitialized")) return NRReady;
+            REQUIRE(EnsureHandler(),@"初始化开场处理器失败");
+            Object *svc=Service();
+            if (board && Flag(svc,"get_IsInitialized") &&
+                FIELD(svc,"playerBoardUI") && FIELD(svc,"opponentBoardUI")) return NRReady;
             Object *rm=Target(manager),*builder=New(FindClass("","BoardBuilder"));
             REQUIRE(builder && UnitySetObjectField(rm,"BoardBuilder",builder),@"棋盘构造器不可用");
             REQUIRE(Await(Call(Method(ClassOf(builder),"SetUpBoard",1),builder,
