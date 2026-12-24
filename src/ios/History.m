@@ -435,18 +435,17 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
     static NSDictionary *summary, *latest;
     static NSMutableArray<NSDictionary *> *battles;
     static NSTimeInterval nextRead, rankDeadline, lastFrame;
-    if (lastFrame && frame.now - lastFrame > 3) {
-        if (state.active) InterruptHistory(&state);
-        evidence = (BPPHistoryEvidence){0};
-    }
     if (playback) {
         // Track foreground lobby continuity without sampling the replay Run.
         if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
             evidence = (BPPHistoryEvidence){0};
             if (state.active) InterruptHistory(&state);
-        }
-        if (!state.active) lastFrame = frame.now;
+        } else if (!state.active) lastFrame = frame.now;
         return;
+    }
+    if (lastFrame && frame.now - lastFrame > 3) {
+        if (state.active) InterruptHistory(&state);
+        evidence = (BPPHistoryEvidence){0};
     }
     if (frame.isLowFreq || (lastFrame && frame.now-lastFrame>3))
         NRObserve(frame,state.interrupted || !historyHandle || !frame.run ||
