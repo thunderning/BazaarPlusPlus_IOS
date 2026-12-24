@@ -498,7 +498,8 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
     BPPDebugLog(@"playback", Stage(playback.phase));
     Note(@"门控通过");
     AbortCapture(@"abort=playback");
-    launchReply=[reply copy];
+    void (^ownReply)(id,NSString *)=[reply copy];
+    launchReply=ownReply;
     [[CoreWebHost sharedHost] beginReplayCover];
     BPPDebugLog(@"playback", @"cover=begin");
     recordedFrames=0;
@@ -509,7 +510,7 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
     dispatch_async(dispatch_get_main_queue(),^{
         if (session!=generation || playback.phase!=NRReading) {
             // A stale block must never dismiss a newer launch's cover.
-            if (launchReply==reply && NRRestoreCover(&handoff)) {
+            if (launchReply==ownReply && NRRestoreCover(&handoff)) {
                 [[CoreWebHost sharedHost] endReplayCover];
                 focus=nil;
                 ReplyLaunch(@{@"started":@NO, @"reason":@"回放已取消"}, nil);
