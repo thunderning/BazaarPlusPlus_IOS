@@ -90,13 +90,14 @@ static NSString *Current(Object *label) {
 static void Restore(BPPLabelEdit *edit) {
     Object *label = unity.gchandle_get_target(edit->label);
     NSString *current = Current(label);
-    if (edit->activated) {
-        bool off = false;
-        UnitySetArg(unity.gchandle_get_target(edit->activated), "SetActive", &off);
-    }
     if (!current) return;
-    if ([current isEqual:edit->written])
+    if ([current isEqual:edit->written]) {
         UnitySetArg(label, "set_text", unity.string_new(edit->original.UTF8String));
+        if (edit->activated) {
+            bool off = false;
+            UnitySetArg(unity.gchandle_get_target(edit->activated), "SetActive", &off);
+        }
+    }
     if (edit->styled) {
         UnitySetArg(label, "set_margin", &edit->margin);
         UnitySetArg(label, "set_lineSpacing", &edit->spacing);
