@@ -29,10 +29,15 @@ BPPTooltipPositionPreset BPPTooltipPreset(void) {
     return p >= 0 && p <= BPPTooltipLeft ? (BPPTooltipPositionPreset)p : BPPTooltipAuto;
 }
 
-BPPTooltipPositionPreset BPPCycleTooltipPreset(void) {
-    BPPTooltipPositionPreset p = BPPTooltipNextPreset(BPPTooltipPreset());
+void BPPSetTooltipPreset(BPPTooltipPositionPreset p) {
+    if (p < BPPTooltipAuto || p > BPPTooltipLeft) return;
     [NSUserDefaults.standardUserDefaults setInteger:p forKey:preference];
     BPPTooltipArm(&pace);
+}
+
+BPPTooltipPositionPreset BPPCycleTooltipPreset(void) {
+    BPPTooltipPositionPreset p = BPPTooltipNextPreset(BPPTooltipPreset());
+    BPPSetTooltipPreset(p);
     return p;
 }
 

@@ -6,6 +6,18 @@
 #include <unistd.h>
 
 int main(void) {
+    NRHandoff handoff=NRHistory;
+    assert(NRBeginCover(&handoff) && !NRBeginCover(&handoff));
+    assert(!NRTransfer(&handoff,NRLoadScreen,NRNo,NRYes));
+    assert(!NRTransfer(&handoff,NRManagers,NRYes,NRYes));
+    assert(!NRTransfer(&handoff,NRManagers,NRUnknown,NRYes));
+    assert(!NRTransfer(&handoff,NRManagers,NRNo,NRUnknown));
+    assert(NRRestoreCover(&handoff) && !NRRestoreCover(&handoff));
+    assert(!NRTransfer(&handoff,NRManagers,NRNo,NRYes));
+    assert(NRBeginCover(&handoff));
+    assert(NRTransfer(&handoff,NRManagers,NRNo,NRYes));
+    assert(!NRTransfer(&handoff,NRBoard,NRNo,NRYes));
+    assert(!NRRestoreCover(&handoff) && !NRBeginCover(&handoff));
     NRPlayFacts f={.supported=true,.validRow=true,.fresh=true,.menu=true,.stable=true,
         .emptyState=true,.runtime=true,.transition=NRNo,.combat=NRNo,.resume=NRNo,
         .sync=NRNo,.waiting=NRNo};

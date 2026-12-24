@@ -277,6 +277,8 @@ static NRDenial PlayGate(BOOL supported,BOOL validRow,BOOL occupied,NSString **t
 }
 
 static NRSession playback;
+static NRHandoff handoff;
+static void (^launchReply)(id,NSString *);
 static NRPlaybackWatch watch;
 static unsigned recordedFrames;
 static NRReplayOverlay *overlay;
@@ -347,6 +349,13 @@ static void StopPlayback(NSString *error) {
     playError=error ? [NSString stringWithFormat:@"%@ · %@",Stage(playback.phase),error] : nil;
     StageTime(error ?: @"退出");
     if (!NRStop(&playback,Now())) return;
+    if (NRRestoreCover(&handoff)) {
+        [[CoreWebHost sharedHost] endReplayCover];
+        launchReply(@{@"started":@NO, @"reason":playError ?: @"?????"},nil);
+        launchReply=nil;
+        focus=nil;
+        BPPDebugLog(@"playback", @"cover=restore");
+    }
     BPPDebugLog(@"playback", error ? @"returning error=1" : @"returning error=0");
     returned=(NRMenuSamples){0};
     [overlay removeFromSuperview];
@@ -382,6 +391,8 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
             BOOL timeout=NRExpired(&playback,now);
             if (NRRecover(&playback,now,stable)) {
                 BPPDebugLog(@"playback", @"idle");
+                if (handoff!=NRHandedOff) return;
+                handoff=NRHistory;
                 NSMutableDictionary *position=[focus mutableCopy];
                 if (playError) position[@"message"]=playError;
                 [[CoreWebHost sharedHost] openHistoryAfterReplay:position];
@@ -418,6 +429,15 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
             BPPCombatSetSavedReplay(YES);
         }
         NSString *failure=nil;
+        // Keep the managers deadline running if scene state is temporarily unavailable.
+        if (handoff==NRCovered && playback.phase==NRManagers) {
+            if (!NRTransfer(&handoff,playback.phase,NRSceneLoaded(NRLobbyScene),NRSceneLoaded(NRGameScene))) return;
+            launchReply(@{@"started":@YES},nil);
+            launchReply=nil;
+            [[CoreWebHost sharedHost] endReplayCover];
+            [[CoreWebHost sharedHost] closeAll];
+            BPPDebugLog(@"playback", @"cover=handoff");
+        }
         NRPhase next=NREngineTick(playback.phase,now-playback.entered,frame.isLowFreq,&failure);
         if (failure) StopPlayback(failure);
         else if (next!=playback.phase) Advance(next);
@@ -457,6 +477,7 @@ static void ReplyDenied(NRDenial gate, NSString *reason, double begin, void (^re
 
 static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *expected, NSDictionary *opening,
                            double begin, void (^reply)(id,NSString *)) {
+    if (!NRBeginCover(&handoff)) { reply(nil,@"??????"); return; }
     NSString *run=request[@"run"],*bid=request[@"battle"];
     logQueue=BPPHistoryQueue();
     NSDictionary *position=[request[@"focus"] isKindOfClass:NSDictionary.class] ? request[@"focus"] : @{};
@@ -474,8 +495,9 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
     BPPDebugLog(@"playback", Stage(playback.phase));
     Note(@"门控通过");
     AbortCapture(@"abort=playback");
-    reply(@{@"started":@YES},nil);
-    [[CoreWebHost sharedHost] closeAll];
+    launchReply=[reply copy];
+    [[CoreWebHost sharedHost] beginReplayCover];
+    BPPDebugLog(@"playback", @"cover=begin");
     recordedFrames=0;
     unsigned long session=++generation;
     dispatch_async(dispatch_get_main_queue(),^{

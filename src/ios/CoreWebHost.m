@@ -134,6 +134,8 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 @property(nonatomic) BOOL historyOpening;
 @property(nonatomic,copy) NSDictionary *replayFocus;
 @property(nonatomic) NSUInteger historyGeneration;
+@property(nonatomic) BOOL replayCovered;
+@property(nonatomic, copy) NSString *replayLayout;
 @property(nonatomic) NSUInteger historyTooltipGeneration;
 @property(nonatomic) BOOL tenWinOpening;
 @property(nonatomic) NSDictionary *tenWinRun;
@@ -447,6 +449,10 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     }
     [self closeAll];
     self.window = window;
+    if (self.replayCovered && window) {
+        self.loadingCover.frame = window.bounds;
+        [window addSubview:self.loadingCover];
+    }
     if (self.webView && window) [self ensureWebView];
 }
 
@@ -603,7 +609,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
             self.replayFocus = nil;
             self.panelRetryCount = 0;
             [UIView performWithoutAnimation:^{
-                self.loadingCover.contentVisible = YES;
+                if (!self.replayCovered) self.loadingCover.contentVisible = YES;
             }];
         }];
 }
@@ -778,6 +784,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 }
 
 - (void)closeActivePanel {
+    if (self.replayCovered) return;
     self.historyGeneration++;
     self.historyOpening = NO;
     self.activePanel = BPPHostPanelNone;
@@ -796,7 +803,25 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     if (self.onPanelVisibilityChanged) self.onPanelVisibilityChanged();
 }
 
+- (void)beginReplayCover {
+    self.replayCovered = YES;
+    self.replayLayout = self.loadingCover.historyLayout;
+    [self showLoadingCover:@"???????"];
+    self.loadingCover.closeButton.hidden = YES;
+    [self.window bringSubviewToFront:self.loadingCover];
+}
+
+- (void)endReplayCover {
+    self.replayCovered = NO;
+    self.loadingCover.historyLayout = self.replayLayout;
+    self.replayLayout = nil;
+    self.loadingCover.closeButton.hidden = NO;
+    self.loadingCover.contentVisible = YES;
+    [self.loadingCover setNeedsLayout];
+}
+
 - (void)cancelPendingPanel {
+    if (self.replayCovered) return;
     if (self.activePanel == BPPHostPanelHistory && self.loadingCover.contentVisible &&
         !self.hasLoadError && self.webView) {
         // Ask the current document synchronously within JS, including during a preview fetch.
@@ -804,7 +829,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
         NSUInteger generation = self.historyGeneration;
         __block BOOL finished = NO;
         void (^finish)(BOOL, BOOL) = ^(BOOL consumed, BOOL failed) {
-            if (finished || self.historyGeneration != generation || self.activePanel != BPPHostPanelHistory) return;
+            if (finished || self.replayCovered || self.historyGeneration != generation || self.activePanel != BPPHostPanelHistory) return;
             finished = YES;
             if (consumed) return;
             [self closeActivePanel];
@@ -825,6 +850,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 }
 
 - (void)closeAll {
+    if (self.replayCovered) return;
     self.pendingRunEncounters = NO;
     [self resetWebView];
 }

@@ -14,6 +14,30 @@ BOOL BPPFramesPreference(NSUserDefaults *defaults);
 static inline int ScalePercent(NSInteger n) {
     return n == 80 || n == 67 || n == 50 ? (int)n : 100;
 }
+static inline int BPPChoiceValue(int row, int index) {
+    static const int scales[] = {100, 80, 67, 50};
+    if (row == 2 && index >= 0 && index < 4) return scales[index];
+    if (row == 3 && index >= 0 && index < 3) return index;
+    return -1;
+}
+
+static inline int BPPChoiceIndex(int row, NSInteger value) {
+    for (int i = 0; i < 4; ++i)
+        if (value >= 0 && BPPChoiceValue(row, i) == value) return i;
+    return 0;
+}
+
+static inline NSArray<NSString *> *BPPChoiceOptions(int row, NSString *language) {
+    if (row == 2) return @[@"100%", @"80%", @"67%", @"50%"];
+    if (row != 3) return @[];
+    NSString *lang = language.lowercaseString;
+    if ([lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"])
+        return @[@"??????????", @"??????", @"????"];
+    if (!lang.length || [lang hasPrefix:@"zh"])
+        return @[@"??????????", @"??????", @"????"];
+    return @[@"Auto (left when covering)", @"Right (native)", @"Always left"];
+}
+
 static inline int NextScale(NSInteger n) {
     switch (ScalePercent(n)) {
         case 100: return 80;

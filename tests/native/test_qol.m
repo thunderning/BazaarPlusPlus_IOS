@@ -18,6 +18,22 @@
 
 int main(void) {
     @autoreleasepool {
+        const int scales[] = {100, 80, 67, 50};
+        for (int row = 2; row <= 3; row++) {
+            int count = row == 2 ? 4 : 3;
+            for (int i = 0; i < count; i++) {
+                int value = row == 2 ? scales[i] : i;
+                assert(BPPChoiceValue(row, i) == value);
+                assert(BPPChoiceIndex(row, value) == i);
+            }
+            assert(BPPChoiceValue(row, -1) == -1 && BPPChoiceValue(row, count) == -1);
+            assert(BPPChoiceIndex(row, -1) == 0 && BPPChoiceIndex(row, 999) == 0);
+            for (NSString *lang in @[@"zh-Hans", @"zh-Hant", @"en"])
+                assert(BPPChoiceOptions(row, lang).count == (NSUInteger)count);
+        }
+        assert([[BPPChoiceOptions(3, @"zh-Hant") lastObject] isEqual:@"????"]);
+        assert([[BPPChoiceOptions(3, @"zh-Hans") lastObject] isEqual:@"????"]);
+        assert([[BPPChoiceOptions(3, @"en") lastObject] isEqual:@"Always left"]);
         uintptr_t handle = 0x0000000123456780ULL;
         assert(BPPHandleFromNumber(@(handle)) == 0x0000000123456780ULL);
         assert(BPPHandleFromNumber(nil) == 0 && BPPHandleFromNumber(@0) == 0);

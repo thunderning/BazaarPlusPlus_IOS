@@ -1362,10 +1362,14 @@ static float SettingsScrollTarget(Object *scroll, Object *section) {
     return fminf(1, fmaxf(0, 1 - offset / extent));
 }
 
-static void SettingsLabels(Object *root, NSString *text) {
+static void StripSettingsLocalization(Object *root) {
     ClassInfo *localizable = FindClass("TheBazaar.UIScripts", "LocalizableTextComponent") ?:
         FindClass("TheBazaar.Utilities", "LocalizableTextComponent") ?: FindClass("", "LocalizableTextComponent");
     for (NSValue *entry in UnityComponentsInChildren(root, localizable)) UnityDestroyImmediate(entry.pointerValue);
+}
+
+static void SettingsLabels(Object *root, NSString *text) {
+    StripSettingsLocalization(root);
     for (NSValue *entry in UnityComponentsInChildren(root, FindClass("TMPro", "TextMeshProUGUI"))) {
         Object *label = entry.pointerValue;
         SetProperty(label, "set_text", unity.string_new(text.UTF8String));
@@ -1442,21 +1446,117 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
 - (void)updateWithSnapshot:(GameFrameSnapshot *)snapshot coordinator:(GameFrameCoordinator *)coordinator;
 @end
 
-static NSString *ExtraLabel(int index) {
+static int ChoiceIndex(int row) {
+    return BPPChoiceIndex(row, row == 2 ? [NSUserDefaults.standardUserDefaults integerForKey:BPPScale] :
+        (NSInteger)BPPTooltipPreset());
+}
+
+static NSString *ExtraLabel(int index, BOOL dropdown) {
     NSString *lang = PreviewLanguage().lowercaseString;
-    if (index == 3) {
-        NSArray *choices = [lang hasPrefix:@"zh-t"] ?
-            @[@"卡牌資訊位置：", @"智能（擋住就換左側）", @"右側（原版）", @"始終左側"] :
-            !lang.length || [lang hasPrefix:@"zh"] ?
-            @[@"卡牌信息位置：", @"智能（挡住就换左侧）", @"右侧（原版）", @"始终左侧"] :
-            @[@"Card info position: ", @"Auto (left when covering)", @"Right (native)", @"Always left"];
-        return [choices[0] stringByAppendingString:choices[1 + BPPTooltipPreset()]];
+    BOOL traditional = [lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"];
+    BOOL chinese = !lang.length || [lang hasPrefix:@"zh"];
+    NSArray *labels = traditional ? @[@"?????", @"????", @"????", @"??????"] :
+        chinese ? @[@"?????", @"????", @"????", @"??????"] :
+        @[@"Bilingual item names", @"Frame rate priority", @"Render scale", @"Card info position"];
+    if (index < 2 || dropdown) return labels[index];
+    return [NSString stringWithFormat:@"%@%@%@", labels[index], chinese ? @"?" : @": ",
+        BPPChoiceOptions(index, lang)[ChoiceIndex(index)]];
+}
+
+static Object *ChoiceDonor(Object *dialog, Object *content) {
+    ClassInfo *type = FindClass("TMPro", "TMP_Dropdown");
+    if (!type) return NULL;
+    NSMutableArray *candidates = [NSMutableArray array];
+    for (const char **field = (const char *[]){"_languageSetting", "ResolutionDropdown", NULL}; *field; field++) {
+        Object *choice = Field(dialog, *field);
+        if (UnityIsKind(choice, type)) [candidates addObject:[NSValue valueWithPointer:choice]];
     }
-    NSArray *labels = [lang hasPrefix:@"zh-t"] ? @[@"雙語物品名", @"幀率優先", @"渲染比例："] :
-        !lang.length || [lang hasPrefix:@"zh"] ? @[@"双语物品名", @"帧率优先", @"渲染比例："] :
-        @[@"Bilingual item names", @"Frame rate priority", @"Render scale: "];
-    return index == 2 ? [labels[index] stringByAppendingFormat:@"%d%%",
-        ScalePercent([NSUserDefaults.standardUserDefaults integerForKey:BPPScale])] : labels[index];
+    [candidates addObjectsFromArray:UnityComponentsInChildren(content, type)];
+    for (NSValue *entry in candidates) {
+        Object *choice = entry.pointerValue;
+        if (!BoxedTrue(Get(Get(choice, "get_gameObject"), "get_activeInHierarchy")) ||
+            !Get(choice, "get_itemText") || !Get(choice, "get_captionText")) continue;
+        Object *root = Get(choice, "get_transform"), *section = SettingsChildOf(content, root);
+        if (!section || root == section) continue;
+        Object *template = Get(choice, "get_template"), *caption = Get(choice, "get_captionText");
+        if (!template || !SettingsChildOf(root, template)) continue;
+        // Stop before climbing into a group of unrelated settings.
+        ClassInfo *selectable = FindClass("UnityEngine.UI", "Selectable");
+        NSUInteger controls = UnityComponentsInChildren(root, selectable).count;
+        for (; root && root != section; root = Get(root, "get_parent")) {
+            if (UnityComponentsInChildren(root, selectable).count != controls ||
+                UnityComponentsInChildren(root, type).count != 1) break;
+            for (NSValue *label in UnityComponentsInChildren(root, FindClass("TMPro", "TMP_Text"))) {
+                Object *transform = Get(label.pointerValue, "get_transform");
+                if (label.pointerValue != caption && transform != template &&
+                    !SettingsChildOf(template, transform)) return root;
+            }
+        }
+    }
+    return NULL;
+}
+
+static BOOL SelectChoice(Object *choice, int index) {
+    BOOL ok = NO;
+    ClassInfo *type = unity.object_get_class(choice);
+    Call(Method(type, "SetValueWithoutNotify", 1), choice, (void *[]){&index}, &ok);
+    if (ok) Call(Method(type, "RefreshShownValue", 0), choice, NULL, &ok);
+    return ok;
+}
+
+static Object *ConfigureChoice(Object *root, int row, int index) {
+    Object *choice = [UnityComponentsInChildren(root, FindClass("TMPro", "TMP_Dropdown")) firstObject].pointerValue;
+    Object *caption = Get(choice, "get_captionText"), *item = Get(choice, "get_itemText");
+    Object *template = Get(choice, "get_template"), *old = Get(choice, "get_onValueChanged");
+    if (!caption || !item || !template || !old || !SettingsChildOf(root, template) ||
+        !SettingsChildOf(root, Get(caption, "get_transform")) ||
+        !SettingsChildOf(template, Get(item, "get_transform"))) return NULL;
+    ClassInfo *type = unity.object_get_class(choice), *eventType = unity.object_get_class(old);
+    Object *event = unity.object_new(eventType);
+    BOOL ok = NO;
+    if (event) Call(Method(eventType, ".ctor", 0), event, NULL, &ok);
+    if (!ok) return NULL;
+    SetProperty(choice, "set_onValueChanged", event);
+    if (Get(choice, "get_onValueChanged") != event) return NULL;
+
+    StripSettingsLocalization(root);
+    // The inactive template owns the item Toggle and scrollbar required by TMP.Show.
+    for (NSValue *entry in UnityComponentsInChildren(root, FindClass("UnityEngine.UI", "Selectable"))) {
+        Object *other = entry.pointerValue, *transform = Get(other, "get_transform");
+        if (other != choice && transform != template && !SettingsChildOf(template, transform))
+            UnityDestroyImmediate(other);
+    }
+    Object *font = NULL;
+    for (NSValue *entry in UnityComponentsInChildren(root, FindClass("TMPro", "TMP_Text"))) {
+        Object *label = entry.pointerValue, *transform = Get(label, "get_transform");
+        if (label == caption || label == item || transform == template || SettingsChildOf(template, transform)) continue;
+        SetProperty(label, "set_text", unity.string_new(ExtraLabel(row, YES).UTF8String));
+        font = font ?: Get(label, "get_font");
+    }
+    if (!font) return NULL;
+    SetProperty(caption, "set_font", font);
+    SetProperty(item, "set_font", font);
+    if (Get(caption, "get_font") != font || Get(item, "get_font") != font) return NULL;
+    bool enabled = true;
+    SetProperty(choice, "set_interactable", &enabled);
+    Call(Method(type, "ClearOptions", 0), choice, NULL, &ok);
+    if (!ok) return NULL;
+    // Resolve the nested OptionData from the concrete List<OptionData> backing array.
+    Object *options = Get(choice, "get_options"), *items = Field(options, "_items");
+    ClassInfo *optionType = items ? unity.class_get_element_class(unity.object_get_class(items)) : NULL;
+    if (!optionType || strcmp(unity.class_get_name(optionType), "OptionData")) return NULL;
+    const MethodInfo *add = Method(unity.object_get_class(options), "Add", 1);
+    const MethodInfo *ctor = Method(optionType, ".ctor", 0);
+    const MethodInfo *setText = Method(optionType, "set_text", 1);
+    for (NSString *text in BPPChoiceOptions(row, PreviewLanguage())) {
+        Object *option = unity.object_new(optionType);
+        if (!option) return NULL;
+        Call(ctor, option, NULL, &ok);
+        if (ok) Call(setText, option, (void *[]){unity.string_new(text.UTF8String)}, &ok);
+        if (ok) Call(add, options, (void *[]){option}, &ok);
+        if (!ok) return NULL;
+    }
+    return SelectChoice(choice, index) ? choice : NULL;
 }
 
 @implementation PreviewSettings {
@@ -1466,7 +1566,8 @@ static NSString *ExtraLabel(int index) {
     GCHandle _combatSetting;
     GCHandle _perfHudSetting;
     GCHandle _extra[4], _dockRow, _scaleRow;
-    BOOL _extraState[4];
+    BOOL _extraState[4], _dropdown[4];
+    int _choiceIndex[4];
     GCHandle _debugSetting;
     BOOL _previousDebugSetting;
     BOOL _sectionVisible;
@@ -1605,17 +1706,31 @@ static NSString *ExtraLabel(int index) {
     NSString *perfHudFailure = SettingsResetToggle(perfHudToggle, _previousPerfHudSetting);
     NSString *replayFailure = SettingsResetToggle(replayToggle, _previousReplayRecordingSetting);
     NSString *debugFailure = SettingsResetToggle(debugToggle, _previousDebugSetting);
-    Object *extraRows[4] = {}, *extraToggles[4] = {};
+    Object *extraRows[4] = {}, *extraControls[4] = {};
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     _extraState[3] = BPPTooltipPreset() != BPPTooltipAuto;
     _extraState[0] = [defaults boolForKey:BPPNames];
     _extraState[1] = BPPFramesPreference(defaults);
     _extraState[2] = ScalePercent([defaults integerForKey:BPPScale]) != 100;
+    Object *choiceDonor = ChoiceDonor(dialog, content);
     for (int i = 0; i < 4 && !settingFailure; i++) {
+        if (i >= 2) {
+            _choiceIndex[i] = ChoiceIndex(i);
+            Object *clone = choiceDonor ? UnityCloneInactiveTransform(choiceDonor, section) : NULL;
+            Object *choice = clone ? ConfigureChoice(clone, i, _choiceIndex[i]) : NULL;
+            _dropdown[i] = choice != NULL;
+            if (choice) {
+                extraRows[i] = clone;
+                extraControls[i] = choice;
+                continue;
+            }
+            if (clone) UnityDestroyImmediate(Get(clone, "get_gameObject"));
+            BPPDebugLog(@"settings", choiceDonor ? @"dropdown=setup-fallback" : @"dropdown=no-donor");
+        }
         extraRows[i] = UnityCloneInactiveTransform(donorRoot, section);
-        extraToggles[i] = [UnityComponentsInChildren(extraRows[i], toggleType) firstObject].pointerValue;
-        settingFailure = SettingsResetToggle(extraToggles[i], _extraState[i]);
-        if (!settingFailure) SettingsLabels(extraRows[i], ExtraLabel(i));
+        extraControls[i] = [UnityComponentsInChildren(extraRows[i], toggleType) firstObject].pointerValue;
+        settingFailure = SettingsResetToggle(extraControls[i], _extraState[i]);
+        if (!settingFailure) SettingsLabels(extraRows[i], ExtraLabel(i, NO));
     }
     if (navigationFailure || settingFailure || combatFailure || perfHudFailure || replayFailure || debugFailure) {
         [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@ perf=%@ replay=%@ debug=%@",
@@ -1639,7 +1754,7 @@ static NSString *ExtraLabel(int index) {
         !language.length || [language hasPrefix:@"zh"] ? @"诊断调试日志" : @"Diagnostic debug log");
     _debugSetting = unity.gchandle_new(debugToggle, false);
     Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3]};
-    for (int i = 0; i < 4; i++) _extra[i] = unity.gchandle_new(extraToggles[i], false);
+    for (int i = 0; i < 4; i++) _extra[i] = unity.gchandle_new(extraControls[i], false);
     _dockRow = unity.gchandle_new(extraRows[3], false);
     _scaleRow = unity.gchandle_new(extraRows[2], false);
     _donorHeight = SettingsLayout(donorRoot, donorSection, section, rows, sizeof(rows) / sizeof(rows[0]));
@@ -1677,20 +1792,34 @@ static NSString *ExtraLabel(int index) {
     if (!_sectionVisible) return;
     for (int i = 0; i < 4; i++) {
         Object *control = _extra[i] ? unity.gchandle_get_target(_extra[i]) : NULL;
+        if (_dropdown[i]) {
+            NSNumber *selected = BoxedInteger(Get(control, "get_value"));
+            if (!selected) continue;
+            int index = selected.intValue, stored = ChoiceIndex(i);
+            int value = BPPChoiceValue(i, index);
+            if (value < 0 || (index == _choiceIndex[i] && stored != index)) {
+                if (SelectChoice(control, stored)) _choiceIndex[i] = stored;
+            } else if (index != _choiceIndex[i]) {
+                if (i == 2) [NSUserDefaults.standardUserDefaults setInteger:value forKey:BPPScale];
+                else BPPSetTooltipPreset((BPPTooltipPositionPreset)value);
+                _choiceIndex[i] = index;
+            }
+            continue;
+        }
         Object *value = Get(control, "get_isOn");
         if (!value || BoxedTrue(value) == _extraState[i]) continue;
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         if (i == 3) {
             bool on = BPPCycleTooltipPreset() != BPPTooltipAuto;
             SetProperty(control, "SetIsOnWithoutNotify", &on);
-            SettingsLabels(unity.gchandle_get_target(_dockRow), ExtraLabel(i));
+            SettingsLabels(unity.gchandle_get_target(_dockRow), ExtraLabel(i, NO));
             _extraState[i] = on;
         } else if (i == 2) {
             int percent = NextScale([defaults integerForKey:BPPScale]);
             [defaults setInteger:percent forKey:BPPScale];
             bool on = percent != 100;
             SetProperty(control, "SetIsOnWithoutNotify", &on);
-            SettingsLabels(unity.gchandle_get_target(_scaleRow), ExtraLabel(i));
+            SettingsLabels(unity.gchandle_get_target(_scaleRow), ExtraLabel(i, NO));
             _extraState[i] = on;
         } else {
             _extraState[i] = BoxedTrue(value);

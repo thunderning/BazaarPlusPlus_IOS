@@ -40,6 +40,25 @@ typedef enum {
     NRPublish, NRPush, NRSkin, NRPortrait, NRHealth, NRPresent, NRStarting, NRPlaying, NRFinished,
     NRReturning, NRStranded
 } NRPhase;
+
+typedef enum { NRHistory, NRCovered, NRHandedOff } NRHandoff;
+static inline bool NRBeginCover(NRHandoff *state) {
+    if (*state!=NRHistory) return false;
+    *state=NRCovered;
+    return true;
+}
+static inline bool NRTransfer(NRHandoff *state,NRPhase phase,NRFlag lobby,NRFlag game) {
+    if (*state!=NRCovered || phase<NRManagers || phase>=NRReturning ||
+        lobby!=NRNo || game!=NRYes) return false;
+    *state=NRHandedOff;
+    return true;
+}
+static inline bool NRRestoreCover(NRHandoff *state) {
+    if (*state!=NRCovered) return false;
+    *state=NRHistory;
+    return true;
+}
+
 typedef struct { NRPhase phase; double entered,deadline; } NRSession;
 bool NRGuarded(const NRSession *s);
 bool NRStart(NRSession *s,double now);
