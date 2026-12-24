@@ -329,8 +329,9 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     BOOL panelOpen = [CoreWebHost sharedHost].isAnyPanelVisible;
     BOOL showCatalog = self.window && self.hudVisible && !self.itemTooltipVisible &&
         !panelOpen && !CGRectIsEmpty(self.gearNormRect);
-    BOOL showTenWin = showCatalog && self.hudInRun;
+
     [UIView performWithoutAnimation:^{
+        BOOL showTenWin = showCatalog && self.hudInRun;
         if (showCatalog) {
             CGRect bounds = self.window.bounds;
             CGRect gear = CGRectMake(
@@ -345,13 +346,12 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
                 CGRectGetMaxX(safe) - target);
             CGFloat catY = MAX(CGRectGetMinY(safe), CGRectGetMaxY(gear) + gap);
             CGRect catFrame = CGRectMake(catX, catY, target, target);
-            CGFloat twRight = MIN(CGRectGetMinX(gear), CGRectGetMinX(catFrame)) - gap;
-            CGFloat twX = MAX(CGRectGetMinX(safe), twRight - target);
-            CGFloat twY = MIN(MAX(CGRectGetMidY(gear) - target * 0.5, CGRectGetMinY(safe)),
-                CGRectGetMaxY(safe) - target);
+            CGFloat twX = CGRectGetMinX(catFrame);
+            CGFloat twY = CGRectGetMaxY(catFrame) + gap;
             CGRect twFrame = CGRectMake(twX, twY, target, target);
             self.entry.frame = catFrame;
-            self.tenWinEntry.frame = twFrame;
+            showTenWin = showTenWin && CGRectContainsRect(safe, twFrame);
+            if (showTenWin) self.tenWinEntry.frame = twFrame;
         }
         self.entry.hidden = !showCatalog;
         self.tenWinEntry.hidden = !showTenWin;

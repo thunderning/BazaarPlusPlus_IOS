@@ -300,6 +300,8 @@ static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame) {
         row[@"prestige"] = Counter(sim, "get_Prestige");
         row[@"wins"] = Counter(sim, "get_Victories");
     }
+    if (BPPDebugLogIsEnabled()) BPPDebugLog(@"history", [NSString stringWithFormat:
+        @"opponent rank=%@ div=%@ rated=%d", row[@"rank"] ?: @"-", row[@"division"] ?: @"-", row[@"rating"] != nil]);
     return row.count ? [row copy] : nil;
 }
 
@@ -413,7 +415,19 @@ static void PrepareIdentityKey(void) {
 static BOOL objectChanged;
 static GCHandle historyHandle;
 static NSString *settledSegment; // Only while the same managed Run is retained for rank refresh.
-static void RecordHistory(GameFrameSnapshot *frame) {
+static void InterruptHistory(BPPHistoryState *state) {
+    if (!state->interrupted && BPPDebugLogIsEnabled()) BPPDebugLog(@"history", @"interrupted");
+    BPPHistoryObserve(state, BPPHistoryInterrupted, -1, -1);
+}
+
+static int StoredCounter(id value) {
+    if (![value isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID())
+        return -1;
+    int n = [value intValue];
+    return n >= 0 && [value isEqual:@(n)] ? n : -1;
+}
+
+static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
     static BPPHistoryState state;
     static BPPHistoryEvidence evidence;
     static BPPHistoryIdentity owner;
@@ -421,8 +435,16 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     static NSDictionary *summary, *latest;
     static NSMutableArray<NSDictionary *> *battles;
     static NSTimeInterval nextRead, rankDeadline, lastFrame;
+    if (playback) {
+        // Track foreground lobby continuity without sampling the replay Run.
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+            evidence = (BPPHistoryEvidence){0};
+            if (state.active) InterruptHistory(&state);
+        } else if (!state.active) lastFrame = frame.now;
+        return;
+    }
     if (lastFrame && frame.now - lastFrame > 3) {
-        if (state.active) BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
+        if (state.active) InterruptHistory(&state);
         evidence = (BPPHistoryEvidence){0};
     }
     if (frame.isLowFreq || (lastFrame && frame.now-lastFrame>3))
@@ -435,7 +457,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     BOOL end = victory || defeat;
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
         evidence = (BPPHistoryEvidence){0};
-        if (state.active) BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
+        if (state.active) InterruptHistory(&state);
         return;
     }
     if (frame.isReplay) return;
@@ -483,7 +505,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     if (transition) return;
     if (!frame.inGameScene || UnityUnboxBool(UnityStaticGetter(FindClass("TheBazaar", "AppState"),
                                                                "get_IsSyncingRun"))) {
-        if (state.active) BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
+        if (state.active) InterruptHistory(&state);
         return;
     }
     BOOL pvp = !end && frame.combat &&
@@ -511,7 +533,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     // A cache can lead the managed object. Do not stamp the outgoing
     // board with an incoming identity or append it to a different account.
     if (state.active && same && conflict) {
-        BPPHistoryObserve(&state, BPPHistoryInterrupted, -1, -1);
+        InterruptHistory(&state);
         return;
     }
     if (state.active && !BPPHistoryContinues(same, previous, current)) {
@@ -523,11 +545,14 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         BPPHistoryObserve(&state, BPPHistoryDetach, -1, -1);
     }
     if (!historyHandle && !(historyHandle = unity.gchandle_new(run, false))) return;
+    NSNumber *now = @((int64_t)(NSDate.date.timeIntervalSince1970 * 1000));
+    BOOL recovered = NO;
     if (!state.active) {
         owner = sample;
         writer = [BPPCheckpointWriter new];
         __block NSDictionary *restored = nil;
-        if (BPPHistoryEdge(&evidence, BPPBoundaryStart, sample, empty, frame.now, current.day)) {
+        BOOL edge = BPPHistoryEdge(&evidence, BPPBoundaryStart, sample, empty, frame.now, current.day);
+        if (edge) {
             // One ordered lookup at a qualified start, after any queued checkpoint.
             // No managed pointer crosses the boundary.
             dispatch_sync(BPPHistoryQueue(), ^{
@@ -540,12 +565,27 @@ static void RecordHistory(GameFrameSnapshot *frame) {
         summary = restored[@"summary"];
         latest = restored[@"latest"];
         battles = [restored[@"battles"] mutableCopy];
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"history", [NSString stringWithFormat:
+            @"restore %@ run=%d acc=%d edge=%d", summary ? @"hit" : @"miss", !!sample.run, !!sample.account, edge]);
         if (summary) {
             currentRunID = summary[@"id"];
             NSDictionary *last = battles.lastObject;
             BOOL duplicate = pvp && [last[@"day"] isEqual:day] && [last[@"result"] isEqual:@"unknown"] &&
                 [last[@"wins"] isEqual:wins] && [last[@"losses"] isEqual:losses];
-            // Never infer a result across a gap or replace an opening sample.
+            if ([last[@"result"] isEqual:@"unknown"]) {
+                BPPHistoryProgress prior = {NULL, StoredCounter(last[@"day"]), StoredCounter(last[@"wins"]),
+                    StoredCounter(last[@"losses"])};
+                unsigned result = BPPHistoryRecoveredResult(prior, current);
+                if (result) {
+                    NSMutableDictionary *row = [last mutableCopy];
+                    row[@"result"] = result == BPPHistoryWon ? @"win" : @"loss";
+                    row[@"resultTime"] = now;
+                    battles[battles.count - 1] = [row copy];
+                    recovered = YES;
+                    if (BPPDebugLogIsEnabled()) BPPDebugLog(@"history", result == BPPHistoryWon ?
+                        @"restore win" : @"restore loss");
+                }
+            }
             state = (BPPHistoryState){true, duplicate, duplicate, current.wins, current.losses};
         }
     }
@@ -555,14 +595,13 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     unsigned actions = BPPHistoryObserve(&state, phase, current.wins, current.losses);
     if (end && !(actions & BPPHistoryFinish)) return;
     nextRead = frame.now + 1;
-    NSNumber *now = @((int64_t)(NSDate.date.timeIntervalSince1970 * 1000));
     if (actions & BPPHistoryStart) {
         summary = @{@"id": NSUUID.UUID.UUIDString, @"hero": hero, @"firstSeen": now};
         latest = nil;
         currentRunID = summary[@"id"];
         battles = [NSMutableArray array];
     }
-    BOOL changed = actions != 0;
+    BOOL changed = recovered || actions != 0;
     if (!end && (!pvp || (actions & BPPHistoryBattle))) {
         NSDictionary *cards = ReadHistoryLoadout(frame.player);
         NSDictionary *attributes = ReadHistoryPlayerAttributes(frame.player);
@@ -583,6 +622,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
             row[@"wins"] = wins;
             row[@"losses"] = losses;
             [battles addObject:[row copy]];
+            if (BPPDebugLogIsEnabled()) BPPDebugLog(@"history", @"pvp recorded");
             NRBegin(currentRunID,row[@"id"],frame);
         }
     } else if (pvp && !state.interrupted && !battles.lastObject[@"duringCombat"] &&
@@ -596,6 +636,7 @@ static void RecordHistory(GameFrameSnapshot *frame) {
     }
     if ((actions & (BPPHistoryWon | BPPHistoryLost)) && battles.count) {
         NSMutableDictionary *row = [battles.lastObject mutableCopy];
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"history", (actions & BPPHistoryWon) ? @"win" : @"loss");
         row[@"result"] = (actions & BPPHistoryWon) ? @"win" : @"loss";
         row[@"resultTime"] = now;
         battles[battles.count - 1] = [row copy];
@@ -736,7 +777,18 @@ static BPPProbeCode ReadProfile(NSData *key, NSString **account) {
     return 0;
 }
 
-static BPPProbeCode ProfileCandidate(NSData *key) { return ReadProfile(key,NULL); }
+static BPPProbeCode SdkAccountCandidate(NSData *key) {
+    Object *identifier = Get(AccountSession(), "get_AccountId");
+    if (!UnityIsClass(identifier, "Int64")) return 0;
+    int64_t value = *(const int64_t *)unity.object_unbox(identifier);
+    if (value <= 0) return 0;
+    NSString *text = [NSString stringWithFormat:@"%lld", (long long)value];
+    return BPPProbeAlias(key, 'a', text.UTF8String, text.length);
+}
+
+static BPPProbeCode ProfileCandidate(NSData *key) {
+    return SdkAccountCandidate(key) ?: ReadProfile(key, NULL);
+}
 
 static NSString *LiveAccount(void) {
     if (![NSThread isMainThread] || !BindUnity() || !unity.class_is_inited ||
@@ -802,6 +854,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
     if (frame.isLowFreq && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
         BPPHistorySyncAccount();
     if (NativeReplayPlaybackActive()) {
+        RecordHistory(frame, YES);
         NRPlaybackTick(frame);
         return;
     }
@@ -816,7 +869,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         NRObserve(frame, YES);
         return;
     }
-    RecordHistory(frame);
+    RecordHistory(frame, NO);
     if (!frame.isLowFreq || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (frame.now >= nextMaintenance) {
         nextMaintenance = frame.now + 60;

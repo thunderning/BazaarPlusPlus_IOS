@@ -138,7 +138,7 @@ try {
             opponent.cards.board[1].attributes = { DamageAmount: -7, AmmoMax: 0 };
             opponent.cards.board[1].state = "<img src=bad>";
             if (window.late) return { replayBlock: window.block, total: 1, battles: [{ trace:window.traceSample, index: 0, favorite: !!window.favorites[id + ":0"], note: window.favorites[id + ":0"]?.note, day, hour: 3, time, result: "win",
-              opponent: { hero: "Mak" }, cards, duringCombat: { time: time + 1000, opponent, cards } }] };
+              opponent: { hero: "Mak", name:"opening", rankSource:"simOpponent", rank:"Legendary", division:0 }, cards, duringCombat: { time: time + 1000, opponent:{...opponent,rating:0}, cards } }] };
             return { total: 1, battles: [{ id:"battle", index:0, day, hour: 3, time, result: "win",
               opponent: window.missingOpeningOpponent ? undefined : opponent, cards: pair(21,13),
               duringCombat: { time: time + 1500, cards: pair(34,15,{ BuyPrice: 19 }),
@@ -823,7 +823,9 @@ try {
   await page.setViewportSize({ width: 667, height: 320 });
   await page.evaluate(() => { delete window.missingOpeningOpponent; window.late = true; return window.openHistory({ nativeClose: true }); });
   await dooley.click();
-  assert.match(await root.locator(".history-fight").first().getAttribute("aria-label"),/夜航/);
+  const legendaryFight = root.locator(".history-fight").first();
+  assert.match(await legendaryFight.getAttribute("aria-label"), /opening.*传说$/);
+  assert.equal(await legendaryFight.locator(".history-rank.Legendary").getAttribute("title"), "传说");
   await enemy.getByText(/对手阵容 · 夜航/).waitFor();
   await enemy.getByText("皮皮虾").waitFor();
   await checkBattleControls();

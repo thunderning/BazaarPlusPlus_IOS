@@ -1,4 +1,5 @@
 #import "HistoryValues.h"
+#include <string.h>
 
 // InstanceId and PlayerRankResponse are boxed record structs on 13334. Read
 // their declared fields through IL2CPP, without passing a box as a struct receiver.
@@ -13,13 +14,21 @@ NSString *BPPHistoryInstance(Object *identifier) {
 }
 
 // Display policy, not game limits. An unexpected tuple is not evidence of rank.
-static NSDictionary *RankFields(Object *rank, Object *division, Object *rating) {
-    if (!Box(rank,FindClass("BazaarGameShared.TempoNet.Enums","ERank"))) return nil;
+static NSDictionary *RankFields(Object *rank, Object *division, Object *rating, BOOL opponent) {
+    ClassInfo *type = FindClass("BazaarGameShared.TempoNet.Enums","ERank");
+    if (!Box(rank,type)) {
+        BOOL present = NO;
+        if (!opponent || !rank || strcmp(unity.class_get_name(unity.object_get_class(rank)),"Nullable`1") ||
+            !UnityFieldBool(rank,"hasValue",&present) || !present) return nil;
+        rank = UnityFieldObject(rank,"value");
+        if (!Box(rank,type)) return nil;
+    }
     NSString *name = UnityEnumName(rank);
     if (!name || ![@[@"Bronze",@"Silver",@"Gold",@"Diamond",@"Legendary"] containsObject:name]) return nil;
     int32_t d, r;
-    if (!UnityUnboxInt32(division,&d) || !UnityUnboxInt32(rating,&r) ||
-        d<0 || d>5 || r<1 || r>9999) return nil;
+    if (!UnityUnboxInt32(division,&d) || d<0 || d>5) return nil;
+    if (!UnityUnboxInt32(rating,&r) || r<1 || r>9999)
+        return opponent ? @{@"rank":name,@"division":@(d)} : nil;
     return @{@"rank":name,@"division":@(d),@"rating":@(r)};
 }
 
@@ -30,14 +39,14 @@ NSDictionary *BPPHistoryRank(Object *response) {
         season<1 || season>9999) return nil;
     NSMutableDictionary *fields = [RankFields(UnityFieldObject(response,"<Rank>k__BackingField"),
         UnityFieldObject(response,"<Division>k__BackingField"),
-        UnityFieldObject(response,"<Rating>k__BackingField")) mutableCopy];
+        UnityFieldObject(response,"<Rating>k__BackingField"),NO) mutableCopy];
     [fields setObject:@"rankResponse" forKey:@"source"];
     [fields setObject:@(season) forKey:@"season"];
     return [fields copy];
 }
 
 NSDictionary *BPPHistoryOpponentRank(Object *rank, Object *division, Object *rating) {
-    NSMutableDictionary *fields = [RankFields(rank,division,rating) mutableCopy];
+    NSMutableDictionary *fields = [RankFields(rank,division,rating,YES) mutableCopy];
     [fields setObject:@"simOpponent" forKey:@"rankSource"];
     return [fields copy];
 }

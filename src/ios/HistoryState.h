@@ -19,6 +19,7 @@ bool BPPHistoryOpponent(bool distinct, const char *combatant);
 bool BPPHistoryMetadata(const char *hero, const char *simHero);
 
 typedef struct { const char *hero; int day, wins, losses; } BPPHistoryProgress;
+unsigned BPPHistoryRecoveredResult(BPPHistoryProgress last, BPPHistoryProgress current);
 bool BPPHistoryContinues(bool sameRun, BPPHistoryProgress previous, BPPHistoryProgress current);
 
 // Local keyed digests only. A missing read differs from a verified null reference.
