@@ -1,6 +1,6 @@
 import { cardArt, createArtCache } from "./card-art.mjs";
 import {
-  catalogRevision, enchantmentLabel, projectTemplates, readCurrentCatalog, stripCoreOnlyFields,
+  catalogRevision, enchantmentLabel, liveCatalog, projectTemplates, readCurrentCatalog, stripCoreOnlyFields,
 } from "./catalog-data.mjs";
 import { effectLine, showEffects } from "./catalog-panel.mjs";
 import { heroes } from "./ten-win-panel.mjs";
@@ -460,17 +460,28 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   }
 
   async function readDefinitions(revision) {
-    let source;
-    if (revision) {
-      const response = await readCurrentCatalog();
-      if (!response.ok || catalogRevision(response) !== revision) return { rows: new Map() };
-      const { templates, translations } = await response.json();
-      source = projectTemplates(templates, translations);
-    } else {
-      source = await fetch("catalog.json").then(response => response.json());
+    function index(source, version) {
+      const rows = new Map(source.cards.map(card => [card.id, stripCoreOnlyFields(card)]));
+      return { rows, labels: source.labels, revision: version };
     }
-    const rows = new Map(source.cards.map(card => [card.id, stripCoreOnlyFields(card)]));
-    return { rows, labels: source.labels };
+
+    try {
+      const response = await readCurrentCatalog();
+      if (response?.ok) {
+        const version = catalogRevision(response);
+        if (revision && version !== revision) return { rows: new Map() };
+        const snapshot = await response.json();
+        // liveCatalog projects templates and attaches revision-scoped artwork.
+        const source = version && !revision
+          ? liveCatalog(sharedCatalog.getSeedMeta?.(), snapshot, version)
+          : projectTemplates(snapshot.templates, snapshot.translations);
+        if (source.cards.length) return index(source, version);
+      }
+    } catch {
+      // Only a cold load may substitute bundled definitions for a failed live read.
+    }
+    if (revision) return { rows: new Map() };
+    return index(await (await fetch("catalog.json")).json());
   }
 
   function definitions() {
@@ -490,7 +501,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     let timer, pending;
     try {
       pending = catalog ??= Promise.resolve().then(definitions);
-      const data = await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]);
+      const data = await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, 8000); })]);
       if (data?.rows instanceof Map && data.rows.size) return data;
     } catch {
       // A catalog failure must never invalidate verified event bytes.

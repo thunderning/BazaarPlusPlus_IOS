@@ -607,9 +607,34 @@ try {
   assert.equal(await inspection.locator(".detail-body:visible").evaluate(el => el.scrollTop), 0);
   await checkPreview("未知卡牌", "黄金", "寒冰");
   await page.evaluate(() => window.trimMemory("lobby"));
+  await page.unroute("**/current-catalog.json");
+  let reads = 0;
+  await page.route("**/current-catalog.json", async route => {
+    if (++reads !== 2) return route.fulfill({ status: 404 });
+    await new Promise(resolve => setTimeout(resolve, 2100));
+    const card = { ...live.templates[0], Id: "00BC52FF-CB37-4D7C-8526-BFA77D6FE4DC", InternalName: "和弦轰击枪" };
+    await route.fulfill({ headers: { ETag: '"v/1014"' }, json: { templates: [card], translations: {} } });
+  });
   await page.evaluate(() => window.openHistory());
   assert.equal(await page.locator("#ten-win-root").isVisible(), false);
   await root.locator(".history-run .history-complete").waitFor();
+  await dooley.click();
+  await root.getByText("灼烧梭鱼", { exact: true }).first().waitFor();
+  assert.equal(reads, 1);
+  await page.route("**/current-art/**", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
+  }));
+  await page.evaluate(async () => {
+    await window.trimMemory("inRun");
+    window.testCards = { board: [{ id: "00bc52ff-cb37-4d7c-8526-bfa77d6fe4dc", tier: "Bronze", slot: 0 }] };
+    await window.openHistory();
+  });
+  await dooley.click();
+  const fresh = root.locator(".history-card").filter({ hasText: "和弦轰击枪" });
+  await fresh.locator('img.loaded[src="current-art/v%2F1014/00bc52ff-cb37-4d7c-8526-bfa77d6fe4dc"]').waitFor({ timeout: 5000 });
+  assert.equal(reads, 2);
+  await page.unroute("**/current-art/**");
+  await page.evaluate(() => { delete window.testCards; });
   await page.route("**/catalog.json", route => route.abort());
   await page.evaluate(() => window.trimMemory("lobby"));
   await page.evaluate(() => window.openHistory());
