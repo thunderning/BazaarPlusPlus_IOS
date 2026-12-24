@@ -651,10 +651,9 @@ static void HealthControllers(Object **ui) {
 
 static void ProbeHealth(unsigned bit) {
     Object *ui[2]={Target(healthUI[0]),Target(healthUI[1])};
-    const MethodInfo *alive=Method(FindClass("UnityEngine","Object"),"op_Implicit",1);
     unsigned repaired=0;
     for (int i=0;i<2;i++) {
-        if (!ui[i] || !alive || !UnityUnboxBool(Call(alive,NULL,(void *[]){ui[i]},NULL))) {
+        if (!ui[i] || !Get(ui[i],"get_gameObject")) {
             Drop(&healthUI[i]);
             ui[i]=NULL;
             continue;
