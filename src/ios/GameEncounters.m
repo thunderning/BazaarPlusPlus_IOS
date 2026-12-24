@@ -1455,11 +1455,11 @@ static NSString *ExtraLabel(int index, BOOL dropdown) {
     NSString *lang = PreviewLanguage().lowercaseString;
     BOOL traditional = [lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"];
     BOOL chinese = !lang.length || [lang hasPrefix:@"zh"];
-    NSArray *labels = traditional ? @[@"?????", @"????", @"????", @"??????"] :
-        chinese ? @[@"?????", @"????", @"????", @"??????"] :
+    NSArray *labels = traditional ? @[@"雙語物品名", @"幀率優先", @"渲染比例", @"卡牌資訊位置"] :
+        chinese ? @[@"双语物品名", @"帧率优先", @"渲染比例", @"卡牌信息位置"] :
         @[@"Bilingual item names", @"Frame rate priority", @"Render scale", @"Card info position"];
     if (index < 2 || dropdown) return labels[index];
-    return [NSString stringWithFormat:@"%@%@%@", labels[index], chinese ? @"?" : @": ",
+    return [NSString stringWithFormat:@"%@%@%@", labels[index], chinese ? @"：" : @": ",
         BPPChoiceOptions(index, lang)[ChoiceIndex(index)]];
 }
 
@@ -1720,6 +1720,7 @@ static Object *ConfigureChoice(Object *root, int row, int index) {
             Object *choice = clone ? ConfigureChoice(clone, i, _choiceIndex[i]) : NULL;
             _dropdown[i] = choice != NULL;
             if (choice) {
+                BPPDebugLog(@"settings", [NSString stringWithFormat:@"dropdown=ready row=%d", i]);
                 extraRows[i] = clone;
                 extraControls[i] = choice;
                 continue;

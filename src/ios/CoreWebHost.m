@@ -806,12 +806,13 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 - (void)beginReplayCover {
     self.replayCovered = YES;
     self.replayLayout = self.loadingCover.historyLayout;
-    [self showLoadingCover:@"???????"];
+    [self showLoadingCover:@"正在进入回放…"];
     self.loadingCover.closeButton.hidden = YES;
     [self.window bringSubviewToFront:self.loadingCover];
 }
 
 - (void)endReplayCover {
+    if (!self.replayCovered) return;
     self.replayCovered = NO;
     self.loadingCover.historyLayout = self.replayLayout;
     self.replayLayout = nil;

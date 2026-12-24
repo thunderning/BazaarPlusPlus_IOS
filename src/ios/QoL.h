@@ -32,9 +32,9 @@ static inline NSArray<NSString *> *BPPChoiceOptions(int row, NSString *language)
     if (row != 3) return @[];
     NSString *lang = language.lowercaseString;
     if ([lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"])
-        return @[@"??????????", @"??????", @"????"];
+        return @[@"智能（擋住就換左側）", @"右側（原版）", @"始終左側"];
     if (!lang.length || [lang hasPrefix:@"zh"])
-        return @[@"??????????", @"??????", @"????"];
+        return @[@"智能（挡住就换左侧）", @"右侧（原版）", @"始终左侧"];
     return @[@"Auto (left when covering)", @"Right (native)", @"Always left"];
 }
 

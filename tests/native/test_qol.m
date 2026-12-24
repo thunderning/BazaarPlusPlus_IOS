@@ -28,11 +28,14 @@ int main(void) {
             }
             assert(BPPChoiceValue(row, -1) == -1 && BPPChoiceValue(row, count) == -1);
             assert(BPPChoiceIndex(row, -1) == 0 && BPPChoiceIndex(row, 999) == 0);
-            for (NSString *lang in @[@"zh-Hans", @"zh-Hant", @"en"])
-                assert(BPPChoiceOptions(row, lang).count == (NSUInteger)count);
+            for (NSString *lang in @[@"zh-Hans", @"zh-Hant", @"en"]) {
+                NSArray *options = BPPChoiceOptions(row, lang);
+                assert(options.count == (NSUInteger)count);
+                for (NSString *opt in options) assert(![opt containsString:@"?"]);
+            }
         }
-        assert([[BPPChoiceOptions(3, @"zh-Hant") lastObject] isEqual:@"????"]);
-        assert([[BPPChoiceOptions(3, @"zh-Hans") lastObject] isEqual:@"????"]);
+        assert([[BPPChoiceOptions(3, @"zh-Hant") lastObject] isEqual:@"始終左側"]);
+        assert([[BPPChoiceOptions(3, @"zh-Hans") lastObject] isEqual:@"始终左侧"]);
         assert([[BPPChoiceOptions(3, @"en") lastObject] isEqual:@"Always left"]);
         uintptr_t handle = 0x0000000123456780ULL;
         assert(BPPHandleFromNumber(@(handle)) == 0x0000000123456780ULL);

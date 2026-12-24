@@ -344,6 +344,12 @@ static void Advance(NRPhase next) {
     watch=(NRPlaybackWatch){0};
     UpdateFallback();
 }
+static void ReplyLaunch(id result, NSString *error) {
+    void (^cb)(id, NSString *) = launchReply;
+    launchReply = nil;
+    if (cb) cb(result, error);
+}
+
 static void StopPlayback(NSString *error) {
     if (!NRGuarded(&playback) || playback.phase>=NRReturning) return;
     playError=error ? [NSString stringWithFormat:@"%@ · %@",Stage(playback.phase),error] : nil;
@@ -351,8 +357,7 @@ static void StopPlayback(NSString *error) {
     if (!NRStop(&playback,Now())) return;
     if (NRRestoreCover(&handoff)) {
         [[CoreWebHost sharedHost] endReplayCover];
-        launchReply(@{@"started":@NO, @"reason":playError ?: @"?????"},nil);
-        launchReply=nil;
+        ReplyLaunch(@{@"started":@NO, @"reason":playError ?: @"回放启动失败"},nil);
         focus=nil;
         BPPDebugLog(@"playback", @"cover=restore");
     }
@@ -432,8 +437,7 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
         // Keep the managers deadline running if scene state is temporarily unavailable.
         if (handoff==NRCovered && playback.phase==NRManagers) {
             if (!NRTransfer(&handoff,playback.phase,NRSceneLoaded(NRLobbyScene),NRSceneLoaded(NRGameScene))) return;
-            launchReply(@{@"started":@YES},nil);
-            launchReply=nil;
+            ReplyLaunch(@{@"started":@YES},nil);
             [[CoreWebHost sharedHost] endReplayCover];
             [[CoreWebHost sharedHost] closeAll];
             BPPDebugLog(@"playback", @"cover=handoff");
@@ -477,7 +481,6 @@ static void ReplyDenied(NRDenial gate, NSString *reason, double begin, void (^re
 
 static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *expected, NSDictionary *opening,
                            double begin, void (^reply)(id,NSString *)) {
-    if (!NRBeginCover(&handoff)) { reply(nil,@"??????"); return; }
     NSString *run=request[@"run"],*bid=request[@"battle"];
     logQueue=BPPHistoryQueue();
     NSDictionary *position=[request[@"focus"] isKindOfClass:NSDictionary.class] ? request[@"focus"] : @{};
@@ -500,8 +503,20 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
     BPPDebugLog(@"playback", @"cover=begin");
     recordedFrames=0;
     unsigned long session=++generation;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20LL * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (session==generation && handoff==NRCovered) StopPlayback(@"回放启动超时");
+    });
     dispatch_async(dispatch_get_main_queue(),^{
-        if (session!=generation || playback.phase!=NRReading) return;
+        if (session!=generation || playback.phase!=NRReading) {
+            // A stale block must never dismiss a newer launch's cover.
+            if (launchReply==reply && NRRestoreCover(&handoff)) {
+                [[CoreWebHost sharedHost] endReplayCover];
+                focus=nil;
+                ReplyLaunch(@{@"started":@NO, @"reason":@"回放已取消"}, nil);
+                BPPDebugLog(@"playback", @"cover=cancel");
+            }
+            return;
+        }
         @try {
             NSString *denial=nil;
             if (PlayGate(SupportedBuild(),YES,NO,&denial)!=NRAllowed) { StopPlayback(denial); return; }
@@ -554,7 +569,12 @@ static void StartPlayback(NSDictionary *request, BOOL (^sourceOpen)(void), void 
                 ReplyDenied(NRInvalidRow,@"暂无回放素材或素材已损坏",begin,reply);
                 return;
             }
-            if (!NRStart(&playback,Now())) { ReplyDenied(NRBusy,DenialText(NRBusy),begin,reply); return; }
+            if (!NRBeginCover(&handoff)) { reply(nil,@"回放正在启动"); return; }
+            if (!NRStart(&playback,Now())) {
+                NRRestoreCover(&handoff);
+                ReplyDenied(NRBusy,DenialText(NRBusy),begin,reply);
+                return;
+            }
             LaunchPlayback(request,parts,expected,opening,begin,reply);
         });
     });
