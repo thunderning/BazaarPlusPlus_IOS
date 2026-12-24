@@ -1,6 +1,6 @@
 import { cardArt, createArtCache } from "./card-art.mjs";
 import {
-  catalogRevision, enchantmentLabel, projectTemplates, readCurrentCatalog, stripCoreOnlyFields,
+  catalogRevision, enchantmentLabel, extractSeedMeta, liveCatalog, projectTemplates, readCurrentCatalog, stripCoreOnlyFields,
 } from "./catalog-data.mjs";
 import { effectLine, showEffects } from "./catalog-panel.mjs";
 import { heroes } from "./ten-win-panel.mjs";
@@ -460,17 +460,40 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
   }
 
   async function readDefinitions(revision) {
-    let source;
-    if (revision) {
-      const response = await readCurrentCatalog();
-      if (!response.ok || catalogRevision(response) !== revision) return { rows: new Map() };
-      const { templates, translations } = await response.json();
-      source = projectTemplates(templates, translations);
-    } else {
-      source = await fetch("catalog.json").then(response => response.json());
+    function index(source, version) {
+      const rows = new Map(source.cards.map(card => [card.id, stripCoreOnlyFields(card)]));
+      return { rows, labels: source.labels, revision: version };
     }
-    const rows = new Map(source.cards.map(card => [card.id, stripCoreOnlyFields(card)]));
-    return { rows, labels: source.labels };
+
+    let bundled;
+    const readBundle = () => bundled ??= fetch("./catalog.json").then(response => response.json());
+    try {
+      const response = await readCurrentCatalog();
+      const version = response?.ok && catalogRevision(response);
+      if (version && (!revision || version === revision)) {
+        const snapshot = await response.json();
+        if (Array.isArray(snapshot?.templates) && snapshot.translations &&
+            typeof snapshot.translations === "object" && !Array.isArray(snapshot.translations)) {
+          if (revision) return index(projectTemplates(snapshot.templates, snapshot.translations), version);
+          let seedMeta = sharedCatalog.getSeedMeta?.();
+          if (!seedMeta) {
+            const seed = await readBundle().catch(() => null);
+            if (seed) {
+              seedMeta = extractSeedMeta(seed);
+              sharedCatalog.setSeedMeta?.(seedMeta);
+            }
+          }
+          const source = liveCatalog(seedMeta, snapshot, version);
+          if (source.cards.length) return index(source, version);
+        }
+      }
+    } catch {
+      // Only a cold load may substitute bundled definitions for a failed live read.
+    }
+    if (revision) return { rows: new Map() };
+    const fallback = await readBundle();
+    if (fallback && !sharedCatalog.getSeedMeta?.()) sharedCatalog.setSeedMeta?.(extractSeedMeta(fallback));
+    return index(fallback);
   }
 
   function definitions() {
@@ -490,7 +513,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     let timer, pending;
     try {
       pending = catalog ??= Promise.resolve().then(definitions);
-      const data = await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]);
+      const data = await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, 8000); })]);
       if (data?.rows instanceof Map && data.rows.size) return data;
     } catch {
       // A catalog failure must never invalidate verified event bytes.

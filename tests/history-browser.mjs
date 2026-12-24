@@ -607,9 +607,82 @@ try {
   assert.equal(await inspection.locator(".detail-body:visible").evaluate(el => el.scrollTop), 0);
   await checkPreview("未知卡牌", "黄金", "寒冰");
   await page.evaluate(() => window.trimMemory("lobby"));
+  await page.unroute("**/current-catalog.json");
+  let reads = 0, bundleReads = 0;
+  let catalogResponse;
+  await page.route("**/catalog.json", route => {
+    bundleReads++;
+    return route.continue();
+  });
+  await page.route("**/current-catalog.json", async route => {
+    if (++reads !== 2) return route.fulfill(catalogResponse ?? { status: 404 });
+    await new Promise(resolve => setTimeout(resolve, 2100));
+    const card = { ...live.templates[0], Id: "00BC52FF-CB37-4D7C-8526-BFA77D6FE4DC", InternalName: "和弦轰击枪" };
+    const old = { ...live.templates[0], ArtKey: "51cceffadb3791943bfaa9fafaefacd5" };
+    await route.fulfill({ headers: { ETag: '"v/1014"' }, json: { templates: [card, old], translations: {} } });
+  });
   await page.evaluate(() => window.openHistory());
   assert.equal(await page.locator("#ten-win-root").isVisible(), false);
   await root.locator(".history-run .history-complete").waitFor();
+  await dooley.click();
+  await root.getByText("灼烧梭鱼", { exact: true }).first().waitFor();
+  assert.equal(reads, 1);
+  await page.route("**/current-art/**", route => route.request().url().endsWith(live.templates[0].Id.toLowerCase())
+    ? route.abort() : route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
+  }));
+  await page.evaluate(async () => {
+    await window.trimMemory("inRun");
+    window.testCards = { board: [
+      { id: "00bc52ff-cb37-4d7c-8526-bfa77d6fe4dc", tier: "Bronze", slot: 0 },
+      { id: "8f18974c-eef9-4e82-a2d2-7f4e7c67daf8", tier: "Bronze", slot: 1, enchantment: "Toxic" },
+    ] };
+    await window.openHistory();
+  });
+  await dooley.click();
+  const fresh = root.locator(".history-card").filter({ hasText: "和弦轰击枪" });
+  await fresh.locator('img.loaded[src="current-art/v%2F1014/00bc52ff-cb37-4d7c-8526-bfa77d6fe4dc"]').waitFor({ timeout: 5000 });
+  assert.equal(reads, 2);
+  assert.equal(bundleReads, 2);
+  const oldCard = root.locator(".history-card").filter({ hasText: "灼烧梭鱼" });
+  await oldCard.locator('img[src="art/8f18974c-eef9-4e82-a2d2-7f4e7c67daf8.webp"]').waitFor();
+  await oldCard.click();
+  await checkPreview("灼烧梭鱼", "青铜", "毒素");
+  await page.unroute("**/current-art/**");
+  await page.evaluate(() => { delete window.testCards; });
+
+  const headers = { ETag: '"invalid-live"' };
+  const templates = [{ ...live.templates[0], InternalName: "无效实时目录" }];
+  for (catalogResponse of [
+    { json: { templates, translations: {} } },
+    { headers, json: { translations: {} } },
+    { headers, json: { templates } },
+    { headers, body: "{" },
+    { headers, json: { templates: [], translations: {} } },
+    { headers, json: { templates, translations: [] } },
+  ]) {
+    const before = bundleReads;
+    await page.evaluate(async () => {
+      await window.trimMemory("inRun");
+      await window.openHistory();
+    });
+    await dooley.click();
+    await root.getByText("灼烧梭鱼", { exact: true }).first().waitFor();
+    assert.equal(bundleReads, before + 1);
+  }
+  const afterFallback = bundleReads;
+  catalogResponse = { headers: { ETag: '"recovered"' }, json: {
+    templates: [{ ...live.templates[0], InternalName: "实时目录已恢复" }], translations: {},
+  } };
+  await page.evaluate(() => {
+    window.hidePanels();
+    return window.openHistory();
+  });
+  await dooley.click();
+  await root.getByText("实时目录已恢复", { exact: true }).first().waitFor();
+  assert.equal(bundleReads, afterFallback, "Reuse seed metadata from the static fallback");
+  catalogResponse = undefined;
+  await page.unroute("**/catalog.json");
   await page.route("**/catalog.json", route => route.abort());
   await page.evaluate(() => window.trimMemory("lobby"));
   await page.evaluate(() => window.openHistory());
