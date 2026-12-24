@@ -58,6 +58,11 @@ class HistoryBundleTests(unittest.TestCase):
 
 
 class BuildPluginToolchainTests(unittest.TestCase):
+    def test_qol_sources_linked_once(self):
+        for name in ("DisplayTuning.m", "TooltipExtras.m", "QoL.m"):
+            self.assertEqual(build_plugin.OBJC_SOURCES.count(name), 1)
+            self.assertTrue((ROOT / "src/ios" / name).is_file())
+
     def test_resolves_windows_llvm_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp)

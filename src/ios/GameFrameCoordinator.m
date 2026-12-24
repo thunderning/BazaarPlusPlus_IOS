@@ -1,3 +1,4 @@
+#import "DisplayTuning.h"
 #import "GameFrameCoordinator.h"
 #import "CombatStatus.h"
 #import "History.h"
@@ -728,6 +729,12 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     if (!plan.shouldRun) return;
 
     self.inFrame = YES;
+    static double nextDisplay;
+    double displayNow = CACurrentMediaTime();
+    if (plan.isLowFreq && displayNow >= nextDisplay) {
+        nextDisplay = displayNow + 1;
+        BPPDisplayTick(FindAllObjects);
+    }
     if (plan.isLowFreq) [self ensureCanvasCallback];
 
     // No stale Unity references from the lobby. Only the replay driver and clock

@@ -28,6 +28,7 @@ run_objc() {
     printf '%s passed\n' "$name"
 }
 
+run_objc qol src/ios/QoL.m
 run_c runtime_and_frame src/ios/UnityRuntimeCache.c src/ios/GameFrameSchedule.c
 run_c history src/ios/HistoryState.c src/ios/HistoryStore.c -lsqlite3 -lm
 run_c native_replay src/ios/NativeReplayStore.c -lz -lcrypto

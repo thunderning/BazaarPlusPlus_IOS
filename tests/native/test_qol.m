@@ -1,0 +1,69 @@
+#import "QoL.h"
+#include <assert.h>
+
+// Keep migration tests isolated from the test runner's persistent defaults.
+@interface QoLTestDefaults : NSUserDefaults {
+    NSMutableDictionary *values;
+}
+@end
+@implementation QoLTestDefaults
+- (BOOL)boolForKey:(NSString *)key {
+    return [[values objectForKey:key] boolValue];
+}
+- (void)setBool:(BOOL)value forKey:(NSString *)key {
+    if (!values) values = [NSMutableDictionary dictionary];
+    [values setObject:@(value) forKey:key];
+}
+@end
+
+int main(void) {
+    @autoreleasepool {
+        uintptr_t handle = 0x0000000123456780ULL;
+        assert(BPPHandleFromNumber(@(handle)) == 0x0000000123456780ULL);
+        assert(BPPHandleFromNumber(nil) == 0 && BPPHandleFromNumber(@0) == 0);
+        NSUserDefaults *defaults = [QoLTestDefaults new];
+        [defaults setBool:YES forKey:BPPNames];
+        [defaults setBool:YES forKey:BPPFrames];
+        assert(!BPPFramesPreference(defaults));
+        assert(![defaults boolForKey:BPPFrames] && [defaults boolForKey:@"BPPFramesHandleFixV1"]);
+        assert([defaults boolForKey:BPPNames]);
+        [defaults setBool:YES forKey:BPPFrames];
+        assert(BPPFramesPreference(defaults));
+
+        assert(ScalePercent(-1) == 100 && ScalePercent(101) == 100 && ScalePercent(0) == 100);
+        assert(NextScale(100) == 80 && NextScale(80) == 67 && NextScale(67) == 50 && NextScale(50) == 100);
+        assert(FrameTarget(YES, 144, 30) == 144 && FrameTarget(NO, 60, 144) == 120);
+        assert(FrameTarget(NO, 60, -1) == 0 && FrameTarget(NO, 60, 45) == 45);
+        assert(CapChange(YES, YES, YES, NO) == 0 && CapChange(YES, NO, YES, NO) == -1);
+        assert(CapChange(YES, NO, NO, YES) == 0 && CapChange(NO, NO, NO, YES) == 1);
+        assert(CapChange(NO, NO, NO, NO) == 0);
+        NSNumber *saved = QoLSavedTiming(nil, 33.25f);
+        saved = QoLSavedTiming(saved, 8.33f);
+        assert(saved.floatValue == 33.25f);
+        assert(QoLSavedTiming(nil, 16.5f).floatValue == 16.5f);
+        assert([QoLAppendMissing(nil, @"M") isEqual:@"M"]);
+        assert([QoLAppendMissing(@"", @"M") isEqual:@"M"]);
+        assert([QoLAppendMissing(@" \n\t", @"M") isEqual:@"M"]);
+        assert([QoLAppendMissing(@"P", @"M") isEqual:@"P\nM"]);
+        assert([QoLAppendMissing(@"P\nM", @"M") isEqual:@"P\nM"]);
+        assert([QoLAppendMissing(@"P", nil) isEqual:@"P"]);
+        NSString *title = QoLTitle(@"剑", @" Sword ");
+        assert([title isEqual:@"剑\n<size=52%>Sword</size>"]);
+        assert([QoLTitle(title, @"Sword") isEqual:title]);
+        assert([QoLTitle(@"Sword", @" Sword ") isEqual:@"Sword"]);
+        assert([QoLTitle(@"剑", nil) isEqual:@"剑"]);
+        NSString *missing = QoLMissing([NSSet setWithObject:@"Weapon"], @"en");
+        assert([missing hasPrefix:@"Missing Types: Friend, Aquatic"] && ![missing containsString:@"Merchant"]);
+        assert([QoLMissing(nil, @"zh-tw") hasPrefix:@"尚缺類型： 武器"]);
+        assert([QoLMissing(nil, @"zh-cn") hasPrefix:@"尚缺类型： 武器"]);
+        assert([QoLReward(@"Q", @"<size=80%>A</size>", nil) containsString:@"<size=61%>"]);
+        NSString *text = QoLReward(@" Q ", @"A\nB", @" A B ");
+        assert([text isEqual:@"Q\n<size=76%>A B</size>"]);
+        assert([QoLReward(text, @"A B", nil) isEqual:text]);
+        assert([QoLReward(@"Q", @"A", @"B") isEqual:@"Q\n<size=76%>A / B</size>"]);
+        assert([QoLReward(@"Q", nil, nil) isEqual:@"Q"]);
+        assert([QoLBase(text, @" Q ", text) isEqual:@" Q "]);
+        assert([QoLBase(@"New", @" Q ", text) isEqual:@"New"]);
+    }
+    return 0;
+}
