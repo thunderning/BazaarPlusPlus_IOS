@@ -1,8 +1,35 @@
 #import "QoL.h"
 #include <assert.h>
 
+// Keep migration tests isolated from the test runner's persistent defaults.
+@interface QoLTestDefaults : NSUserDefaults {
+    NSMutableDictionary *values;
+}
+@end
+@implementation QoLTestDefaults
+- (BOOL)boolForKey:(NSString *)key {
+    return [[values objectForKey:key] boolValue];
+}
+- (void)setBool:(BOOL)value forKey:(NSString *)key {
+    if (!values) values = [NSMutableDictionary dictionary];
+    [values setObject:@(value) forKey:key];
+}
+@end
+
 int main(void) {
     @autoreleasepool {
+        uintptr_t handle = 0x0000000123456780ULL;
+        assert(BPPHandleFromNumber(@(handle)) == 0x0000000123456780ULL);
+        assert(BPPHandleFromNumber(nil) == 0 && BPPHandleFromNumber(@0) == 0);
+        NSUserDefaults *defaults = [QoLTestDefaults new];
+        [defaults setBool:YES forKey:BPPNames];
+        [defaults setBool:YES forKey:BPPFrames];
+        assert(!BPPFramesPreference(defaults));
+        assert(![defaults boolForKey:BPPFrames] && [defaults boolForKey:@"BPPFramesHandleFixV1"]);
+        assert([defaults boolForKey:BPPNames]);
+        [defaults setBool:YES forKey:BPPFrames];
+        assert(BPPFramesPreference(defaults));
+
         assert(ScalePercent(-1) == 100 && ScalePercent(101) == 100 && ScalePercent(0) == 100);
         assert(NextScale(100) == 80 && NextScale(80) == 67 && NextScale(67) == 50 && NextScale(50) == 100);
         assert(FrameTarget(YES, 144, 30) == 144 && FrameTarget(NO, 60, 144) == 120);

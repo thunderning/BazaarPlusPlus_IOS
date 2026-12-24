@@ -1598,7 +1598,7 @@ static NSString *ExtraLabel(int index) {
     Object *extraRows[3] = {}, *extraToggles[3] = {};
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     _extraState[0] = [defaults boolForKey:BPPNames];
-    _extraState[1] = [defaults boolForKey:BPPFrames];
+    _extraState[1] = BPPFramesPreference(defaults);
     _extraState[2] = ScalePercent([defaults integerForKey:BPPScale]) != 100;
     for (int i = 0; i < 3 && !settingFailure; i++) {
         extraRows[i] = UnityCloneInactiveTransform(donorRoot, section);

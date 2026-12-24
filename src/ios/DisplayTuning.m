@@ -65,18 +65,26 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *)) {
     static NSMutableDictionary<NSNumber *, NSNumber *> *timings;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     TuneScale(ScalePercent([defaults integerForKey:BPPScale]));
-    BOOL enabled = [defaults boolForKey:BPPFrames];
+    BOOL enabled = BPPFramesPreference(defaults);
     if (!enabled) {
         bool on = true;
         for (NSValue *key in held.allKeys) {
-            GCHandle handle = held[key].unsignedIntValue;
+            GCHandle handle = BPPHandleFromNumber(held[key]);
+            if (!handle) {
+                [held removeObjectForKey:key];
+                continue;
+            }
             if (!WritePrimitive(unity.gchandle_get_target(handle), "DynamicFrameCapping", "Boolean", &on)) continue;
             unity.gchandle_free(handle);
             [held removeObjectForKey:key];
         }
         if (held.count) return;
         for (NSNumber *key in timings.allKeys) {
-            GCHandle handle = key.unsignedIntValue;
+            GCHandle handle = BPPHandleFromNumber(key);
+            if (!handle) {
+                [timings removeObjectForKey:key];
+                continue;
+            }
             Object *controller = unity.gchandle_get_target(handle);
             float original = timings[key].floatValue;
             BOOL ready = NO;
@@ -102,7 +110,8 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *)) {
         if (!UnityFieldFloat(controller, "_targetFrameTimeing", &baseline)) continue;
         NSNumber *owner = nil;
         for (NSNumber *handle in timings) {
-            if (unity.gchandle_get_target(handle.unsignedIntValue) == controller) {
+            GCHandle saved = BPPHandleFromNumber(handle);
+            if (saved && unity.gchandle_get_target(saved) == controller) {
                 owner = handle;
                 break;
             }

@@ -4,6 +4,13 @@
 #define BPPFrames @"BPPFramePriority"
 #define BPPScale @"BPPRenderScale"
 
+// GCHandle is uintptr_t. Keep the full pointer width across NSNumber storage.
+static inline uintptr_t BPPHandleFromNumber(NSNumber *number) {
+    return number ? (uintptr_t)number.unsignedLongLongValue : 0;
+}
+
+BOOL BPPFramesPreference(NSUserDefaults *defaults);
+
 static inline int ScalePercent(NSInteger n) {
     return n == 80 || n == 67 || n == 50 ? (int)n : 100;
 }

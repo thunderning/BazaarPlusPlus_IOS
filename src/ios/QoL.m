@@ -1,6 +1,15 @@
 #import "QoL.h"
 #include <math.h>
 
+BOOL BPPFramesPreference(NSUserDefaults *defaults) {
+    NSString *marker = @"BPPFramesHandleFixV1";
+    if (![defaults boolForKey:marker]) {
+        [defaults setBool:NO forKey:BPPFrames];
+        [defaults setBool:YES forKey:marker];
+    }
+    return [defaults boolForKey:BPPFrames];
+}
+
 static NSString *Trim(NSString *s) {
     return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
