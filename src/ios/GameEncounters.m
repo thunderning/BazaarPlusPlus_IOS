@@ -1,3 +1,5 @@
+#import "TooltipExtras.h"
+#import "QoL.h"
 #import "GameEncounters.h"
 #import "HistoryArchive.h"
 #import "NativeReplay.h"
@@ -1438,12 +1440,23 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
 - (void)updateWithSnapshot:(GameFrameSnapshot *)snapshot coordinator:(GameFrameCoordinator *)coordinator;
 @end
 
+static NSString *ExtraLabel(int index) {
+    NSString *lang = PreviewLanguage().lowercaseString;
+    NSArray *labels = [lang hasPrefix:@"zh-t"] ? @[@"雙語物品名", @"幀率優先", @"渲染比例："] :
+        !lang.length || [lang hasPrefix:@"zh"] ? @[@"双语物品名", @"帧率优先", @"渲染比例："] :
+        @[@"Bilingual item names", @"Frame rate priority", @"Render scale: "];
+    return index == 2 ? [labels[index] stringByAppendingFormat:@"%d%%",
+        ScalePercent([NSUserDefaults.standardUserDefaults integerForKey:BPPScale])] : labels[index];
+}
+
 @implementation PreviewSettings {
     GCHandle _section;
     GCHandle _navigation;
     GCHandle _setting;
     GCHandle _combatSetting;
     GCHandle _perfHudSetting;
+    GCHandle _extra[3], _scaleRow;
+    BOOL _extraState[3];
     GCHandle _debugSetting;
     BOOL _previousDebugSetting;
     BOOL _sectionVisible;
@@ -1472,7 +1485,7 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_extra[0], &_extra[1], &_extra[2], &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -1582,6 +1595,17 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
     NSString *perfHudFailure = SettingsResetToggle(perfHudToggle, _previousPerfHudSetting);
     NSString *replayFailure = SettingsResetToggle(replayToggle, _previousReplayRecordingSetting);
     NSString *debugFailure = SettingsResetToggle(debugToggle, _previousDebugSetting);
+    Object *extraRows[3] = {}, *extraToggles[3] = {};
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    _extraState[0] = [defaults boolForKey:BPPNames];
+    _extraState[1] = [defaults boolForKey:BPPFrames];
+    _extraState[2] = ScalePercent([defaults integerForKey:BPPScale]) != 100;
+    for (int i = 0; i < 3 && !settingFailure; i++) {
+        extraRows[i] = UnityCloneInactiveTransform(donorRoot, section);
+        extraToggles[i] = [UnityComponentsInChildren(extraRows[i], toggleType) firstObject].pointerValue;
+        settingFailure = SettingsResetToggle(extraToggles[i], _extraState[i]);
+        if (!settingFailure) SettingsLabels(extraRows[i], ExtraLabel(i));
+    }
     if (navigationFailure || settingFailure || combatFailure || perfHudFailure || replayFailure || debugFailure) {
         [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@ perf=%@ replay=%@ debug=%@",
             navigationFailure ?: @"ready", settingFailure ?: @"ready", combatFailure ?: @"ready", perfHudFailure ?: @"ready", replayFailure ?: @"ready", debugFailure ?: @"ready"]];
@@ -1603,7 +1627,9 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
     SettingsLabels(debugRow, [language hasPrefix:@"zh-t"] ? @"診斷除錯日誌" :
         !language.length || [language hasPrefix:@"zh"] ? @"诊断调试日志" : @"Diagnostic debug log");
     _debugSetting = unity.gchandle_new(debugToggle, false);
-    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow};
+    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, extraRows[0], extraRows[1], extraRows[2]};
+    for (int i = 0; i < 3; i++) _extra[i] = unity.gchandle_new(extraToggles[i], false);
+    _scaleRow = unity.gchandle_new(extraRows[2], false);
     _donorHeight = SettingsLayout(donorRoot, donorSection, section, rows, sizeof(rows) / sizeof(rows[0]));
     _replayRecordingSetting = unity.gchandle_new(replayToggle, false);
     _section = unity.gchandle_new(section, false);
@@ -1633,6 +1659,27 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
     _mountStatus = _nativeNavigation ? @"settings-mounted-native-scroll-spy" :
         [@"settings-mounted-manual-scroll " stringByAppendingString:navigationIssue];
     [self rebuildSection:section content:content];
+}
+
+- (void)pollExtras {
+    for (int i = 0; i < 3; i++) {
+        Object *control = _extra[i] ? unity.gchandle_get_target(_extra[i]) : NULL;
+        Object *value = Get(control, "get_isOn");
+        if (!value || BoxedTrue(value) == _extraState[i]) continue;
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        if (i == 2) {
+            int percent = NextScale([defaults integerForKey:BPPScale]);
+            [defaults setInteger:percent forKey:BPPScale];
+            bool on = percent != 100;
+            SetProperty(control, "SetIsOnWithoutNotify", &on);
+            SettingsLabels(unity.gchandle_get_target(_scaleRow), ExtraLabel(i));
+            _extraState[i] = on;
+        } else {
+            _extraState[i] = BoxedTrue(value);
+            [defaults setBool:_extraState[i] forKey:i ? BPPFrames : BPPNames];
+        }
+        BPPDebugLog(@"settings", [NSString stringWithFormat:@"extra=%d enabled=%d", i, _extraState[i]]);
+    }
 }
 
 - (void)updateWithSnapshot:(GameFrameSnapshot *)snapshot coordinator:(GameFrameCoordinator *)coordinator {
@@ -3372,6 +3419,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *player = snapshot.player;
     BOOL combat = snapshot.combat;
     NSTimeInterval now = snapshot.now;
+    [self.previewSettings pollExtras];
     BOOL background = snapshot.isLowFreq;
     if (background) {
         [self.previewSettings updateWithSnapshot:snapshot coordinator:coordinator];
@@ -3476,6 +3524,20 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     }
     if (background && !combat) {
         [self prepareDetails:data currentState:snapshot.currentState player:player role:role];
+    }
+    Object *visibleCard = primaryVisible ? primaryCard : NULL;
+    static double nextExtras;
+    static Object *lastCard;
+    static BOOL lastNames;
+    BOOL names = visibleCard && [NSUserDefaults.standardUserDefaults boolForKey:BPPNames];
+    if (visibleCard != lastCard || names != lastNames || (visibleCard && now >= nextExtras)) {
+        lastNames = names;
+        lastCard = visibleCard;
+        nextExtras = now + .2;
+        Object *model = visibleCard ? ItemTemplate(data, visibleCard) : NULL;
+        Object *enchant = model ? EnumDictionaryValue(Get(model, "get_Enchantments"), Get(visibleCard, "get_Enchantment")) : NULL;
+        BPPTooltipExtras(primary, visibleCard, primaryData, model, enchant, player,
+            visibleCard ? PassiveText(PassiveEffect(primary)) : NULL, PreviewLanguage().lowercaseString, TagNames);
     }
     self.presenting = NO;
 }

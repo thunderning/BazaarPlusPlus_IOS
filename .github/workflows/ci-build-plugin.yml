@@ -84,6 +84,8 @@ jobs:
             tests/native/test_runtime_and_frame.c src/ios/UnityRuntimeCache.c \
             src/ios/GameFrameSchedule.c -o "$RUNNER_TEMP/test_native"
           "$RUNNER_TEMP/test_native"
+          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_qol.m src/ios/QoL.m -framework Foundation -o "$RUNNER_TEMP/test_qol"
+          "$RUNNER_TEMP/test_qol"
 
       - name: Build and verify the standalone iOS dylib
         run: |
