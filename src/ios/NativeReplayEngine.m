@@ -560,9 +560,11 @@ static BOOL NeedsSkills(int expected,int actual,unsigned retries,int side) {
 
 static GCHandle healthUI[2];
 static double playingSince;
+static BOOL hasPlayingSince;
 static unsigned healthProbeMask;
 static void ResetHealthProbes(void) {
     playingSince=0;
+    hasPlayingSince=NO;
     healthProbeMask=0;
 }
 
@@ -623,7 +625,7 @@ static NSString *HiddenAncestor(Object *go) {
 }
 
 static NSString *HealthSnapshot(Object *c,NSString *side) {
-    HealthNodes n=HealthOf(c);
+    HealthNodes n=c ? HealthOf(c) : (HealthNodes){0};
     NSString *a=HiddenAncestor(n.go) ?: HiddenAncestor(n.parent) ?: HiddenAncestor(n.status);
     return [NSString stringWithFormat:@"%@ ui=%d/%d barGo=%d/%d barParent=%d/%d statusParent=%d/%d %@Anc=%@",
         side,!!c,HierActive(HealthGO(c)),SelfActive(n.go),HierActive(n.go),
@@ -649,8 +651,14 @@ static void HealthControllers(Object **ui) {
 
 static void ProbeHealth(unsigned bit) {
     Object *ui[2]={Target(healthUI[0]),Target(healthUI[1])};
+    const MethodInfo *alive=Method(FindClass("UnityEngine","Object"),"op_Implicit",1);
     unsigned repaired=0;
     for (int i=0;i<2;i++) {
+        if (!ui[i] || !alive || !UnityUnboxBool(Call(alive,NULL,(void *[]){ui[i]},NULL))) {
+            Drop(&healthUI[i]);
+            ui[i]=NULL;
+            continue;
+        }
         HealthNodes n=HealthOf(ui[i]);
         // Only a closed local node warrants a refill.
         if (!n.bar || !NeedsHealthRepair(!n.go || SelfActive(n.go),!n.parent || SelfActive(n.parent),
@@ -903,9 +911,15 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
             // The Unity Replay button starts playback directly, without ReplayAgain.
             if (UnityUnboxBool(playing)) {
                 if (phase==NRFinished) REQUIRE(Suppress(board ?: Board(),NO),@"重播控制接管失败");
-                if (phase!=NRPlaying) ResetHealthProbes();
-                else {
-                    if (changed) playingSince=elapsed;
+                if (phase!=NRPlaying) {
+                    ResetHealthProbes();
+                    playingSince=elapsed;
+                    hasPlayingSince=YES;
+                } else {
+                    if (!hasPlayingSince || elapsed<playingSince) {
+                        playingSince=elapsed;
+                        hasPlayingSince=YES;
+                    }
                     unsigned bit=HealthProbeStep(elapsed-playingSince,healthProbeMask);
                     if (bit) {
                         healthProbeMask|=bit;

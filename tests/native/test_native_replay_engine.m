@@ -28,7 +28,16 @@ Object *UnityCreateSessionAction(uintptr_t key,void (*callback)(uintptr_t,const 
     tap=callback;
     return failAction ? NULL : &action;
 }
-static GCHandle RootObject(Object *o,bool pinned) { roots++; return (GCHandle)o; }
+static Object playerUI={"BoardUIController"},opponentUI={"BoardUIController"},emptyEvent={"Event"};
+static Object playerBar={"HealthBarController"},playerGo={"GameObject"};
+static int healthAlloc,healthFree,repairs;
+static BOOL destroyed;
+static NSMutableArray *healthTrace;
+static GCHandle RootObject(Object *o,bool pinned) {
+    if (o==&playerUI || o==&opponentUI) healthAlloc++;
+    else roots++;
+    return (GCHandle)o;
+}
 static Object player={"Player"},hand={"Hand"},container={"SocketedContainer"},skills={"List"},
     item={"ItemCard"},skill={"SkillCard"},updates={"Dictionary"},update={"SimUpdateCard"},
     stats={"Stats"},attrs={"Attributes"},optional={"Nullable"},enumBox={"Enum"},tags={"HashSet"};
@@ -46,7 +55,10 @@ bool NRLiveLobby(void) { return liveLobby; }
 NRFlag NRSceneLoaded(int sceneID) { return sceneID==NRGameScene ? NRYes : NRNo; }
 static ClassInfo *ObjectClass(Object *obj) { return (ClassInfo *)obj->kind; }
 static Object *Unroot(GCHandle h) { return (Object *)h; }
-static void Free(GCHandle h) { if ((Object *)h==&controller || (Object *)h==&action) roots--; }
+static void Free(GCHandle h) {
+    if ((Object *)h==&playerUI || (Object *)h==&opponentUI) healthFree++;
+    if ((Object *)h==&controller || (Object *)h==&action) roots--;
+}
 static Object *TypeObjectStub(const Type *t) {
     return !strcmp((const char *)t,recapHint.kind) ? &recapHint : &rm;
 }
@@ -60,16 +72,22 @@ BOOL UnityUnboxBool(Object *value) { return value==&done; }
 Object *BPPCombatBoard(NSTimeInterval now) { boardReads++; return &board; }
 Object *BPPCombatGameService(NSTimeInterval now) { return &service; }
 Object *UnityStaticGetter(ClassInfo *k,const char *method) {
+    if (healthTrace && !strcmp(method,"get_Run")) return &rm;
     if (!strcmp(method,"get_CurrentState")) { reads++; return &state; }
     if (!strcmp(method,"get_BlockInput")) return closingRecap ? &done : &off;
     return !strcmp(method,"get_Instance") ? &instance : NULL;
 }
-Object *UnityStaticFieldObject(ClassInfo *k,const char *field) { return !strcmp(field,"_serviceMap") ? &rm : !strcmp(field,"_gameSimHandler") && handlerReady ? &handler : !strcmp(field,"_messageProcessor") && handlerReady ? &proc : NULL; }
+Object *UnityStaticFieldObject(ClassInfo *k,const char *field) {
+    if (!strcmp(field,"TryShowEmptyOpponentHealthBar")) return &emptyEvent;
+    return !strcmp(field,"_serviceMap") ? &rm : !strcmp(field,"_gameSimHandler") && handlerReady ? &handler : !strcmp(field,"_messageProcessor") && handlerReady ? &proc : NULL; }
 static Object health={"HealthBarController"},healthGo={"GameObject"};
 BOOL UnityUnboxFloat(Object *value,float *out) { return NO; }
 NSString *UnityManagedString(Object *value) { return nil; }
 Object *UnityFieldObject(Object *o,const char *field) {
-    if (o==&controller && !strcmp(field,"HealthBar")) return &health;
+    assert(!destroyed || o!=&opponentUI);
+    if (o==&opponentUI && !strcmp(field,"combatantId")) return &enumBox;
+    if (o==&playerUI && !strcmp(field,"HealthBar")) return &playerBar;
+    if ((o==&controller || o==&opponentUI) && !strcmp(field,"HealthBar")) return &health;
     if (o==&instance && !strcmp(field,"_sharedVariablesSo")) return &shared;
     if (o==&board && !strcmp(field,"boardRecapReplayButtonsController")) return &controller;
     if (o==&controller && !strcmp(field,"ContinueClicked")) return continueAction;
@@ -97,6 +115,9 @@ static int activated,fallback;
 static BOOL activeBar;
 Object *Get(Object *o,const char *method) {
     if (!strcmp(method,"get_IsHealthBarActive")) return &done;
+    if (healthTrace && o==&rm && (!strcmp(method,"get_Player") || !strcmp(method,"get_Opponent"))) return &player;
+    if (o==&playerBar && !strcmp(method,"get_gameObject")) return &playerGo;
+    if (o==&playerGo && !strcmp(method,"get_activeSelf")) return &done;
     if (o==&health && !strcmp(method,"get_gameObject")) return &healthGo;
     if (o==&healthGo && !strcmp(method,"get_activeSelf")) return activeBar ? &done : &off;
     if (!o) return NULL;
@@ -130,6 +151,13 @@ Object *Get(Object *o,const char *method) {
     return NULL;
 }
 void UnitySetArg(Object *o,const char *method,void *arg) {
+    if (o==&health || o==&playerBar) {
+        if (healthTrace) [healthTrace addObject:@(method)];
+        if (!strcmp(method,"RefillHealthBar")) {
+            if (healthTrace) assert(*(float *)arg==1.0f);
+            else if (*(float *)arg==0.25f) repairs++;
+        }
+    }
     if (o==&healthGo && !strcmp(method,"SetActive")) activeBar=*(bool *)arg;
     assert(o!=&done);
     assert(o!=&recapButton && o!=&recapObject);
@@ -149,6 +177,7 @@ void UnitySetArg(Object *o,const char *method,void *arg) {
 static BOOL missingBoardToggle;
 static int controllerTransitions;
 const MethodInfo *Method(ClassInfo *k,const char *name,int arity) {
+    if (!strcmp(name,"Trigger") && arity==1) return NULL;
     if (missingBoardToggle && !strcmp(name,"ShowReplayAndRecapButtons") && arity==2) return NULL;
     return k ? (const MethodInfo *)name : NULL;
 }
@@ -156,6 +185,12 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (ok) *ok=m!=NULL;
     if (!m) return NULL;
     const char *name=(const char *)m;
+    if (!strcmp(name,"op_Implicit")) {
+        assert(!o && (args[0]==&playerUI || args[0]==&opponentUI));
+        return destroyed && args[0]==&opponentUI ? &off : &done;
+    }
+    if (o==&playerUI || o==&opponentUI) [healthTrace addObject:@(name)];
+    if (o==&emptyEvent && !strcmp(name,"Trigger")) [healthTrace addObject:@"TryShowEmptyOpponentHealthBar"];
     if (!strcmp(name,"ActivateCombatUI")) { activated++; return NULL; }
     if (!strcmp(name,"ActivateHealthBar")) { fallback++; return NULL; }
     if (!strcmp(name,"GetComponent")) {
@@ -211,16 +246,23 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     return NULL;
 }
 const MethodInfo *Overload(ClassInfo *c,const char *n,int count,unsigned i,ClassInfo *k) {
-    if (!strcmp(n,"FindObjectsByType")) searches++;
+    if (!strcmp(n,"FindObjectsByType")) {
+        searches++;
+        if (healthTrace) return (const MethodInfo *)n;
+    }
     if (!strcmp(n,"GetComponent") && !strcmp((const char *)c,recapObject.kind) &&
         count==1 && i==0 && !strcmp((const char *)k,"Type")) return (const MethodInfo *)n;
     return NULL;
 }
 Object *UnityNamedEnum(ClassInfo *k,const char *s) { return &enumBox; }
-NSString *UnityEnumName(Object *v) { return nil; }
+NSString *UnityEnumName(Object *v) { return healthTrace && v==&enumBox ? @"Opponent" : nil; }
 BOOL UnityUnboxInt32(Object *v,int32_t *out) { return NO; }
 BOOL UnityIsActiveInHierarchy(Object *c) { return NO; }
-NSArray *UnityObjectsInList(Object *o,ClassInfo *k) { return nil; }
+NSArray *UnityObjectsInList(Object *o,ClassInfo *k) {
+    if (healthTrace && !strcmp((const char *)k,"BoardUIController"))
+        return @[[NSValue valueWithPointer:&playerUI],[NSValue valueWithPointer:&opponentUI]];
+    return nil;
+}
 BOOL UnityHasGCWriteBarrier(void) { return NO; }
 void UnityGCWriteBarrierSet(Object *o,void **slot,void *v) { abort(); }
 
@@ -268,6 +310,20 @@ int main(void) {
     assert(!NeedsSkills(2,0,1,0) && !NeedsSkills(2,2,0,1));
     assert(!NeedsSkills(0,0,0,0) && !NeedsSkills(2,-1,0,0));
     @autoreleasepool {
+        healthTrace=[NSMutableArray array];
+        activeBar=NO;
+        Health(NO);
+        NSArray *expected=@[@"UpdateAllUI",@"ShowEmptyPlayerHealthBar",@"UpdateAllUI",@"TryShowEmptyOpponentHealthBar",
+            @"ActivateCombatUI",@"ToggleBarParent",@"ToggleStatusNumbers",@"RefillHealthBar",
+            @"ActivateCombatUI",@"ActivateHealthBar",@"ToggleBarParent",@"ToggleStatusNumbers",@"RefillHealthBar"];
+        assert([healthTrace isEqual:expected] && activeBar && fallback==2);
+        healthTrace=nil;
+        assert(healthAlloc==2 && !healthFree);
+        destroyed=YES;
+        ProbeHealth(1);
+        assert(healthUI[0] && !healthUI[1] && healthFree==1);
+        destroyed=NO;
+        healthUI[1]=RootObject(&opponentUI,false);
         NSDictionary *card=@{@"instanceId":@"i",@"id":@"43038b47-ca68-440a-aec8-b32f7da96cf6",@"type":@"Item",@"slot":@2,
             @"size":@"Medium",@"tier":@"Gold",@"enchantment":@"Shiny",@"attributes":@{@"DamageAmount":@27},@"tags":@[@"Weapon"]};
         NSDictionary *ability=@{@"instanceId":@"s",@"id":@"43038b47-ca68-440a-aec8-b32f7da96cf6",@"type":@"Skill"};
@@ -301,15 +357,18 @@ int main(void) {
         assert(!NREngineReplay() && calls==1);
         assert(NREngineTick(NRStarting,0.1,YES,&failure)==NRPlaying && !failure);
         continueAction=exitAction=&handler;
-        assert(NREngineTick(NRPlaying,1,YES,&failure)==NRPlaying && continueAction==&action && exitAction==&action);
+        assert(hasPlayingSince && playingSince==0.1 && !healthProbeMask);
+        assert(NREngineTick(NRPlaying,0,YES,&failure)==NRPlaying && continueAction==&action && exitAction==&action);
         tap(callbackToken,NULL);
         assert(!NREngineTakeExit() && !activeButton && !interactable);
-        assert(!healthProbeMask);
-        healthUI[1]=(GCHandle)&controller;
+        assert(hasPlayingSince && playingSince==0 && !healthProbeMask);
+        assert(NREngineTick(NRPlaying,0.199,YES,&failure)==NRPlaying && !healthProbeMask);
         activeBar=NO;
+        assert(NREngineTick(NRPlaying,0.2,YES,&failure)==NRPlaying && healthProbeMask==1 && repairs==1 && activeBar);
+        assert(NREngineTick(NRPlaying,0.799,YES,&failure)==NRPlaying && healthProbeMask==1);
+        assert(NREngineTick(NRPlaying,0.8,YES,&failure)==NRPlaying && healthProbeMask==3 && repairs==1);
         HotFrames(NRPlaying,1);
-        assert(healthProbeMask==3 && activeBar && fallback==1);
-        healthUI[1]=0;
+        assert(repairs==1 && fallback==2);
         AssertNoRecapHint();
         playing=NO;
         assert(NREngineTick(NRPlaying,3.1,YES,&failure)==NRFinished && !failure);
@@ -337,7 +396,7 @@ int main(void) {
         assert(NREngineReplay() && calls==1 && !activeButton);
         assert(NREngineTick(NRFinished,4,YES,&failure)==NRPlaying && calls==1);
         playing=NO;
-        assert(!healthProbeMask && !playingSince);
+        assert(!healthProbeMask && hasPlayingSince && playingSince==4);
         assert(NREngineTick(NRPlaying,5,YES,&failure)==NRFinished && shows==2);
         for (int i=0;i<3;i++) {
             double start=6+i*65;
@@ -360,6 +419,11 @@ int main(void) {
         // After closing recap, a Unity replay starts directly and returns to Continue.
         playing=YES; replayShown=NO;
         assert(NREngineTick(NRFinished,201,YES,&failure)==NRPlaying && !failure && calls==1);
+        assert(hasPlayingSince && playingSince==201 && !healthProbeMask);
+        assert(NREngineTick(NRPlaying,0,YES,&failure)==NRPlaying && playingSince==0);
+        assert(NREngineTick(NRPlaying,0.2,YES,&failure)==NRPlaying && healthProbeMask==1 && repairs==1);
+        activeBar=NO;
+        assert(NREngineTick(NRPlaying,0.8,YES,&failure)==NRPlaying && healthProbeMask==3 && repairs==2 && activeBar);
         playing=NO;
         assert(NREngineTick(NRPlaying,1,YES,&failure)==NRFinished && !failure);
         assert(NREngineTick(NRFinished,0,YES,&failure)==NRFinished && !failure);
@@ -370,6 +434,8 @@ int main(void) {
         tap(old,NULL); tap(old,NULL);
         assert(NREngineTakeExit() && !NREngineTakeExit());
         NREngineRelease();
+        assert(!healthUI[0] && !healthUI[1] && healthAlloc==3 && healthFree==healthAlloc);
+        assert(!hasPlayingSince && !healthProbeMask);
         assert(!continueAction && !exitAction && roots==0);
         assert(!NREngineControls().replay && !NREngineControls().exit);
         tap(old,NULL);
