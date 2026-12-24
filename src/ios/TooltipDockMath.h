@@ -1,0 +1,27 @@
+#pragma once
+#include <stdbool.h>
+
+typedef enum { BPPTooltipAuto, BPPTooltipRight, BPPTooltipLeft } BPPTooltipPositionPreset;
+typedef struct { double x, at; } BPPTooltipTap;
+typedef struct { double a, b; } BPPTooltipProbes;
+typedef struct { unsigned settle, poll; } BPPTooltipDockPace;
+typedef struct { double homeX, appliedX; bool active; } BPPMonsterBoardShift;
+enum { BPPTooltipSettleFrames = 36, BPPTooltipPollEveryFrames = 15 };
+
+BPPTooltipPositionPreset BPPTooltipNextPreset(BPPTooltipPositionPreset preset);
+double BPPTooltipRecent(BPPTooltipTap tap, double now);
+double BPPTooltipSelectionX(double tap, double projected, double width);
+double BPPTooltipResolve(double opening, double anchor);
+double BPPTooltipBoardSelection(double locked, double opening, bool left, double width);
+bool BPPTooltipDocksLeft(BPPTooltipPositionPreset preset, double x, double width);
+double BPPTooltipMirrorDelta(double width, double min, double max);
+BPPTooltipProbes BPPTooltipSolveProbes(double ax, double ay, double bx, double by, double dx);
+double BPPTooltipDockInsetPixels(double leftEdge, double safeLeft, double width, double floorFraction, double cap);
+bool BPPTooltipClockReady(bool left, double columnX, double min, double max, double width);
+void BPPTooltipArm(BPPTooltipDockPace *pace);
+bool BPPTooltipAdvance(BPPTooltipDockPace *pace, bool hooked);
+double BPPMonsterBoardOffset(double width, double safeRight, double right, double min, double max);
+bool BPPMonsterBoardIsLeftColumn(double width, double min, double max);
+bool BPPMonsterBoardShouldRestore(bool active, double missing);
+bool BPPMonsterBoardOwns(BPPMonsterBoardShift shift, double x);
+void BPPMonsterBoardMove(BPPMonsterBoardShift *shift, double current, double next);

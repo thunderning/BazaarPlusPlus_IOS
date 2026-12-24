@@ -1,0 +1,101 @@
+#include "TooltipDockMath.h"
+#include <math.h>
+
+BPPTooltipPositionPreset BPPTooltipNextPreset(BPPTooltipPositionPreset p) {
+    return p == BPPTooltipAuto ? BPPTooltipRight : p == BPPTooltipRight ? BPPTooltipLeft : BPPTooltipAuto;
+}
+
+double BPPTooltipRecent(BPPTooltipTap tap, double now) {
+    return isfinite(tap.x) && tap.x > 0 && now >= tap.at && now - tap.at <= .25 ? tap.x : NAN;
+}
+
+double BPPTooltipSelectionX(double tap, double x, double w) {
+    if (!isfinite(w) || !(x > 0 && x < w) || fabs(x - tap) > .12*w) return tap;
+    return fabs(x - w/2) <= .015*w ? w/2 - 1 : x;
+}
+
+double BPPTooltipResolve(double opening, double anchor) {
+    return isfinite(opening) ? opening : anchor;
+}
+
+double BPPTooltipBoardSelection(double locked, double opening, bool left, double w) {
+    return BPPTooltipResolve(locked, BPPTooltipResolve(opening, left ? w : 0));
+}
+
+bool BPPTooltipDocksLeft(BPPTooltipPositionPreset p, double x, double w) {
+    return p == BPPTooltipLeft || (p == BPPTooltipAuto && isfinite(w) && w > 0 && isfinite(x) && x >= w/2);
+}
+
+double BPPTooltipMirrorDelta(double w, double min, double max) {
+    if (!isfinite(w) || w <= 0 || !isfinite(min) || !isfinite(max) || max <= min || min + max <= w) return 0;
+    double delta = fmax(0, w - max) - min;
+    return fabs(delta) < 1 ? 0 : delta;
+}
+
+BPPTooltipProbes BPPTooltipSolveProbes(double ax, double ay, double bx, double by, double dx) {
+    BPPTooltipProbes result = {0};
+    if (!isfinite(ax) || !isfinite(ay) || !isfinite(bx) || !isfinite(by) || !isfinite(dx)) return result;
+    double det = ax*by - bx*ay;
+    if (fabs(det) > 1e-6 * (fabs(ax*by) + fabs(bx*ay) + 1)) {
+        result.a = dx*by/det;
+        result.b = -dx*ay/det;
+    } else if (fabs(ax) >= fabs(bx) && fabs(ax) > 1e-6) {
+        result.a = dx/ax;
+    } else if (fabs(bx) > 1e-6) {
+        result.b = dx/bx;
+    }
+    return isfinite(result.a) && isfinite(result.b) ? result : (BPPTooltipProbes){0};
+}
+
+double BPPTooltipDockInsetPixels(double leftEdge, double safe, double w, double low, double high) {
+    if (!isfinite(leftEdge) || !isfinite(safe) || !isfinite(w) || w <= 0 || !isfinite(low) || !isfinite(high)) return 0;
+    double floorEdge = fmax(fmax(0, safe), fmax(0, low)*w);
+    double needed = floorEdge - leftEdge;
+    double cap = fmax(fmax(0, high)*w, fmax(0, safe));
+    return needed <= .5 ? 0 : fmin(needed, cap);
+}
+
+bool BPPTooltipClockReady(bool left, double x, double min, double max, double w) {
+    return isfinite(w) && isfinite(x) && min >= 0 && max <= w && min < max &&
+        (x < w/2) == left && (min + max < w) == left;
+}
+
+void BPPTooltipArm(BPPTooltipDockPace *p) {
+    *p = (BPPTooltipDockPace){BPPTooltipSettleFrames, 0};
+}
+
+bool BPPTooltipAdvance(BPPTooltipDockPace *p, bool hooked) {
+    if (p->settle) {
+        p->settle--;
+        return true;
+    }
+    if (!hooked) return true;
+    if (++p->poll < BPPTooltipPollEveryFrames) return false;
+    p->poll = 0;
+    return true;
+}
+
+double BPPMonsterBoardOffset(double w, double safe, double right, double min, double max) {
+    if (!isfinite(w) || !isfinite(safe) || !isfinite(min) || !isfinite(max) ||
+        !(w > 12 + fmax(0, safe) && right > 0 && right < w && min < max)) return 0;
+    return fmin(right + 12 - min, w - fmax(0, safe) - 12 - max);
+}
+
+bool BPPMonsterBoardIsLeftColumn(double w, double min, double max) {
+    return isfinite(w) && max > min && max > 2 && min >= 0 && min + max < w;
+}
+
+bool BPPMonsterBoardShouldRestore(bool active, double missing) {
+    return !active || !isfinite(missing) || missing > .6;
+}
+
+bool BPPMonsterBoardOwns(BPPMonsterBoardShift shift, double x) {
+    return shift.active && fabs(x - shift.appliedX) < .01;
+}
+
+void BPPMonsterBoardMove(BPPMonsterBoardShift *s, double current, double next) {
+    if (!isfinite(current) || !isfinite(next)) return;
+    if (!BPPMonsterBoardOwns(*s, current)) s->homeX = current;
+    s->appliedX = next;
+    s->active = true;
+}
