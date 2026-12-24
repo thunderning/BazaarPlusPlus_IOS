@@ -62,30 +62,58 @@ static int PreferenceTarget(void) {
 
 void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *)) {
     static NSMutableDictionary<NSValue *, NSNumber *> *held;
+    static NSMutableDictionary<NSNumber *, NSNumber *> *timings;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     TuneScale(ScalePercent([defaults integerForKey:BPPScale]));
     BOOL enabled = [defaults boolForKey:BPPFrames];
-    if (!enabled && !held.count) return;
+    if (!enabled) {
+        bool on = true;
+        for (NSValue *key in held.allKeys) {
+            GCHandle handle = held[key].unsignedIntValue;
+            if (!WritePrimitive(unity.gchandle_get_target(handle), "DynamicFrameCapping", "Boolean", &on)) continue;
+            unity.gchandle_free(handle);
+            [held removeObjectForKey:key];
+        }
+        if (held.count) return;
+        for (NSNumber *key in timings.allKeys) {
+            GCHandle handle = key.unsignedIntValue;
+            Object *controller = unity.gchandle_get_target(handle);
+            float original = timings[key].floatValue;
+            BOOL ready = NO;
+            if (UnityFieldBool(controller, "_isInitialized", &ready) && ready)
+                Get(controller, "ApplySettings");
+            if (controller && !WritePrimitive(controller, "_targetFrameTimeing", "Single", &original)) continue;
+            unity.gchandle_free(handle);
+            [timings removeObjectForKey:key];
+            BPPDebugLog(@"display", @"cap and timing restored");
+        }
+        return;
+    }
     for (NSValue *entry in findAll(FindClass("TheBazaar.QualityFramework", "PerformanceController"))) {
         Object *controller = entry.pointerValue;
         BOOL initialized = NO, adaptive = NO, capped = NO;
         if (!UnityFieldBool(controller, "_isInitialized", &initialized) || !initialized ||
             !Method(unity.object_get_class(controller), "ApplySettings", 0)) continue;
-        if (!enabled) {
-            bool on = true;
-            for (NSValue *key in held.allKeys) {
-                GCHandle handle = held[key].unsignedIntValue;
-                if (!WritePrimitive(unity.gchandle_get_target(handle), "DynamicFrameCapping", "Boolean", &on)) continue;
-                unity.gchandle_free(handle);
-                [held removeObjectForKey:key];
-            }
-            Get(controller, "ApplySettings");
-            BPPDebugLog(@"display", @"cap restore");
-            return;
-        }
         if (!UnityFieldBool(controller, "_adaptivePerformanceIsActive", &adaptive) || adaptive) continue;
         Object *quality = UnityFieldObject(controller, "_currentQualitySetting");
         if (!UnityFieldBool(quality, "DynamicFrameCapping", &capped)) continue;
+        // ApplySettings can change timing before our explicit write.
+        float baseline;
+        if (!UnityFieldFloat(controller, "_targetFrameTimeing", &baseline)) continue;
+        NSNumber *owner = nil;
+        for (NSNumber *handle in timings) {
+            if (unity.gchandle_get_target(handle.unsignedIntValue) == controller) {
+                owner = handle;
+                break;
+            }
+        }
+        if (!owner) {
+            GCHandle handle = unity.gchandle_new(controller, false);
+            if (!handle) return;
+            owner = @(handle);
+            if (!timings) timings = [NSMutableDictionary dictionary];
+        }
+        timings[owner] = QoLSavedTiming(timings[owner], baseline);
         NSValue *key = [NSValue valueWithPointer:quality];
         if (CapChange(enabled, adaptive, capped, held[key] != nil) < 0) {
             if (!held) held = [NSMutableDictionary dictionary];

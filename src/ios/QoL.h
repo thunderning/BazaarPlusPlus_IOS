@@ -22,6 +22,11 @@ static inline int CapChange(BOOL enabled, BOOL adaptive, BOOL capped, BOOL held)
 static inline int FrameTarget(BOOL sync, int refresh, int preference) {
     return sync ? refresh : MAX(0, MIN(preference, 120));
 }
+static inline NSNumber *QoLSavedTiming(NSNumber *saved, float current) {
+    return saved ?: @(current);
+}
+
+NSString *QoLAppendMissing(NSString *base, NSString *missing);
 NSString *QoLTitle(NSString *base, NSString *english);
 NSString *QoLReward(NSString *base, NSString *passive, NSString *active);
 NSString *QoLBase(NSString *current, NSString *original, NSString *written);

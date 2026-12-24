@@ -10,6 +10,16 @@ int main(void) {
         assert(CapChange(YES, YES, YES, NO) == 0 && CapChange(YES, NO, YES, NO) == -1);
         assert(CapChange(YES, NO, NO, YES) == 0 && CapChange(NO, NO, NO, YES) == 1);
         assert(CapChange(NO, NO, NO, NO) == 0);
+        NSNumber *saved = QoLSavedTiming(nil, 33.25f);
+        saved = QoLSavedTiming(saved, 8.33f);
+        assert(saved.floatValue == 33.25f);
+        assert(QoLSavedTiming(nil, 16.5f).floatValue == 16.5f);
+        assert([QoLAppendMissing(nil, @"M") isEqual:@"M"]);
+        assert([QoLAppendMissing(@"", @"M") isEqual:@"M"]);
+        assert([QoLAppendMissing(@" \n\t", @"M") isEqual:@"M"]);
+        assert([QoLAppendMissing(@"P", @"M") isEqual:@"P\nM"]);
+        assert([QoLAppendMissing(@"P\nM", @"M") isEqual:@"P\nM"]);
+        assert([QoLAppendMissing(@"P", nil) isEqual:@"P"]);
         NSString *title = QoLTitle(@"剑", @" Sword ");
         assert([title isEqual:@"剑\n<size=52%>Sword</size>"]);
         assert([QoLTitle(title, @"Sword") isEqual:title]);

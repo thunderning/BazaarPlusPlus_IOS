@@ -9,6 +9,11 @@ NSString *QoLBase(NSString *current, NSString *original, NSString *written) {
     return [current isEqual:written] ? original : current;
 }
 
+NSString *QoLAppendMissing(NSString *base, NSString *missing) {
+    if (!missing.length || [base containsString:missing]) return base;
+    return Trim(base).length ? [base stringByAppendingFormat:@"\n%@", missing] : missing;
+}
+
 NSString *QoLTitle(NSString *base, NSString *english) {
     NSString *name = Trim(english);
     if (!Trim(base).length || !name.length || [Trim(base) isEqual:name]) return base;

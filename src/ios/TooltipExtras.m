@@ -9,6 +9,7 @@ static BOOL Named(Object *value, const char *name) {
 }
 
 static NSString *Source(Object *model, BOOL *exclude) {
+    if (!model) return nil;
     NSString *section = nil;
     for (int i = 0; i < 2; i++) {
         Object *values = Get(Get(model, i ? "get_Abilities" : "get_Auras"), "get_Values");
@@ -66,7 +67,7 @@ static NSString *Missing(Object *card, Object *model, Object *enchant, Object *p
 typedef struct { float left, top, right, bottom; } Margins;
 @interface BPPLabelEdit : NSObject {
 @public
-    GCHandle label, group;
+    GCHandle label, group, activated;
     NSString *original, *written;
     Margins margin;
     float spacing;
@@ -77,6 +78,7 @@ typedef struct { float left, top, right, bottom; } Margins;
 - (void)dealloc {
     if (label) unity.gchandle_free(label);
     if (group) unity.gchandle_free(group);
+    if (activated) unity.gchandle_free(activated);
 }
 @end
 
@@ -88,6 +90,10 @@ static NSString *Current(Object *label) {
 static void Restore(BPPLabelEdit *edit) {
     Object *label = unity.gchandle_get_target(edit->label);
     NSString *current = Current(label);
+    if (edit->activated) {
+        bool off = false;
+        UnitySetArg(unity.gchandle_get_target(edit->activated), "SetActive", &off);
+    }
     if (!current) return;
     if ([current isEqual:edit->written])
         UnitySetArg(label, "set_text", unity.string_new(edit->original.UTF8String));
@@ -175,7 +181,7 @@ static void Quests(Object *controller, Object *data, NSMutableSet *seen) {
 }
 
 void BPPTooltipExtras(Object *controller, Object *card, Object *data, Object *model,
-    Object *enchant, Object *player, Object *passive, NSString *language, BPPReadTags readTags) {
+    Object *enchant, Object *player, Object *effect, NSString *language, BPPReadTags readTags) {
     if (!card && !edits.count) return;
     if (!edits) edits = [NSMutableDictionary dictionary];
     NSMutableSet *seen = [NSMutableSet set];
@@ -186,10 +192,22 @@ void BPPTooltipExtras(Object *controller, Object *card, Object *data, Object *mo
                 return QoLTitle(base, title);
             });
         }
+        Object *passive = Field(effect, "textObject");
         NSString *missing = passive ? Missing(card, model, enchant, player, language, readTags) : nil;
-        if (missing) Present(passive, NULL, seen, ^NSString *(NSString *base) {
-            return [base containsString:missing] ? base : [base stringByAppendingFormat:@"\n%@", missing];
-        });
+        if (missing) {
+            Present(passive, NULL, seen, ^NSString *(NSString *base) {
+                return QoLAppendMissing(base, missing);
+            });
+            NSValue *key = [NSValue valueWithPointer:passive];
+            BPPLabelEdit *edit = edits[key];
+            Object *go = Get(effect, "get_gameObject");
+            Object *active = Get(go, "get_activeSelf");
+            if (edit && [seen containsObject:key] && UnityIsClass(active, "Boolean") && !UnityUnboxBool(active)) {
+                if (!edit->activated) edit->activated = unity.gchandle_new(go, false);
+                bool on = true;
+                if (edit->activated) UnitySetArg(go, "SetActive", &on);
+            }
+        }
         Quests(controller, data, seen);
     }
     for (NSValue *key in edits.allKeys) {

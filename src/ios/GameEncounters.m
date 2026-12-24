@@ -1662,6 +1662,7 @@ static NSString *ExtraLabel(int index) {
 }
 
 - (void)pollExtras {
+    if (!_sectionVisible) return;
     for (int i = 0; i < 3; i++) {
         Object *control = _extra[i] ? unity.gchandle_get_target(_extra[i]) : NULL;
         Object *value = Get(control, "get_isOn");
@@ -3537,7 +3538,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         Object *model = visibleCard ? ItemTemplate(data, visibleCard) : NULL;
         Object *enchant = model ? EnumDictionaryValue(Get(model, "get_Enchantments"), Get(visibleCard, "get_Enchantment")) : NULL;
         BPPTooltipExtras(primary, visibleCard, primaryData, model, enchant, player,
-            visibleCard ? PassiveText(PassiveEffect(primary)) : NULL, PreviewLanguage().lowercaseString, TagNames);
+            visibleCard ? PassiveEffect(primary) : NULL, PreviewLanguage().lowercaseString, TagNames);
     }
     self.presenting = NO;
 }
