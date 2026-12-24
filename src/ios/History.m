@@ -357,7 +357,8 @@ static NSDictionary *RankSnapshot(NSString *hero) {
             division && division.intValue >= 0 && division.intValue <= 5 && (!legendary || rated)) {
             NSMutableDictionary *result = [@{@"rank":name, @"division":division, @"source":@"sdk"} mutableCopy];
             if (BPPDebugLogIsEnabled()) BPPDebugLog(@"rank",
-                [NSString stringWithFormat:@"source=sdk rank=%@ division=%@ rating=%@", name, division, rated ? score.stringValue : @"none"]);
+                [NSString stringWithFormat:@"source=sdk rank=%@ division=%@ rating=%@ peak=%@ hero=%d",
+                    name, division, rated ? score.stringValue : @"none", peak.stringValue ?: @"none", personal != nil]);
             if (peak && peak.intValue >= 0) result[@"peakRating"] = peak;
             if (personal) result[@"heroRating"] = @YES;
             if (rated) result[@"rating"] = score;
@@ -384,7 +385,7 @@ static NSDictionary *WithRefreshedRank(NSDictionary *summary) {
         !after[@"rating"] || [before[@"rating"] isEqual:after[@"rating"]]) return nil;
     NSMutableDictionary *result = [summary mutableCopy];
     result[@"endRank"] = after;
-    result[@"isNewPeak"] = @([after[@"heroRating"] boolValue] &&
+    result[@"isNewPeak"] = @([after[@"rank"] isEqual:@"Legendary"] && [after[@"heroRating"] boolValue] &&
         BPPHistoryNewPeak([summary[@"mode"] UTF8String], [before[@"rating"] intValue],
                           [after[@"rating"] intValue],
                           before[@"peakRating"] ? [before[@"peakRating"] intValue] : -1,
