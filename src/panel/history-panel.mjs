@@ -1,6 +1,6 @@
 import { cardArt, createArtCache } from "./card-art.mjs";
 import {
-  catalogRevision, enchantmentLabel, liveCatalog, projectTemplates, readCurrentCatalog, stripCoreOnlyFields,
+  catalogRevision, enchantmentLabel, extractSeedMeta, liveCatalog, projectTemplates, readCurrentCatalog, stripCoreOnlyFields,
 } from "./catalog-data.mjs";
 import { effectLine, showEffects } from "./catalog-panel.mjs";
 import { heroes } from "./ten-win-panel.mjs";
@@ -465,23 +465,32 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       return { rows, labels: source.labels, revision: version };
     }
 
+    let bundled;
+    const readBundle = () => bundled ??= fetch("./catalog.json").then(response => response.json());
     try {
       const response = await readCurrentCatalog();
-      if (response?.ok) {
-        const version = catalogRevision(response);
-        if (revision && version !== revision) return { rows: new Map() };
+      const version = response?.ok && catalogRevision(response);
+      if (version && (!revision || version === revision)) {
         const snapshot = await response.json();
-        // liveCatalog projects templates and attaches revision-scoped artwork.
-        const source = version && !revision
-          ? liveCatalog(sharedCatalog.getSeedMeta?.(), snapshot, version)
-          : projectTemplates(snapshot.templates, snapshot.translations);
-        if (source.cards.length) return index(source, version);
+        if (Array.isArray(snapshot?.templates) && snapshot.translations && typeof snapshot.translations === "object") {
+          if (revision) return index(projectTemplates(snapshot.templates, snapshot.translations), version);
+          let seedMeta = sharedCatalog.getSeedMeta?.();
+          if (!seedMeta) {
+            const seed = await readBundle().catch(() => null);
+            if (seed) {
+              seedMeta = extractSeedMeta(seed);
+              sharedCatalog.setSeedMeta?.(seedMeta);
+            }
+          }
+          const source = liveCatalog(seedMeta, snapshot, version);
+          if (source.cards.length) return index(source, version);
+        }
       }
     } catch {
       // Only a cold load may substitute bundled definitions for a failed live read.
     }
     if (revision) return { rows: new Map() };
-    return index(await (await fetch("catalog.json")).json());
+    return index(await readBundle());
   }
 
   function definitions() {
