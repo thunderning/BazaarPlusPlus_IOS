@@ -14,6 +14,14 @@ BOOL BPPFramesPreference(NSUserDefaults *defaults);
 static inline int ScalePercent(NSInteger n) {
     return n == 80 || n == 67 || n == 50 ? (int)n : 100;
 }
+typedef struct {
+    float labelMinX, labelMaxX, choiceMinX, choiceMaxX, choiceMinY, choiceMaxY;
+} BPPDropdownRowLayout;
+
+static inline BPPDropdownRowLayout BPPDropdownLayout(void) {
+    return (BPPDropdownRowLayout){0, .40f, .44f, .94f, .08f, .92f};
+}
+
 static inline int BPPChoiceValue(int row, int index) {
     static const int scales[] = {100, 80, 67, 50};
     if (row == 2 && index >= 0 && index < 4) return scales[index];

@@ -18,6 +18,14 @@
 
 int main(void) {
     @autoreleasepool {
+        BPPDropdownRowLayout layout = BPPDropdownLayout();
+        float width = layout.choiceMaxX - layout.choiceMinX;
+        assert(layout.labelMinX == 0 && layout.labelMaxX == .40f);
+        assert(layout.labelMaxX < layout.choiceMinX && layout.choiceMaxX <= 1);
+        assert(width >= .40f && width <= .55f);
+        assert(layout.choiceMinY >= 0 && layout.choiceMinY < layout.choiceMaxY && layout.choiceMaxY <= 1);
+        assert(layout.choiceMinY + layout.choiceMaxY == 1.f);
+
         const int scales[] = {100, 80, 67, 50};
         for (int row = 2; row <= 3; row++) {
             int count = row == 2 ? 4 : 3;

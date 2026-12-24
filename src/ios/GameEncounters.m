@@ -1429,15 +1429,18 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
     float preferred = fmaxf(minimum, SettingsFloat(element, "get_preferredHeight"));
     BOOL controlsHeight = BoxedTrue(Get(group, "get_childControlHeight"));
     for (size_t i = 0; i < count; i++) {
+        BOOL dropdown = UnityComponentsInChildren(rows[i], FindClass("TMPro", "TMP_Dropdown")).count > 0;
+        float rowMin = dropdown ? fmaxf(minimum, 48.f) : minimum;
+        float rowPreferred = fmaxf(rowMin, preferred);
         Object *size = Get(rows[i], "get_sizeDelta");
         if (size) {
-            float dimensions[] = {((const float *)unity.object_unbox(size))[0], minimum};
+            float dimensions[] = {((const float *)unity.object_unbox(size))[0], rowMin};
             SetProperty(rows[i], "set_sizeDelta", dimensions);
         }
         Object *layout = SettingsComponent(rows[i], "LayoutElement", NO);
         if (!layout && controlsHeight) layout = SettingsComponent(rows[i], "LayoutElement", YES);
-        SetProperty(layout, "set_minHeight", &minimum);
-        SetProperty(layout, "set_preferredHeight", &preferred);
+        SetProperty(layout, "set_minHeight", &rowMin);
+        SetProperty(layout, "set_preferredHeight", &rowPreferred);
     }
     return donorH;
 }
@@ -1472,6 +1475,7 @@ static Object *ChoiceDonor(Object *dialog, Object *content) {
         if (UnityIsKind(choice, type)) [candidates addObject:[NSValue valueWithPointer:choice]];
     }
     [candidates addObjectsFromArray:UnityComponentsInChildren(content, type)];
+    Object *fallback = NULL, *standalone = NULL;
     for (NSValue *entry in candidates) {
         Object *choice = entry.pointerValue;
         if (!BoxedTrue(Get(Get(choice, "get_gameObject"), "get_activeInHierarchy")) ||
@@ -1480,19 +1484,38 @@ static Object *ChoiceDonor(Object *dialog, Object *content) {
         if (!section || root == section) continue;
         Object *template = Get(choice, "get_template"), *caption = Get(choice, "get_captionText");
         if (!template || !SettingsChildOf(root, template)) continue;
+        Object *choiceTransform = root;
+        if (!standalone) standalone = choiceTransform;
         // Stop before climbing into a group of unrelated settings.
         ClassInfo *selectable = FindClass("UnityEngine.UI", "Selectable");
         NSUInteger controls = UnityComponentsInChildren(root, selectable).count;
-        for (; root && root != section; root = Get(root, "get_parent")) {
+        for (root = Get(root, "get_parent"); root && root != section; root = Get(root, "get_parent")) {
             if (UnityComponentsInChildren(root, selectable).count != controls ||
                 UnityComponentsInChildren(root, type).count != 1) break;
+            if (!fallback) fallback = root;
             for (NSValue *label in UnityComponentsInChildren(root, FindClass("TMPro", "TMP_Text"))) {
                 Object *transform = Get(label.pointerValue, "get_transform");
-                if (label.pointerValue != caption && transform != template &&
+                if (transform != choiceTransform && !SettingsChildOf(choiceTransform, transform) &&
+                    label.pointerValue != caption && transform != template &&
                     !SettingsChildOf(template, transform)) return root;
             }
         }
     }
+    return fallback ?: standalone;
+}
+
+static Object *CloneChoiceRow(Object *donor, Object *toggleRow, Object *section) {
+    if (!donor) return NULL;
+    Object *choice = [UnityComponentsInChildren(donor, FindClass("TMPro", "TMP_Dropdown")) firstObject].pointerValue;
+    if (Get(choice, "get_transform") != donor) return UnityCloneInactiveTransform(donor, section);
+
+    // A standalone dropdown needs a separate row for its title and anchors.
+    Object *root = UnityCloneInactiveTransform(toggleRow, section);
+    if (!root) return NULL;
+    for (NSValue *entry in UnityComponentsInChildren(root, FindClass("UnityEngine.UI", "Toggle")))
+        UnityDestroyImmediate(entry.pointerValue);
+    if (UnityCloneInactiveTransform(donor, root)) return root;
+    UnityDestroyImmediate(Get(root, "get_gameObject"));
     return NULL;
 }
 
@@ -1504,7 +1527,34 @@ static BOOL SelectChoice(Object *choice, int index) {
     return ok;
 }
 
-static Object *ConfigureChoice(Object *root, int row, int index) {
+static Object *ChoiceTitle(Object *root, Object *choiceTransform) {
+    ClassInfo *text = FindClass("TMPro", "TMP_Text");
+    for (NSValue *entry in UnityComponentsInChildren(root, text)) {
+        Object *transform = Get(entry.pointerValue, "get_transform");
+        if (transform == choiceTransform || SettingsChildOf(choiceTransform, transform)) continue;
+        if (Get(transform, "get_parent") == root) return entry.pointerValue;
+    }
+    return NULL;
+}
+
+static BOOL PositionChoiceColumn(Object *root, Object *rect, BOOL title) {
+    bool keepWorld = false, active = true;
+    if (Get(rect, "get_parent") != root) {
+        Call(Method(FindClass("UnityEngine", "Transform"), "SetParent", 2), rect,
+            (void *[]){root, &keepWorld}, NULL);
+        if (Get(rect, "get_parent") != root) return NO;
+    }
+    BPPDropdownRowLayout r = BPPDropdownLayout();
+    SetProperty(rect, "set_pivot", (float[]){title ? 0 : .5f, .5f});
+    SetProperty(rect, "set_anchorMin", (float[]){title ? r.labelMinX : r.choiceMinX, title ? 0 : r.choiceMinY});
+    SetProperty(rect, "set_anchorMax", (float[]){title ? r.labelMaxX : r.choiceMaxX, title ? 1 : r.choiceMaxY});
+    SetProperty(rect, "set_offsetMin", (float[]){0, 0});
+    SetProperty(rect, "set_offsetMax", (float[]){title ? -12 : 0, 0});
+    SetProperty(Get(rect, "get_gameObject"), "SetActive", &active);
+    return YES;
+}
+
+static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int index) {
     Object *choice = [UnityComponentsInChildren(root, FindClass("TMPro", "TMP_Dropdown")) firstObject].pointerValue;
     Object *caption = Get(choice, "get_captionText"), *item = Get(choice, "get_itemText");
     Object *template = Get(choice, "get_template"), *old = Get(choice, "get_onValueChanged");
@@ -1520,20 +1570,42 @@ static Object *ConfigureChoice(Object *root, int row, int index) {
     if (Get(choice, "get_onValueChanged") != event) return NULL;
 
     StripSettingsLocalization(root);
-    // The inactive template owns the item Toggle and scrollbar required by TMP.Show.
-    for (NSValue *entry in UnityComponentsInChildren(root, FindClass("UnityEngine.UI", "Selectable"))) {
-        Object *other = entry.pointerValue, *transform = Get(other, "get_transform");
-        if (other != choice && transform != template && !SettingsChildOf(template, transform))
-            UnityDestroyImmediate(other);
+    Object *choiceTransform = Get(choice, "get_transform");
+    if (!SettingsChildOf(root, choiceTransform)) return NULL;
+    UnityDestroyImmediate(SettingsComponent(root, "ContentSizeFitter", NO));
+    UnityDestroyImmediate(SettingsComponent(root, "HorizontalLayoutGroup", NO));
+    UnityDestroyImmediate(SettingsComponent(root, "VerticalLayoutGroup", NO));
+
+    ClassInfo *text = FindClass("TMPro", "TMP_Text");
+    Object *source = [UnityComponentsInChildren(donorRoot, text) firstObject].pointerValue;
+    Object *label = ChoiceTitle(root, choiceTransform);
+    if (!label) {
+        Object *original = Get(source, "get_transform");
+        if (!original || original == donorRoot) return NULL;
+        Object *copy = UnityCloneInactiveTransform(original, root);
+        if (!copy) return NULL;
+        StripSettingsLocalization(copy);
+        label = [UnityComponentsInChildren(copy, text) firstObject].pointerValue;
     }
-    Object *font = NULL;
-    for (NSValue *entry in UnityComponentsInChildren(root, FindClass("TMPro", "TMP_Text"))) {
-        Object *label = entry.pointerValue, *transform = Get(label, "get_transform");
-        if (label == caption || label == item || transform == template || SettingsChildOf(template, transform)) continue;
-        SetProperty(label, "set_text", unity.string_new(ExtraLabel(row, YES).UTF8String));
-        font = font ?: Get(label, "get_font");
+    Object *title = Get(label, "get_transform");
+    Object *font = Get(source, "get_font") ?: Get(label, "get_font");
+    if (!title || !font || !PositionChoiceColumn(root, title, YES) ||
+        !PositionChoiceColumn(root, choiceTransform, NO)) return NULL;
+
+    // Hide leftover wrappers and duplicate titles without touching the dropdown template.
+    bool off = false;
+    int count = BoxedInteger(Get(root, "get_childCount")).intValue;
+    for (int i = 0; i < count; ++i) {
+        Object *child = Call(Method(unity.object_get_class(root), "GetChild", 1), root, (void *[]){&i}, NULL);
+        if (child != title && child != choiceTransform)
+            SetProperty(Get(child, "get_gameObject"), "SetActive", &off);
     }
-    if (!font) return NULL;
+    SettingsLabels(title, ExtraLabel(row, YES));
+    int alignment = 4097, overflow = 0;
+    SetProperty(label, "set_alignment", &alignment);
+    SetProperty(label, "set_enableWordWrapping", &off);
+    SetProperty(label, "set_overflowMode", &overflow);
+    SetProperty(label, "set_font", font);
     SetProperty(caption, "set_font", font);
     SetProperty(item, "set_font", font);
     if (Get(caption, "get_font") != font || Get(item, "get_font") != font) return NULL;
@@ -1556,7 +1628,9 @@ static Object *ConfigureChoice(Object *root, int row, int index) {
         if (ok) Call(add, options, (void *[]){option}, &ok);
         if (!ok) return NULL;
     }
-    return SelectChoice(choice, index) ? choice : NULL;
+    if (!SelectChoice(choice, index)) return NULL;
+    BPPDebugLog(@"settings", [NSString stringWithFormat:@"dropdown=ready row=%d label=%d", row, label != NULL]);
+    return choice;
 }
 
 @implementation PreviewSettings {
@@ -1716,11 +1790,10 @@ static Object *ConfigureChoice(Object *root, int row, int index) {
     for (int i = 0; i < 4 && !settingFailure; i++) {
         if (i >= 2) {
             _choiceIndex[i] = ChoiceIndex(i);
-            Object *clone = choiceDonor ? UnityCloneInactiveTransform(choiceDonor, section) : NULL;
-            Object *choice = clone ? ConfigureChoice(clone, i, _choiceIndex[i]) : NULL;
+            Object *clone = CloneChoiceRow(choiceDonor, donorRoot, section);
+            Object *choice = clone ? ConfigureChoice(clone, donorRoot, i, _choiceIndex[i]) : NULL;
             _dropdown[i] = choice != NULL;
             if (choice) {
-                BPPDebugLog(@"settings", [NSString stringWithFormat:@"dropdown=ready row=%d", i]);
                 extraRows[i] = clone;
                 extraControls[i] = choice;
                 continue;
