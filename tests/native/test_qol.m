@@ -19,12 +19,14 @@
 int main(void) {
     @autoreleasepool {
         BPPDropdownRowLayout layout = BPPDropdownLayout();
-        float width = layout.choiceMaxX - layout.choiceMinX;
-        assert(layout.labelMinX == 0 && layout.labelMaxX == .40f);
-        assert(layout.labelMaxX < layout.choiceMinX && layout.choiceMaxX <= 1);
-        assert(width >= .40f && width <= .55f);
-        assert(layout.choiceMinY >= 0 && layout.choiceMinY < layout.choiceMaxY && layout.choiceMaxY <= 1);
-        assert(layout.choiceMinY + layout.choiceMaxY == 1.f);
+        assert(layout.choiceMinX == 0 && layout.choiceMaxX >= .34f && layout.choiceMaxX <= .42f);
+        assert(layout.choiceMinY == 0 && layout.choiceMaxY > 0);
+        assert(layout.choiceMaxY < layout.labelMinY && layout.labelMinY < layout.labelMaxY);
+        assert(layout.labelMaxY == 1);
+        assert(BPPDropdownRowHeight(44, 118) == 118);
+        assert(BPPDropdownRowHeight(44, 0) >= 88);
+        assert(BPPDropdownRowHeight(60, 48) >= 120);
+        assert(BPPDropdownRowHeight(60, 120) == 120);
 
         const int scales[] = {100, 80, 67, 50};
         for (int row = 2; row <= 3; row++) {

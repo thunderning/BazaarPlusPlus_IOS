@@ -15,11 +15,16 @@ static inline int ScalePercent(NSInteger n) {
     return n == 80 || n == 67 || n == 50 ? (int)n : 100;
 }
 typedef struct {
-    float labelMinX, labelMaxX, choiceMinX, choiceMaxX, choiceMinY, choiceMaxY;
+    float labelMinY, labelMaxY, choiceMinX, choiceMaxX, choiceMinY, choiceMaxY;
 } BPPDropdownRowLayout;
 
 static inline BPPDropdownRowLayout BPPDropdownLayout(void) {
-    return (BPPDropdownRowLayout){0, .40f, .44f, .94f, .08f, .92f};
+    return (BPPDropdownRowLayout){.64f, 1, 0, .40f, 0, .58f};
+}
+
+static inline float BPPDropdownRowHeight(float toggle, float nativeRow) {
+    if (nativeRow >= toggle * 2.f) return nativeRow;
+    return toggle * 2.1f;
 }
 
 static inline int BPPChoiceValue(int row, int index) {
