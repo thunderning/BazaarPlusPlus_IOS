@@ -49,8 +49,16 @@ static void geometry(void) {
     p = BPPTooltipSolveProbes(1, NAN, 1, 2, 1);
     assert(!p.a && !p.b);
     assert(BPPTooltipDockInsetPixels(0, 0, 1000, .02, .12) == 20);
-    assert(BPPTooltipDockInsetPixels(12, 55, 1000, .02, .12) == 67);
-    assert(BPPTooltipDockInsetPixels(500, 60, 1000, .02, .12) == 120);
+    assert(BPPTooltipDockInsetPixels(-12, 55, 1000, .02, .12) == 67);
+    assert(BPPTooltipDockInsetPixels(-500, 60, 1000, .02, .12) == 120);
+    // A native 177px margin already protects the column. Only the ring protrudes.
+    assert(BPPTooltipDockInsetPixels(fmin(177, 122), 177, 2400, .02, .12) == 55);
+    assert(BPPTooltipDockInsetPixels(177, 177, 2400, .02, .12) == 0);
+    assert(BPPTooltipDockInsetPixels(190, 177, 2400, .02, .12) == 0);
+    assert(BPPTooltipDockInsetPixels(176.5, 177, 2400, .02, .12) == 0);
+    assert(BPPTooltipDockInsetPixels(0, 177, 1000, .02, .12) == 177);
+    assert(BPPTooltipDockInsetPixels(10, 5, 1000, .02, .12) == 10);
+    assert(BPPTooltipDockInsetPixels(NAN, 5, 1000, .02, .12) == 0);
     assert(BPPTooltipDockInsetPixels(0, 60, 1000, .02, .12) == 60);
     assert(BPPTooltipDockInsetPixels(0, NAN, 1000, .02, .12) == 0);
     assert(BPPTooltipDockInsetPixels(0, 0, 1000, .1, .05) == 50);

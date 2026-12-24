@@ -3,6 +3,7 @@
 #include <mach/mach.h>
 #include <math.h>
 #include <pthread.h>
+#include <stddef.h>
 
 typedef struct { float x, y, z; } Vec3;
 typedef struct { float x, y, width, height; } DockRect;
@@ -227,7 +228,7 @@ static double RefineInset(Object *clock, Object *camera, Bounds column) {
     Bounds ring;
     double edge = column.min;
     if (UnityIsActiveInHierarchy(clock) && Measure(clock, camera, &ring)) edge = fmin(edge, ring.min);
-    return BPPTooltipDockInsetPixels(-edge, safeLeft, width, .02, .12);
+    return BPPTooltipDockInsetPixels(edge, safeLeft, width, .02, .12);
 }
 
 static bool Verify(Bounds home, Bounds landed, double dx) {
@@ -240,8 +241,9 @@ static bool Mirror(Dock *d, Object *node, Object *camera, Object *clock, Bounds 
     bool owns = d->moved && fabs(pos.x - d->applied.x) < .01;
     if (owns && Center(*bounds) < width/2) {
         Bounds ring;
-        if (bounds->min >= safeLeft && (!UnityIsActiveInHierarchy(clock) ||
-            !Measure(clock, camera, &ring) || ring.min >= safeLeft || bounds->min >= width*.12 - 1)) return true;
+        double floorEdge = fmax(safeLeft, .02*width);
+        if (bounds->min >= floorEdge - 1 && (!UnityIsActiveInHierarchy(clock) ||
+            !Measure(clock, camera, &ring) || ring.min >= safeLeft - 1)) return true;
     }
     if (owns) {
         pos.x = d->home.x;
@@ -255,7 +257,6 @@ static bool Mirror(Dock *d, Object *node, Object *camera, Object *clock, Bounds 
     IgnoreLayout(d, node);
     Bounds home = *bounds;
     Vec3 current = pos;
-    double inset = 0;
     for (int attempt = 0; attempt < 3; attempt++) {
         const float step = 60;
         Bounds a, b, base = *bounds;
@@ -265,6 +266,7 @@ static bool Mirror(Dock *d, Object *node, Object *camera, Object *clock, Bounds 
         if (!Measure(node, camera, &b)) break;
         double ax = Center(a) - Center(base), bx = Center(b) - Center(base);
         double target = Center(home) + dx - Center(base);
+        double inset = 0; // Each retry measures the unadjusted mirror first.
         for (int pass = 0; pass < 2; pass++) {
             BPPTooltipProbes p = BPPTooltipSolveProbes(ax, a.y - base.y, bx, b.y - base.y, target + inset);
             Vec3 next = {current.x + step*p.a, current.y + step*p.b, current.z};
@@ -409,6 +411,9 @@ static void Sample(double now) {
 }
 
 // Detours only notify the coordinator. Never traverse layout from a reentrant native callback.
+// 1.0.14 (13629) AAPCS64: x0=self, x1=controller, x2=anchor, s0..s2=offset, w3=screenSpace, x4=method.
+_Static_assert(sizeof(Vec3) == 12 && offsetof(Vec3, x) == 0 && offsetof(Vec3, y) == 4 &&
+               offsetof(Vec3, z) == 8, "ARM64 Vector3 HFA");
 typedef void (*PositionFn)(Object *, Object *, Object *, Vec3, uint8_t, const MethodInfo *);
 typedef void (*PolicyFn)(Object *, Object *, const MethodInfo *);
 typedef void (*FadeFn)(Object *, const MethodInfo *);
@@ -424,11 +429,18 @@ static void Notify(Object *controller, enum Hook event) {
     for (int i = 0; i < 2; i++) {
         Dock *d = &docks[i];
         if (!controller || Target(d->controller) != controller) continue;
-        if (event == Show) {
+        if (event == Start || event == Fade) {
+            if (i == 0) {
+                Object *parent = UnityStaticProperty(FindClass("TheBazaar", "Data"), "TooltipParentComponent");
+                if (UnityUnboxBool(Get(parent, "get_IsCardToCardTransitionActive"))) continue;
+            }
+            d->closing = true;
+        } else if (event == Show || (event == Complete && d->closing)) {
             d->fresh = true;
             d->closing = false;
+        } else if (event == Position) {
+            d->closing = false;
         }
-        if (event == Start || event == Fade || event == Complete) d->closing = true;
     }
 }
 
@@ -449,11 +461,15 @@ static void name(Object *self, Object *controller, const MethodInfo *method) { \
 }
 POLICY_HOOK(OnLate, Late)
 POLICY_HOOK(OnShow, Show)
-POLICY_HOOK(OnFade, Fade)
+// Sample the transition before native fade code can finish synchronously.
+static void OnFade(Object *self, Object *controller, const MethodInfo *method) {
+    Notify(controller, Fade);
+    ((PolicyFn)original[Fade])(self, controller, method);
+}
 
 static void OnStart(Object *self, const MethodInfo *method) {
-    ((FadeFn)original[Start])(self, method);
     Notify(self, Start);
+    ((FadeFn)original[Start])(self, method);
 }
 
 static void OnComplete(Object *self, const MethodInfo *method) {
@@ -605,7 +621,7 @@ static double Apply(Dock *d, Object *controller, Object *host, Object *board,
         return 0;
     }
     bool hide = UnityIsActiveInHierarchy(clock) && Measure(clock, camera, &ring) &&
-        (ring.min < safeLeft || !BPPTooltipClockReady(true, Center(b), ring.min, ring.max, width));
+        (ring.min < safeLeft - 1 || !BPPTooltipClockReady(true, Center(b), ring.min, ring.max, width));
     Gate(d, clock, hide);
     return BPPMonsterBoardIsLeftColumn(width, b.min, b.max) ? b.max : 0;
 }

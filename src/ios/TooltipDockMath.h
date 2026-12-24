@@ -16,7 +16,7 @@ double BPPTooltipBoardSelection(double locked, double opening, bool left, double
 bool BPPTooltipDocksLeft(BPPTooltipPositionPreset preset, double x, double width);
 double BPPTooltipMirrorDelta(double width, double min, double max);
 BPPTooltipProbes BPPTooltipSolveProbes(double ax, double ay, double bx, double by, double dx);
-double BPPTooltipDockInsetPixels(double overflow, double safeLeft, double width, double floorFraction, double cap);
+double BPPTooltipDockInsetPixels(double leftEdge, double safeLeft, double width, double floorFraction, double cap);
 bool BPPTooltipClockReady(bool left, double columnX, double min, double max, double width);
 void BPPTooltipArm(BPPTooltipDockPace *pace);
 bool BPPTooltipAdvance(BPPTooltipDockPace *pace, bool hooked);

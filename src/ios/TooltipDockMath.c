@@ -47,11 +47,12 @@ BPPTooltipProbes BPPTooltipSolveProbes(double ax, double ay, double bx, double b
     return isfinite(result.a) && isfinite(result.b) ? result : (BPPTooltipProbes){0};
 }
 
-double BPPTooltipDockInsetPixels(double overflow, double safe, double w, double low, double high) {
-    if (!isfinite(overflow) || !isfinite(safe) || !isfinite(w) || w <= 0 || !isfinite(low) || !isfinite(high)) return 0;
-    // Overflow is relative to the physical edge. The ring needs that space beyond the safe edge.
-    double measured = fmax(0, safe) + (overflow > .5 ? overflow : 0);
-    return fmin(fmax(0, high)*w, fmax(measured, low*w));
+double BPPTooltipDockInsetPixels(double leftEdge, double safe, double w, double low, double high) {
+    if (!isfinite(leftEdge) || !isfinite(safe) || !isfinite(w) || w <= 0 || !isfinite(low) || !isfinite(high)) return 0;
+    double floorEdge = fmax(fmax(0, safe), fmax(0, low)*w);
+    double needed = floorEdge - leftEdge;
+    double cap = fmax(fmax(0, high)*w, fmax(0, safe));
+    return needed <= .5 ? 0 : fmin(needed, cap);
 }
 
 bool BPPTooltipClockReady(bool left, double x, double min, double max, double w) {
