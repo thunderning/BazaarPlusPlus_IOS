@@ -536,6 +536,13 @@ static void ambiguous_edges(void) {
     }
 }
 int main(void) {
+    assert(BPPHistoryNewPeak("Ranked", 100, 151, 150, 151));
+    assert(!BPPHistoryNewPeak("Ranked", 100, 150, 150, 150));
+    assert(!BPPHistoryNewPeak("Ranked", 160, 151, 150, 151));
+    assert(!BPPHistoryNewPeak("Ranked", 100, 151, 150, 152));
+    assert(!BPPHistoryNewPeak("Ranked", 100, 151, 150, -1));
+    assert(BPPHistoryNewPeak("Ranked", 0, 151, -1, 151));
+    assert(!BPPHistoryNewPeak("Tournament", 100, 151, 150, 151));
     BPPHistoryProgress last = {NULL,1,0,0};
     assert(BPPHistoryRecoveredResult(last,(BPPHistoryProgress){NULL,1,1,0}) == BPPHistoryWon);
     assert(BPPHistoryRecoveredResult(last,(BPPHistoryProgress){NULL,2,0,1}) == BPPHistoryLost);

@@ -24,7 +24,7 @@
     <Compile Include="$(Core)/GameState/ChoicePedestalSnapshot.cs;$(Core)/GameState/ChoiceScreenPedestalKind.cs;$(Core)/GameState/ChoiceScreenPedestalResolver.cs;$(Core)/GameState/PedestalEnchantCatalog.cs" />
     <Compile Include="$(Core)/Game/Tooltips/UpgradePreviewValueMath.cs" />
     <Compile Include="$(Core)/Game/LiveBuildPanel/Recommendations/TenWinBuildCorpus.cs;$(Core)/Game/LiveBuildPanel/Recommendations/BuildLiveState.cs;$(Core)/Game/LiveBuildPanel/Data/TenWinCorpusSummary.cs" />
-    <Compile Include="$(Core)/Localization/*.cs;$(Core)/Logging/*.cs;$(Core)/Ui/*.cs" />
+    <Compile Include="$(Core)/Localization/*.cs;$(Core)/Logging/*.cs;$(Core)/Ui/*.cs" Exclude="$(Core)/Ui/TouchVoiceSubtitleLayout.cs" />
     <EmbeddedResource Include="$(Core)/Data/CollectionSources/collection-sources.json" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.2" />
   </ItemGroup>

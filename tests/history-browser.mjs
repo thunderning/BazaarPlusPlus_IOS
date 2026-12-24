@@ -247,12 +247,17 @@ try {
   await page.screenshot({ path: join(output, "segments.png") });
 
   await page.evaluate(() => {
+    window.runs.push({...window.runs[0],id:"3"},{...window.runs[0],id:"4"});
+    Object.assign(window.runs[3], {mode:"Tournament"});
+    Object.assign(window.runs[4], {mode:"Ranked",endRank:{source:"sdk",rating:160,peakRating:160},ratingDelta:10,isNewPeak:true});
     window.turret = true;
     Object.assign(window.runs[0], {mode:"Unranked", firstRank:{rank:"123456789",division:123456,rating:42}});
     Object.assign(window.runs[1], {mode:"Ranked", firstRank:{rank:"Silver",division:4,rating:100}});
     Object.assign(window.runs[2], {mode:"Ranked", firstRank:{source:"rankResponse",rank:"Gold",division:999999,rating:999999}});
     return window.openHistory({nativeClose:true});
   });
+  await root.locator(".tournament").first().waitFor();
+  assert.match(await root.locator(".record").first().evaluate(n => n.parentNode.textContent), /160.*[+]10.*★.*赛季最高 160/);
   const turret = root.locator(".history-inspection");
   await root.locator(".history-side").first().getByText("空中炮塔").waitFor();
   assert.doesNotMatch(await root.innerText(), /Common|帧|不可播放|123456|999999|白银|黄金|积分变化|评分/);

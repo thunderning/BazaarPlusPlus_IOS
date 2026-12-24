@@ -46,6 +46,9 @@
 .history-run .history-portrait { grid-area:1/1/3; border-color:#ce9c4c; box-shadow:0 0 0 1px #322011; }
 .history-run strong { grid-area:1/2; }
 .history-run .date { grid-area:2/2; }
+.history-run .gain { color:#80e69c; }
+.history-run .loss { color:#ff8378; }
+.history-run .record, .history-run .tournament { color:#ffcf60; }
 .history-run .mode { grid-area:3/1/4/4; font-size:.85em; }
 /* MIT upstream 7b58e6a, TouchHistoryBadges, equal-width atlas cells. */
 .history-status-icons { grid-area:1/3/3; display:flex; align-items:center; gap:.75em; margin-right:.25em; }

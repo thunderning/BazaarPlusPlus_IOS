@@ -764,8 +764,9 @@ static NSDictionary *HistorySocketEffects(Object *player) {
             if (!UnityIsKind(action, modify)) continue;
             NSString *name = EnumName(Get(action, "get_AttributeType"));
             if (![name isEqual:@"Heated"] && ![name isEqual:@"Chilled"]) continue;
-            if (effects[@(index)] && ![effects[@(index)] isEqual:name]) return nil;
-            effects[@(index)] = name;
+            NSMutableOrderedSet *flags = effects[@(index)];
+            if (!flags) effects[@(index)] = flags = [NSMutableOrderedSet orderedSet];
+            [flags addObject:name];
             break;
         }
     }
