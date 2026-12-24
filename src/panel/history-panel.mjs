@@ -472,7 +472,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       const version = response?.ok && catalogRevision(response);
       if (version && (!revision || version === revision)) {
         const snapshot = await response.json();
-        if (Array.isArray(snapshot?.templates) && snapshot.translations && typeof snapshot.translations === "object") {
+        if (Array.isArray(snapshot?.templates) && snapshot.translations &&
+            typeof snapshot.translations === "object" && !Array.isArray(snapshot.translations)) {
           if (revision) return index(projectTemplates(snapshot.templates, snapshot.translations), version);
           let seedMeta = sharedCatalog.getSeedMeta?.();
           if (!seedMeta) {
@@ -490,7 +491,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       // Only a cold load may substitute bundled definitions for a failed live read.
     }
     if (revision) return { rows: new Map() };
-    return index(await readBundle());
+    const fallback = await readBundle();
+    if (fallback && !sharedCatalog.getSeedMeta?.()) sharedCatalog.setSeedMeta?.(extractSeedMeta(fallback));
+    return index(fallback);
   }
 
   function definitions() {

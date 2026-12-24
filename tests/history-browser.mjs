@@ -609,13 +609,13 @@ try {
   await page.evaluate(() => window.trimMemory("lobby"));
   await page.unroute("**/current-catalog.json");
   let reads = 0, bundleReads = 0;
-  let invalidResponse;
+  let catalogResponse;
   await page.route("**/catalog.json", route => {
     bundleReads++;
     return route.continue();
   });
   await page.route("**/current-catalog.json", async route => {
-    if (++reads !== 2) return route.fulfill(invalidResponse ?? { status: 404 });
+    if (++reads !== 2) return route.fulfill(catalogResponse ?? { status: 404 });
     await new Promise(resolve => setTimeout(resolve, 2100));
     const card = { ...live.templates[0], Id: "00BC52FF-CB37-4D7C-8526-BFA77D6FE4DC", InternalName: "和弦轰击枪" };
     const old = { ...live.templates[0], ArtKey: "51cceffadb3791943bfaa9fafaefacd5" };
@@ -653,12 +653,13 @@ try {
 
   const headers = { ETag: '"invalid-live"' };
   const templates = [{ ...live.templates[0], InternalName: "无效实时目录" }];
-  for (invalidResponse of [
+  for (catalogResponse of [
     { json: { templates, translations: {} } },
     { headers, json: { translations: {} } },
     { headers, json: { templates } },
     { headers, body: "{" },
     { headers, json: { templates: [], translations: {} } },
+    { headers, json: { templates, translations: [] } },
   ]) {
     const before = bundleReads;
     await page.evaluate(async () => {
@@ -669,7 +670,18 @@ try {
     await root.getByText("灼烧梭鱼", { exact: true }).first().waitFor();
     assert.equal(bundleReads, before + 1);
   }
-  invalidResponse = undefined;
+  const afterFallback = bundleReads;
+  catalogResponse = { headers: { ETag: '"recovered"' }, json: {
+    templates: [{ ...live.templates[0], InternalName: "实时目录已恢复" }], translations: {},
+  } };
+  await page.evaluate(() => {
+    window.hidePanels();
+    return window.openHistory();
+  });
+  await dooley.click();
+  await root.getByText("实时目录已恢复", { exact: true }).first().waitFor();
+  assert.equal(bundleReads, afterFallback, "Reuse seed metadata from the static fallback");
+  catalogResponse = undefined;
   await page.unroute("**/catalog.json");
   await page.route("**/catalog.json", route => route.abort());
   await page.evaluate(() => window.trimMemory("lobby"));
