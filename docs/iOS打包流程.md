@@ -77,13 +77,15 @@ BPP_SHORTCUT_NAME=更新BPP
 ```bash
 build="out/release/BazaarPlusPlus-iOS-v$(tr -d '[:space:]' < VERSION)-plugin.build.json"
 base="$HOME/.config/bpp-deploy/installed/panel-inputs.json"
-# 先离线演练，不调用 gh、不读取 Bark 配置、不访问网络
-python3 -B scripts/publish_ota.py "$build" --base-manifest "$base" --dry-run
-# 仅在准备好真实发布时执行下面的一种
-python3 -B scripts/publish_ota.py "$build" --base-manifest "$base" --notes '面板更新' --upload-full
-python3 -B scripts/publish_ota.py "$build" --base-manifest "$base" --include-data --notes '含图鉴与十胜数据'
-python3 -B scripts/publish_ota.py "$build" --full --notes '整包替换，勿扁平解压'
+# 推荐：日常远程测试默认统一走 --full 全量包（避免基线漂移与残留）
+python3 -B scripts/publish_ota.py "$build" --full --dry-run
+python3 -B scripts/publish_ota.py "$build" --full --notes '本次测试说明'
+# 发布后务必回读远端 latest.json，确认 mode=full、assetName、assetSha256 与 build 标记
+gh api repos/thunderning/bpp-ios-private-transfer/contents/latest.json --jq '.content' | base64 -d
 ```
+
+> [!IMPORTANT]
+> 日常远程测试推包**默认一律使用 `--full`**（确认远端 `latest.json` 为 `"mode": "full"`），不要默认发 `patch` 增量包（含 `--upload-full` 也会把主入口写成 `patch`）。仅在明确需要离线核验补丁体积时才使用 `--base-manifest`。
 
 - 输入为当前 `*.build.json`，保留其引用的原始插件目录及 ZIP。基线首选上次**手机验收通过**后从对应构建复制的 `BPPCatalog.bundle/panel-inputs.json`。也可给旧的 bundle `build.json`（保留同目录匹配的 `panel-inputs.json`）或旧 `*.build.json`（保留其原路径、原摘要对应的完整 ZIP）。单独的 build 元数据不足以证明资源未变。不要用新清单覆盖旧基线后再比较。无基线只允许离线测量补丁或走全量。
 - 默认写入 `out/ota/`，可用 `--output` 修改。补丁包括 dylib、plugin.json、bundle 一级文件（默认略过两份大数据）和 patch.json。后者记录载荷逐项 SHA-256 与两棵省略目录的文件数、汇总摘要。0.6.0 离线样本小于 1 MB，超过或等于 2 MB 会提示。`catalog.json` 或 `ten-win-builds.json` 变化必须加 `--include-data` 同带两份或走全量。`art/` 或 `_framework/` 增改删均须 `--full`。实物与当前清单不符时先重建。增量只覆盖，不删除旧一级文件，需清理时走全量。
@@ -486,3 +488,53 @@ $ver = (Get-Content VERSION -Raw).Trim()
 python -B scripts/inject_ipa.py $ipa "out/release/BazaarPlusPlus-iOS-v$ver-plugin.zip" "out/release/TheBazaar-BPP-v$ver.ipa"
 if ($LASTEXITCODE -ne 0) { throw 'IPA 注入失败' }
 ```
+
+## Windows 主开发 + WSL 轻量化协作与游戏版本静态图鉴更新
+
+### 1. Windows 与 WSL 职责边界（防止虚拟盘膨胀）
+
+| 环节 | 推荐运行环境 | 产物 / 缓存位置 |
+|---|---|---|
+| 日常编码、Git / worktree、`gh` PR 与 CI | **Windows 原生** | 仓库目录及独立 worktree |
+| Python 单测、Node 单测、浏览器回归、`export_catalog.py` 导出新版图鉴 | **Windows 原生** | 仓库 `out/`（已 `.gitignore`，不占系统盘） |
+| 静态图鉴基线（`catalog.json`、`art/`、`_framework/`） | **Windows 原生** | `out/panel-baseline/` |
+| iOS `BazaarPlusPlus.dylib` 本地交叉编译、Clang/GNUstep 原生单测、按需 USB 工具 | **WSL（最小保留）** | 仅保留 `apple-toolchain`、`iPhoneOS SDK`、`bpp-usb-venv` 与 `~/.config/bpp-deploy` |
+
+- **禁止向 WSL 克隆多份完整 Git 仓库或按提交累加测试构建目录**：WSL2 `ext4.vhdx` 默认只增不减，反复克隆大仓库和滞留构建包会迅速撑爆系统盘。
+- 若使用 WSL2，建议将数据盘作为存放位置并开启稀疏自动回收（需要 WSL 2.x/3.x）：
+
+```powershell
+wsl --shutdown
+wsl --manage <DistroName> --move D:\WSL\<DistroName>
+wsl --manage <DistroName> --set-sparse true
+```
+
+### 2. 游戏版本更新时仅刷新静态图鉴与卡图（复用现有 `_framework` WASM）
+
+当游戏本体小版本更新新增卡牌（例如 `1.0.14 / 13629`），而 `src/CatalogCore/upstream-revision.txt` 锁定的上游 Core 无需同步升级时，可在 **Windows 原生环境** 仅更新 `catalog.json` 与 `art/` 并复用现有 `_framework/`（通过 `panel_manifest.py` 与 `build_plugin.py` 全部校验，无需重编 .NET WASM）：
+
+1. **在 `out/` 下建隔离 Python 虚拟环境**（不污染全局 Python，也不占 C 盘）：
+   ```powershell
+   $env:PIP_CACHE_DIR = "$PWD\out\.pip-cache"
+   $env:TMP = "$PWD\out\.tmp"; $env:TEMP = "$PWD\out\.tmp"
+   New-Item -ItemType Directory -Force -Path $env:TMP | Out-Null
+   python -m venv out\.venv-catalog
+   out\.venv-catalog\Scripts\python.exe -m pip install --no-cache-dir "UnityPy==1.25.4" Pillow
+   ```
+2. **浅拉上游仓库按钮资源**（`export_catalog.py` 仅调用 `git -C <upstream> show HEAD:...` 读取少量静态按钮 PNG，无需检出完整代码）：
+   ```powershell
+   $rev = (Get-Content src\CatalogCore\upstream-revision.txt -Raw).Trim()
+   git clone --filter=blob:none --no-checkout https://github.com/BazaarPlusPlus/BazaarPlusPlus.git out\upstream-bpp
+   git -C out\upstream-bpp fetch --depth=1 origin $rev
+   git -C out\upstream-bpp update-ref HEAD FETCH_HEAD
+   ```
+3. **导出新版 `catalog.json` 与 `art/` 并核验零缺失**：
+   ```powershell
+   out\.venv-catalog\Scripts\python.exe scripts\export_catalog.py `
+     "<脱壳新版IPA>" "out\device-<ver>\cache" "out\panel-export-<ver>" "out\upstream-bpp"
+   python -c "import json,pathlib; r=pathlib.Path('out/panel-export-<ver>'); d=json.loads((r/'catalog.json').read_text(encoding='utf-8')); m=[c['art'] for c in d['cards'] if c.get('art') and not (r/c['art']).is_file()]; print('cards=',len(d['cards']),'missing_art=',len(m))"
+   ```
+4. **合并进 `out/panel-baseline/` 并打包发布 `--full`**：
+   - 将导出目录中的 `catalog.json` 和整份 `art/`（先删旧 `art/` 避免残留）覆盖进 `out/panel-baseline/`（保留 `_framework/` 和十胜语料），再将当前提交的 `src/panel/` 同步覆盖过去；
+   - 依次运行 `python3 -B scripts/panel_manifest.py <panel> <core_rev>`、`python3 -B scripts/build_plugin.py <sdk> <llvm> <panel> <out_release>`，最后按上文通道 B 用 **`--full`** 发布并回读远端 `latest.json`；
+   - 真机验收通过后，再将验收版的 `catalog.json`/`art/` 保留为新的 `out/panel-baseline/`，并将 `BPPCatalog.bundle/panel-inputs.json` 同步到 `~/.config/bpp-deploy/installed/panel-inputs.json`。
