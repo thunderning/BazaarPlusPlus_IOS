@@ -1,4 +1,5 @@
 #import "DisplayTuning.h"
+#import "TooltipDock.h"
 #import "GameFrameCoordinator.h"
 #import "CombatStatus.h"
 #import "History.h"
@@ -863,6 +864,8 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         [self updateHistoryMenu:snap];
         if (self.onFrame) self.onFrame(snap);
     }
+    BOOL dockEnabled = inGameScene && !endOfRun && !replayGuard && !isReplay && (role || clockInRun || run);
+    BPPTooltipDockTick(dockEnabled ? parent : NULL, primaryCtrl, primaryVisible, now);
     self.inFrame = NO;
 }
 

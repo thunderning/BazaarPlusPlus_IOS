@@ -59,7 +59,8 @@ class HistoryBundleTests(unittest.TestCase):
 
 class BuildPluginToolchainTests(unittest.TestCase):
     def test_qol_sources_linked_once(self):
-        for name in ("DisplayTuning.m", "TooltipExtras.m", "QoL.m"):
+        self.assertEqual(build_plugin.C_SOURCES.count("TooltipDockMath.c"), 1)
+        for name in ("TooltipDock.m", "DisplayTuning.m", "TooltipExtras.m", "QoL.m"):
             self.assertEqual(build_plugin.OBJC_SOURCES.count(name), 1)
             self.assertTrue((ROOT / "src/ios" / name).is_file())
 

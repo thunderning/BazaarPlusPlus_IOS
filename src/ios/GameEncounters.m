@@ -1,3 +1,4 @@
+#import "TooltipDock.h"
 #import "TooltipExtras.h"
 #import "QoL.h"
 #import "GameEncounters.h"
@@ -1442,6 +1443,14 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
 
 static NSString *ExtraLabel(int index) {
     NSString *lang = PreviewLanguage().lowercaseString;
+    if (index == 3) {
+        NSArray *choices = [lang hasPrefix:@"zh-t"] ?
+            @[@"卡牌資訊位置：", @"智能（擋住就換左側）", @"右側（原版）", @"始終左側"] :
+            !lang.length || [lang hasPrefix:@"zh"] ?
+            @[@"卡牌信息位置：", @"智能（挡住就换左侧）", @"右侧（原版）", @"始终左侧"] :
+            @[@"Card info position: ", @"Auto (left when covering)", @"Right (native)", @"Always left"];
+        return [choices[0] stringByAppendingString:choices[1 + BPPTooltipPreset()]];
+    }
     NSArray *labels = [lang hasPrefix:@"zh-t"] ? @[@"雙語物品名", @"幀率優先", @"渲染比例："] :
         !lang.length || [lang hasPrefix:@"zh"] ? @[@"双语物品名", @"帧率优先", @"渲染比例："] :
         @[@"Bilingual item names", @"Frame rate priority", @"Render scale: "];
@@ -1455,8 +1464,8 @@ static NSString *ExtraLabel(int index) {
     GCHandle _setting;
     GCHandle _combatSetting;
     GCHandle _perfHudSetting;
-    GCHandle _extra[3], _scaleRow;
-    BOOL _extraState[3];
+    GCHandle _extra[4], _dockRow, _scaleRow;
+    BOOL _extraState[4];
     GCHandle _debugSetting;
     BOOL _previousDebugSetting;
     BOOL _sectionVisible;
@@ -1485,7 +1494,7 @@ static NSString *ExtraLabel(int index) {
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_extra[0], &_extra[1], &_extra[2], &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_extra[0], &_extra[1], &_extra[2], &_extra[3], &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -1595,12 +1604,13 @@ static NSString *ExtraLabel(int index) {
     NSString *perfHudFailure = SettingsResetToggle(perfHudToggle, _previousPerfHudSetting);
     NSString *replayFailure = SettingsResetToggle(replayToggle, _previousReplayRecordingSetting);
     NSString *debugFailure = SettingsResetToggle(debugToggle, _previousDebugSetting);
-    Object *extraRows[3] = {}, *extraToggles[3] = {};
+    Object *extraRows[4] = {}, *extraToggles[4] = {};
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    _extraState[3] = BPPTooltipPreset() != BPPTooltipAuto;
     _extraState[0] = [defaults boolForKey:BPPNames];
     _extraState[1] = BPPFramesPreference(defaults);
     _extraState[2] = ScalePercent([defaults integerForKey:BPPScale]) != 100;
-    for (int i = 0; i < 3 && !settingFailure; i++) {
+    for (int i = 0; i < 4 && !settingFailure; i++) {
         extraRows[i] = UnityCloneInactiveTransform(donorRoot, section);
         extraToggles[i] = [UnityComponentsInChildren(extraRows[i], toggleType) firstObject].pointerValue;
         settingFailure = SettingsResetToggle(extraToggles[i], _extraState[i]);
@@ -1627,8 +1637,9 @@ static NSString *ExtraLabel(int index) {
     SettingsLabels(debugRow, [language hasPrefix:@"zh-t"] ? @"診斷除錯日誌" :
         !language.length || [language hasPrefix:@"zh"] ? @"诊断调试日志" : @"Diagnostic debug log");
     _debugSetting = unity.gchandle_new(debugToggle, false);
-    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, extraRows[0], extraRows[1], extraRows[2]};
-    for (int i = 0; i < 3; i++) _extra[i] = unity.gchandle_new(extraToggles[i], false);
+    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3]};
+    for (int i = 0; i < 4; i++) _extra[i] = unity.gchandle_new(extraToggles[i], false);
+    _dockRow = unity.gchandle_new(extraRows[3], false);
     _scaleRow = unity.gchandle_new(extraRows[2], false);
     _donorHeight = SettingsLayout(donorRoot, donorSection, section, rows, sizeof(rows) / sizeof(rows[0]));
     _replayRecordingSetting = unity.gchandle_new(replayToggle, false);
@@ -1663,12 +1674,17 @@ static NSString *ExtraLabel(int index) {
 
 - (void)pollExtras {
     if (!_sectionVisible) return;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         Object *control = _extra[i] ? unity.gchandle_get_target(_extra[i]) : NULL;
         Object *value = Get(control, "get_isOn");
         if (!value || BoxedTrue(value) == _extraState[i]) continue;
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        if (i == 2) {
+        if (i == 3) {
+            bool on = BPPCycleTooltipPreset() != BPPTooltipAuto;
+            SetProperty(control, "SetIsOnWithoutNotify", &on);
+            SettingsLabels(unity.gchandle_get_target(_dockRow), ExtraLabel(i));
+            _extraState[i] = on;
+        } else if (i == 2) {
             int percent = NextScale([defaults integerForKey:BPPScale]);
             [defaults setInteger:percent forKey:BPPScale];
             bool on = percent != 100;
