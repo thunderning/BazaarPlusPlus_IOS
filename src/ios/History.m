@@ -320,7 +320,26 @@ static Object *AccountSession(void) {
     return HistoryService("TheBazaar.Auth", "AccountSessionCoordinator");
 }
 
-static NSDictionary *RankSnapshot(void) {
+static NSNumber *HeroScore(Object *session, NSString *hero) {
+    NSString *key = [hero stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+    if ([key isEqual:@"pygmalion"]) key = @"pygmalien";
+    if ([key isEqual:@"hero8"]) key = @"thedragons";
+    Object *sdk = UnityFieldObject(session, "_sdk");
+    if (!UnityIsKind(sdk, FindClass("Bazaar", "BazaarSdk"))) return nil;
+    ClassInfo *type = FindClass("Bazaar", "Hero");
+    for (NSString *name in @[@"Vanessa",@"Pygmalien",@"Dooley",@"Mak",@"Stelle",@"Jules",@"Karnok",@"TheDragons"]) {
+        if (![key isEqual:name.lowercaseString]) continue;
+        Object *value = UnityNamedEnum(type, name.UTF8String);
+        const MethodInfo *method = Overload(unity.object_get_class(sdk), "GetHeroRanking", 1, 0, type);
+        if (!value || !method) return nil;
+        Object *ranking = Call(method, sdk, (void *[]){unity.object_unbox(value)}, NULL);
+        NSNumber *score = UnityBoxedInt(Get(ranking, "get_Score"));
+        return score && score.intValue >= 0 ? score : nil;
+    }
+    return nil;
+}
+
+static NSDictionary *RankSnapshot(NSString *hero) {
     Object *session = AccountSession();
     Object *rating = Get(session, "get_RatingRanking");
     Object *standing = Get(session, "get_RankStanding") ?: Get(rating, "get_Standing");
@@ -330,13 +349,18 @@ static NSDictionary *RankSnapshot(void) {
         BOOL legendary = [name isEqual:@"Legendary"];
         Object *progress = Get(standing, "get_Progress");
         NSNumber *division = legendary && !progress ? @0 : UnityBoxedInt(Get(progress, "get_Division"));
-        NSNumber *score = UnityBoxedInt(Get(rating, "get_Score"));
-        BOOL rated = score.intValue >= 1 && score.intValue <= 9999;
+        NSNumber *peak = UnityBoxedInt(Get(rating, "get_Score"));
+        NSNumber *personal = HeroScore(session, hero);
+        NSNumber *score = personal ?: peak;
+        BOOL rated = score && score.intValue >= 0;
         if (name && [@[@"Bronze",@"Silver",@"Gold",@"Diamond",@"Legendary"] containsObject:name] &&
             division && division.intValue >= 0 && division.intValue <= 5 && (!legendary || rated)) {
             NSMutableDictionary *result = [@{@"rank":name, @"division":division, @"source":@"sdk"} mutableCopy];
             if (BPPDebugLogIsEnabled()) BPPDebugLog(@"rank",
-                [NSString stringWithFormat:@"source=sdk rank=%@ division=%@ rating=%@", name, division, rated ? score.stringValue : @"none"]);
+                [NSString stringWithFormat:@"source=sdk rank=%@ division=%@ rating=%@ peak=%@ hero=%d",
+                    name, division, rated ? score.stringValue : @"none", peak.stringValue ?: @"none", personal != nil]);
+            if (peak && peak.intValue >= 0) result[@"peakRating"] = peak;
+            if (personal) result[@"heroRating"] = @YES;
             if (rated) result[@"rating"] = score;
             return [result copy];
         }
@@ -354,12 +378,18 @@ static NSDictionary *WithRefreshedRank(NSDictionary *summary) {
         !before[@"rating"]) return nil;
     BOOL sdk = [before[@"source"] isEqual:@"sdk"];
     if (!sdk && (![before[@"source"] isEqual:@"rankResponse"] || !before[@"season"])) return nil;
-    NSDictionary *after = RankSnapshot();
+    NSDictionary *after = RankSnapshot(summary[@"hero"]);
+    if ([before[@"heroRating"] boolValue] != [after[@"heroRating"] boolValue]) return nil;
     if (![before[@"source"] isEqual:after[@"source"]] ||
         (!sdk && ![before[@"season"] isEqual:after[@"season"]]) ||
         !after[@"rating"] || [before[@"rating"] isEqual:after[@"rating"]]) return nil;
     NSMutableDictionary *result = [summary mutableCopy];
     result[@"endRank"] = after;
+    result[@"isNewPeak"] = @([after[@"rank"] isEqual:@"Legendary"] && [after[@"heroRating"] boolValue] &&
+        BPPHistoryNewPeak([summary[@"mode"] UTF8String], [before[@"rating"] intValue],
+                          [after[@"rating"] intValue],
+                          before[@"peakRating"] ? [before[@"peakRating"] intValue] : -1,
+                          after[@"peakRating"] ? [after[@"peakRating"] intValue] : -1));
     result[@"ratingDelta"] = @([after[@"rating"] longLongValue] - [before[@"rating"] longLongValue]);
     return [result copy];
 }
@@ -617,7 +647,7 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
             row[@"id"] = NSUUID.UUID.UUIDString;
             row[@"day"] = day;
             row[@"hour"] = hour;
-            if ([summary[@"mode"] isEqual:@"Ranked"]) row[@"playerRank"] = RankSnapshot();
+            if ([summary[@"mode"] isEqual:@"Ranked"]) row[@"playerRank"] = RankSnapshot(hero);
             row[@"result"] = @"unknown";
             row[@"wins"] = wins;
             row[@"losses"] = losses;
@@ -646,9 +676,14 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
     next[@"hour"] = hour;
     if (wins) next[@"wins"] = wins;
     if (losses) next[@"losses"] = losses;
-    if (!next[@"mode"]) next[@"mode"] = UnityEnumName(Get(run, "get_PlayMode"));
+    if (!next[@"mode"]) {
+        NSString *mode = UnityEnumName(Get(run, "get_PlayMode"));
+        if (!mode.length || [mode isEqual:@"Unknown"])
+            mode = UnityEnumName(UnityStaticGetter(FindClass("TheBazaar", "Data"), "get_SelectedPlayMode"));
+        if (mode.length && ![mode isEqual:@"Unknown"]) next[@"mode"] = mode;
+    }
     if (!next[@"gameModeId"]) next[@"gameModeId"] = ReadHistoryGameModeID(run);
-    if (!end && [next[@"mode"] isEqual:@"Ranked"] && !next[@"firstRank"]) next[@"firstRank"] = RankSnapshot();
+    if (!end && [next[@"mode"] isEqual:@"Ranked"] && !next[@"firstRank"]) next[@"firstRank"] = RankSnapshot(hero);
     next[@"finished"] = @(end);
     if (end) next[@"outcome"] = victory ? @"victory" : @"defeat";
     next[@"count"] = @(battles.count);

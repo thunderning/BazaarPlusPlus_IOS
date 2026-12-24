@@ -1,6 +1,11 @@
 #include "HistoryState.h"
 #include <string.h>
 
+bool BPPHistoryNewPeak(const char *mode, int before, int after, int startPeak, int finalPeak) {
+    return mode && !strcmp(mode, "Ranked") && before >= 0 && after > before &&
+        after == finalPeak && (startPeak < 0 || finalPeak > startPeak);
+}
+
 bool BPPHistoryOpponent(bool distinct, const char *combatant) {
     return distinct && combatant && !strcmp(combatant, "Opponent");
 }

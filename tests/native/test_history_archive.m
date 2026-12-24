@@ -226,6 +226,9 @@ static void restore(void) {
     sqlite3_close(db);
 }
 static void tooltip(void) {
+    NSOrderedSet *both = [NSOrderedSet orderedSetWithArray:@[@"Heated", @"Chilled"]];
+    assert(([BPPHistorySocketFlags(@{@3:both}, @1, @"Large") isEqual:both.array]));
+    assert(!BPPHistorySocketFlags(@{@3:both}, @1, @"Medium"));
     NSDictionary *effects = @{@1:@"Heated", @2:@"Chilled", @3:@"Chilled", @4:@"Heated", @5:@"Other"};
     assert(([BPPHistorySocketFlags(effects, @1, @"Large") isEqual:@[@"Heated", @"Chilled"]]));
     assert(([BPPHistorySocketFlags(effects, @3, @"Medium") isEqual:@[@"Chilled", @"Heated"]]));

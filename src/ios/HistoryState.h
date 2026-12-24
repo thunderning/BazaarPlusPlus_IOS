@@ -15,6 +15,8 @@ typedef struct { bool active, pending, interrupted; int wins, losses; } BPPHisto
 
 unsigned BPPHistoryObserve(BPPHistoryState *state, BPPHistoryPhase phase, int wins, int losses);
 
+bool BPPHistoryNewPeak(const char *mode, int before, int after, int startPeak, int finalPeak);
+
 bool BPPHistoryOpponent(bool distinct, const char *combatant);
 bool BPPHistoryMetadata(const char *hero, const char *simHero);
 

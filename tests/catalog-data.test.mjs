@@ -512,3 +512,12 @@ test("Aerial Turret converts flat cooldown milliseconds before rendering each ti
   }
   assert.ok(turret.searchDetails.includes("Reduce this item's Cooldown by 1 second"));
 });
+
+test("catalog keeps Legendary after Diamond and ignores unknown tiers", () => {
+  const tier = makeCard().Tiers.Bronze;
+  const { cards } = projectTemplates([makeCard({ Tiers: {
+    Legendary: tier, Mythic: tier, Diamond: tier, Gold: tier, Silver: tier, Bronze: tier,
+  } })], {});
+  assert.deepEqual(cards[0].preview.map(row => row.tier),
+    ["Bronze", "Silver", "Gold", "Diamond", "Legendary"]);
+});

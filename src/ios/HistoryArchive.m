@@ -120,8 +120,10 @@ NSArray *BPPHistorySocketFlags(NSDictionary *effects, NSNumber *slot, NSString *
     if (!effects.count || !span || !IntegerInRange(slot, 0, 10 - span)) return nil;
     NSMutableOrderedSet *flags = [NSMutableOrderedSet orderedSet];
     for (int i = 0; i < span; ++i) {
-        NSString *name = [effects objectForKey:@(slot.intValue + i)];
-        if ([name isEqual:@"Heated"] || [name isEqual:@"Chilled"]) [flags addObject:name];
+        id names = [effects objectForKey:@(slot.intValue + i)];
+        if ([names isKindOfClass:NSString.class]) names = @[names];
+        for (NSString *name in names)
+            if ([name isEqual:@"Heated"] || [name isEqual:@"Chilled"]) [flags addObject:name];
     }
     return flags.count ? flags.array : nil;
 }

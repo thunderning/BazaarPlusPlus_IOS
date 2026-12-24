@@ -5,6 +5,14 @@ import {
 import { effectLine, showEffects } from "./catalog-panel.mjs";
 import { heroes } from "./ten-win-panel.mjs";
 
+export function projectSocketFlags(card) {
+  if (!Array.isArray(card.socketEffects)) return card;
+  const attributes = {...card.attributes};
+  for (const key of card.socketEffects)
+    if ((key === "Heated" || key === "Chilled") && !(attributes[key] > 0)) attributes[key] = 1;
+  return {...card, attributes};
+}
+
 function el(tag, cls, text) {
   const node = document.createElement(tag);
   node.className = cls;
@@ -599,9 +607,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     if (typeof id==="string" && id.trim() && matches(cards).length===1) {
       const peers = matches(other?.cards?.[key]);
       if (peers.length===1 && card.id && peers[0].id===card.id)
-        counterpart = {card:peers[0],source:side + (phase==="开场" ? " · 战斗中" : " · 开场")};
+        counterpart = {card:projectSocketFlags(peers[0]),source:side + (phase==="开场" ? " · 战斗中" : " · 开场")};
     }
-    return {card,def,open: parent => inspectCard(card,def,defs,key==="skills",side+" · "+phase,counterpart,{
+    return {card,def,open: parent => inspectCard(projectSocketFlags(card),def,defs,key==="skills",side+" · "+phase,counterpart,{
       ...identity,side:opponent ? "opponent":"player",zone:key,position:cards.indexOf(card),instance:id,template:card.id,
     },parent)};
   }
@@ -640,7 +648,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       board.append(el("p","history-placeholder",defs ? missing : "正在加载预览..."));
       return;
     }
-    const sorted = [...cards].sort((a,b) => (a.slot ?? 99)-(b.slot ?? 99));
+    const sorted = cards.filter(c => c.type !== "SocketEffect").sort((a,b) => (a.slot ?? 99)-(b.slot ?? 99));
     const units = sorted.map(c => ({Small:1,Medium:2,Large:3}[c.size || defs.rows.get(c.id)?.size] ?? 1));
     board.style.setProperty("--units", Math.max(10,units.reduce((a,b)=>a+b,0)));
     sorted.forEach((card,i) => {
@@ -735,7 +743,9 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
 
   function rankText(value, source) {
     if (!value || !source || !tiers.has(value.rank) || !bounded(value.division, 0, 5)) return "";
-    const rated = bounded(value.rating, 1, 9999);
+    const rated = source === "rankResponse" && value.source === "sdk"
+      ? value.rank === "Legendary" && bounded(value.rating, 0, 99999)
+      : bounded(value.rating, 1, 9999);
     if (source === "rankResponse") {
       const legacy = value.source === "rankResponse" && bounded(value.season, 1, 9999) && rated;
       const sdk = value.source === "sdk" && (value.rank !== "Legendary" || rated);
@@ -1099,7 +1109,22 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         const name = el("strong", "", heroName(row.hero) ?? "未知英雄");
         if (favorites) name.prepend(el("span", "history-star", "★ "));
         item.append(portrait(row.hero));
-        if (!favorites) item.append(el("span","mode",({Ranked:"排位对局",Unranked:"普通对局"}[row.mode] ?? "对局")+" · "+row.day+"天"));
+        if (!favorites) {
+          const mode = el("span",row.mode === "Tournament" ? "mode tournament" : "mode",
+            ({Ranked:"排位对局",Unranked:"普通对局",Tournament:"锦标赛"}[row.mode] ?? "对局")+" · "+row.day+"天");
+          const rank = row.endRank ?? row.firstRank;
+          if (row.mode === "Ranked" && rank?.source === "sdk" && rank.rank === "Legendary" && bounded(rank.rating, 0, 99999)) {
+            mode.append(" · " + rank.rating);
+            const delta = row.ratingDelta;
+            if (row.endRank && Number.isSafeInteger(delta) && delta) {
+              mode.append(el("b",delta > 0 ? "gain" : "loss",(delta > 0 ? " +" : " ") + delta));
+              if (delta > 0 && row.isNewPeak === true) mode.append(el("b","record"," ★"));
+            }
+            const peak = rank.peakRating ?? row.firstRank?.peakRating;
+            if (bounded(peak, 0, 99999)) mode.append(" · 赛季最高 " + peak);
+          }
+          item.append(mode);
+        }
         if (favorites) {
           row.preview = el("small", "history-meta history-note", row.note || "暂无备注");
           item.append(name, el("span", "", "第 " + (row.day ?? "?") + " 天"),
