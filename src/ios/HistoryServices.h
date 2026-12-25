@@ -27,7 +27,9 @@ NSString *BPPHistoryGuid(const uint8_t *bytes);
     NSDictionary *_session, *_state;
 }
 - (instancetype)initWithVault:(id<BPPHistoryVault>)vault path:(NSString *)path;
+- (BOOL)uploadChoice;
 - (NSDictionary *)panel:(NSDictionary *)request;
+- (NSDictionary *)panel:(NSDictionary *)request uploadQueue:(NSDictionary *)queue;
 - (void)updateAccount:(NSString *)account;
 - (BOOL)canLink;
 - (NSURLRequest *)bazaarDbRedeemRequestWithCode:(NSString *)code account:(NSString *)account;

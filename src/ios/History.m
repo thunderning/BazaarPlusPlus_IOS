@@ -2,6 +2,7 @@
 #import "History.h"
 #import "BundleV6.h"
 #import "BundleOutbox.h"
+#import "BundleUploader.h"
 #import "NativeReplay.h"
 #import "HistoryValues.h"
 #import "GameFrameCoordinator.h"
@@ -86,6 +87,17 @@ static BPPHistoryServices *Services(void) {
             path:[[NSString stringWithUTF8String:file] stringByAppendingString:@".services"]];
     }
     return services;
+}
+
+// History queue only. Restoring consent keeps the startup delay.
+static BPPBundleUploader *Uploader(void) {
+    static BPPBundleUploader *uploader;
+    if (!uploader && Services()) {
+        uploader = [[BPPBundleUploader alloc] initWithRoot:BPPBundleOutboxDirectory()
+            version:@BPP_PLUGIN_VERSION now:(int64_t)NSDate.date.timeIntervalSince1970 transport:nil];
+        uploader.enabled = [Services() uploadChoice];
+    }
+    return uploader;
 }
 
 void BPPHistorySyncAccount(void) {
@@ -223,7 +235,14 @@ void BPPHistoryRequest(NSDictionary *request, BOOL (^sourceOpen)(void), void (^r
         if (online) {
             BPPHistoryServices *services = Services();
             [services updateAccount:account];
-            result = [services panel:request];
+            BOOL choice = [action isEqual:@"uploadChoice"];
+            BPPBundleUploader *uploader = choice || [action isEqual:@"services"] ? Uploader() : nil;
+            result = [services panel:request uploadQueue:choice ? nil : uploader.status];
+            if (choice && result) {
+                uploader.enabled = [services uploadChoice];
+                if (uploader.enabled) [uploader armAt:(int64_t)NSDate.date.timeIntervalSince1970];
+                result = [services panel:@{@"action":@"services"} uploadQueue:uploader.status];
+            }
 #ifdef __APPLE__
             if (startGhost && result) {
                 NSInteger now = (NSInteger)NSDate.date.timeIntervalSince1970;
@@ -510,6 +529,7 @@ static void QueueBundle(NSDictionary *summary, NSArray *battles, NSDictionary *f
                 }
                 NSData *data = BPPBundleV6Build(run,rows,nil,NULL);
                 BOOL saved = data && BPPBundleOutboxPut(BPPBundleOutboxDirectory(),data,NULL);
+                if (saved) [Uploader() armAt:(int64_t)NSDate.date.timeIntervalSince1970];
                 BPPDebugLog(@"bundle", saved ? @"saved=1" : data ? @"abort=store" : @"abort=encode");
             }
         });
@@ -1006,7 +1026,27 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         return;
     }
     RecordHistory(frame, NO);
-    if (!frame.isLowFreq || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (!frame.isLowFreq) return;
+    BOOL foreground = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    BOOL inRun = frame.settingsInRun || frame.clockInRun || frame.role || frame.combat ||
+                 frame.endOfRun || frame.isReplay || frame.changing || !frame.settingsAnchorAvailable;
+    BOOL isPtr = NO;
+    if (foreground && !inRun) {
+        // 13629 returns Bazaar.ServerEnvironment (including Ptr). Older clients expose flavor.
+        Object *environment = UnityStaticGetter(FindClass("TheBazaar","Config"),"GetSdkEnvironment");
+        NSString *channel = UnityIsKind(environment,FindClass("Bazaar","ServerEnvironment"))
+            ? UnityEnumName(environment) : nil;
+        if (!channel.length) {
+            ClassInfo *provider = FindClass("Core.Data.Providers","DataProvider");
+            channel = ManagedAuthFlavor(UnityStaticGetter(provider,"GetClientFlavor"));
+        }
+        isPtr = [channel.lowercaseString containsString:@"ptr"];
+    }
+    dispatch_async(BPPHistoryQueue(), ^{
+        [Uploader() tickAt:(int64_t)NSDate.date.timeIntervalSince1970
+                     inRun:inRun foreground:foreground isPtr:isPtr];
+    });
+    if (!foreground) return;
     if (frame.now >= nextMaintenance) {
         nextMaintenance = frame.now + 60;
         PrepareIdentityKey();

@@ -11,6 +11,9 @@ read -r -a links <<< "${LDFLAGS:-}"
 read -r -a objc <<< "${BPP_OBJC_FLAGS:-$(gnustep-config --objc-flags)}"
 read -r -a foundation <<< "${BPP_OBJC_LIBS:-$(gnustep-config --base-libs)}"
 
+# Clang may not discover GCC's Objective-C runtime headers on Ubuntu.
+if command -v gcc >/dev/null; then includes+=("-I$(gcc -print-file-name=include)"); fi
+
 run_c() {
     local name="$1"; shift
     "${cc[@]}" "${includes[@]}" -Isrc/ios -D_DEFAULT_SOURCE -std=c11 -Wall -Wextra -Werror \
@@ -40,6 +43,10 @@ run_c native_replay_gate src/ios/NativeReplayGate.c
 run_objc history_archive src/ios/HistoryArchive.m src/ios/HistoryStore.c
 run_objc history_services src/ios/HistoryServices.m src/ios/HistoryArchive.m src/ios/HistoryStore.c
 run_objc bundle_v6 src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -lz
+# GNUstep includes objc/blocks_runtime.h, packaged as Block.h on Debian.
+mkdir -p "$output/objc"
+printf '#include <Block.h>\n' > "$output/objc/blocks_runtime.h"
+run_objc bundle_uploader -fblocks -I"$output" src/ios/BundleUploader.m src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -lz -lBlocksRuntime
 run_objc history_values src/ios/HistoryValues.m
 run_objc history_probe src/ios/HistoryProbe.m
 run_objc native_replay_cleanup src/ios/NativeReplayCleanup.m src/ios/HistoryStore.c
