@@ -1,4 +1,5 @@
 #import "TooltipDock.h"
+#import "GameEncounters.h"
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <math.h>
@@ -9,10 +10,16 @@ typedef struct { float x, y, z; } Vec3;
 typedef struct { float x, y, width, height; } DockRect;
 typedef struct { double min, max, y; } Bounds;
 typedef struct {
-    GCHandle controller, data, node, layout, gate;
-    double opening;
-    Vec3 home, applied;
-    bool moved, closing, fresh, failed;
+    GCHandle controller, data, node, layout, gate, scroll;
+    uintptr_t cardIdentity;
+    double opening, screenWidth, inset;
+    Vec3 home, rest, applied;
+    Bounds restingBounds;
+    BPPDockReveal reveal;
+    float showX, distance, lastScrollX, nativeSlide, slide;
+    bool left, recheckRight, sameSide, wroteScroll, concealed;
+    BPPTooltipFade fade;
+    bool moved, failed, hadTooltip;
 } Dock;
 
 static Dock docks[2];
@@ -141,7 +148,7 @@ static bool Descendant(Object *node, Object *root) {
     return node == root || UnityUnboxBool(Call(Method(unity.object_get_class(node), "IsChildOf", 1), node, args, NULL));
 }
 
-static Object *Column(Object *controller, Object *host, Object *camera) {
+static Object *Column(Object *controller, Object *host, Object *camera, Object **scrollRoot) {
     Object *start = Member(controller, "rectTransform", "get_rectTransform") ?: Get(controller, "get_TooltipRectTransform");
     Object *preferred[] = {Get(controller, "get_MobileSecondaryTooltipContainer"),
         Get(controller, "get_CanvasContentRectTransform"), Get(controller, "get_ContentForWorldBounds")};
@@ -171,7 +178,10 @@ static Object *Column(Object *controller, Object *host, Object *camera) {
             best = node;
             rank = priority;
         }
-        if (!rank || Component(node, scrollType, "GetComponent")) break;
+        if (Component(node, scrollType, "GetComponent")) {
+            *scrollRoot = node;
+            break;
+        }
     }
     return best;
 }
@@ -194,7 +204,45 @@ static void Gate(Dock *d, Object *clock, bool hide) {
     }
 }
 
+// Staged only between EncounterTooltip.onFrame and DockTick on the same stack.
+// The auxiliary controller and disabled docking keep the normal right entrance.
+typedef struct { Object *controller, *rect; float showX, offset; bool consumed; } Entrance;
+static Entrance staged[3];
+static unsigned stagedCount;
+
+bool BPPTooltipStageEntrance(Object *controller, Object *rect, float showX, float offset) {
+    if (!controller || !rect || stagedCount == 3) return false;
+    staged[stagedCount++] = (Entrance){controller,rect,showX,offset,false};
+    return true;
+}
+
+static bool Anchored(Object *rect, float point[2]) {
+    return Unpack(Get(rect,"get_anchoredPosition"),"Vector2",point,2*sizeof(float)) &&
+        isfinite(point[0]) && isfinite(point[1]);
+}
+
+static void AnchorX(Object *rect, float x) {
+    float point[2];
+    if (isfinite(x) && Anchored(rect,point) && fabsf(point[0]-x) >= .01f) {
+        point[0] = x;
+        UnitySetProperty(rect,"set_anchoredPosition",point);
+    }
+}
+
+static void Conceal(Dock *d, bool hidden) {
+    if (d->concealed == hidden) return;
+    d->concealed = hidden;
+    BPPConcealDockTransition(Target(d->controller),hidden);
+}
+
 static void Restore(Dock *d) {
+    Object *scroll = Target(d->scroll);
+    float point[2];
+    if (d->wroteScroll && scroll != Target(d->node) && Anchored(scroll,point) &&
+        fabsf(point[0]-d->lastScrollX) < .01f) AnchorX(scroll,d->showX);
+    Hold(&d->scroll,NULL);
+    d->wroteScroll = false;
+    d->nativeSlide = 0;
     Object *node = Target(d->node);
     Vec3 current;
     if (d->moved && Local(node, &current) && fabs(current.x - d->applied.x) < .01) {
@@ -214,6 +262,7 @@ static void Restore(Dock *d) {
 
 static void Clear(Dock *d) {
     Restore(d);
+    Conceal(d,false);
     Hold(&d->controller, NULL);
     Hold(&d->data, NULL);
     *d = (Dock){.opening = NAN};
@@ -243,20 +292,6 @@ static bool Verify(Bounds home, Bounds landed, double dx) {
 static bool Mirror(Dock *d, Object *node, Object *camera, Object *clock, Bounds *bounds) {
     Vec3 pos;
     if (!Local(node, &pos)) return false;
-    bool owns = d->moved && fabs(pos.x - d->applied.x) < .01;
-    if (owns && Center(*bounds) < width/2) {
-        Bounds ring;
-        double floorEdge = fmax(safeLeft, .02*width);
-        if (bounds->min >= floorEdge - 1 && (!UnityIsActiveInHierarchy(clock) ||
-            !Measure(clock, camera, &ring) || ring.min >= safeLeft - 1)) return true;
-    }
-    if (owns) {
-        pos.x = d->home.x;
-        pos.y += d->home.y - d->applied.y;
-        Place(node, pos);
-        if (!Measure(node, camera, bounds)) return false;
-    }
-    d->moved = false;
     double dx = BPPTooltipMirrorDelta(width, bounds->min, bounds->max);
     if (!dx) return Center(*bounds) < width/2;
     IgnoreLayout(d, node);
@@ -286,7 +321,10 @@ static bool Mirror(Dock *d, Object *node, Object *camera, Object *clock, Bounds 
         }
         if (Verify(home, *bounds, dx + inset) && Center(*bounds) < width/2) {
             d->home = pos;
-            d->applied = current;
+            d->rest = d->applied = current;
+            d->restingBounds = *bounds;
+            d->screenWidth = width;
+            d->inset = safeLeft;
             d->moved = true;
             return true;
         }
@@ -439,12 +477,12 @@ static void Notify(Object *controller, enum Hook event) {
                 Object *parent = UnityStaticProperty(FindClass("TheBazaar", "Data"), "TooltipParentComponent");
                 if (UnityUnboxBool(Get(parent, "get_IsCardToCardTransitionActive"))) continue;
             }
-            d->closing = true;
-        } else if (event == Show || (event == Complete && d->closing)) {
-            d->fresh = true;
-            d->closing = false;
-        } else if (event == Position) {
-            d->closing = false;
+            d->fade.closing = true;
+            d->fade.shown = false;
+        } else if (event == Show) {
+            d->fade = (BPPTooltipFade){.shown = true};
+        } else if (event == Complete && d->fade.closing) {
+            d->fade.complete = true;
         }
     }
 }
@@ -590,45 +628,231 @@ static double Opening(Object *controller, Object *card, Object *board, double no
     return x;
 }
 
+// Column stops at the first ScrollRect, so its transform may be the column
+// itself or a descendant. Never apply a secondary scroll's tween to a sibling.
+static Object *Scroll(Dock *d, Object *controller, Object *node, Object *root, Entrance *entrance) {
+    Object *rect = entrance ? entrance->rect : Transform(Get(controller,"get_MobileSecondaryTooltipScrollRect"));
+    if (!entrance && root && (!UnityIsActiveInHierarchy(rect) || !Descendant(rect,node))) rect = root;
+    if (!UnityIsActiveInHierarchy(rect) || (node && rect != node && !Descendant(rect,node))) return NULL;
+    DockRect bounds;
+    if (!Unpack(Get(rect,"get_rect"),"Rect",&bounds,sizeof(bounds)) ||
+        !isfinite(bounds.width) || bounds.width <= 0) return NULL;
+    d->distance = bounds.width;
+    d->showX = entrance ? entrance->showX : -bounds.width;
+    if (!entrance) {
+        ClassInfo *animator = FindClass("TheBazaar.UI.Tooltips","MobileTooltipFadeAnimator");
+        const MethodInfo *show = Method(animator,"GetShowXPosition",2);
+        float offset = 0, x;
+        if (show && (unity.method_get_flags(show,NULL) & 0x10) &&
+            UnityUnboxFloat(Call(show,NULL,(void *[]){rect,&offset},NULL),&x) && isfinite(x))
+            d->showX = x;
+    }
+    Hold(&d->scroll,rect);
+    return rect;
+}
+
+// Never infer the animation from our own mirrored position. For an ancestor
+// column, leave it at rest and replace the child's +slide with -slide.
+static void PositionSlide(Dock *d, double now, bool managed, bool hidden) {
+    Object *node = Target(d->node);
+    Object *scroll = Target(d->scroll);
+    float point[2];
+    bool anchored = scroll && Anchored(scroll,point);
+    if (d->left && !d->reveal.fromRight && !managed && anchored)
+        d->nativeSlide = BPPDockReadSlide(point[0],d->showX,d->wroteScroll ? d->lastScrollX : NAN,d->nativeSlide);
+    float travel = d->left ? BPPDockLeftTravel(&d->reveal,now,d->distance,d->nativeSlide,
+        managed ? d->slide : NAN,hidden,d->fade.closing) : d->slide;
+    if (d->moved) {
+        Vec3 pos;
+        if (!Local(node,&pos)) return;
+        d->applied = d->rest;
+        if (!scroll || scroll == node) d->applied.x = BPPDockSlideX(d->rest.x,travel,true);
+        if (fabsf(pos.x-d->applied.x) >= .01f) {
+            pos.x = d->applied.x;
+            Place(node,pos);
+        }
+    }
+    if (anchored) {
+        if (scroll == node) {
+            if (!Anchored(scroll,point)) return;
+            d->lastScrollX = point[0];
+        } else {
+            d->lastScrollX = BPPDockSlideX(d->showX,travel,d->left);
+            AnchorX(scroll,d->lastScrollX);
+        }
+        d->wroteScroll = true;
+    }
+}
+
+void BPPTooltipDockBeforeRender(void) {
+    if (!accepting || !pthread_main_np()) return;
+    for (unsigned i = 0; i < 2; i++) {
+        Dock *d = &docks[i];
+        if ((!d->moved && !d->recheckRight) || d->reveal.pending) continue;
+        // Layout may have overwritten X after the pre-render pass. Replay only
+        // the committed pose, without sampling the tween or advancing its clock.
+        Object *node = Target(d->node);
+        Vec3 pos;
+        if (d->moved && Local(node,&pos) && fabsf(pos.x-d->applied.x) >= .01f) {
+            pos.x = d->applied.x;
+            Place(node,pos);
+        }
+        Object *scroll = Target(d->scroll);
+        if (d->wroteScroll && scroll && scroll != node) AnchorX(scroll,d->lastScrollX);
+    }
+}
+
 static double Apply(Dock *d, Object *controller, Object *host, Object *board,
-                    BPPTooltipPositionPreset preset, double now) {
+                    BPPTooltipPositionPreset preset, double now, bool visible) {
+    Object *tracked = Target(d->controller);
+    if (!visible) controller = tracked;
+    if (!controller) { Clear(d); return 0; }
     Object *card = Get(controller, "get_CurrentCard");
-    Object *data = Get(controller, "get_CurrentTooltipData") ?: card;
-    if (!UnityIsActiveInHierarchy(controller) || (!data && !Board(controller))) {
+    Object *tooltip = Get(controller, "get_CurrentTooltipData");
+    Object *data = tooltip ?: card;
+    bool same = tracked == controller;
+    bool newCard = card && d->cardIdentity && d->cardIdentity != (uintptr_t)card;
+    bool changed = !same || newCard || Target(d->data) != data;
+    bool fresh = d->fade.shown;
+    // During unbind CurrentCard may outlive CurrentTooltipData for a frame.
+    // Falling back to that old card is not a new presentation.
+    bool lostTooltip = same && !newCard && d->hadTooltip && !tooltip && !fresh;
+    bool bound = !lostTooltip && (data || Board(controller));
+    // Ignore old callbacks only while masked. After reveal, a real dismissal
+    // can arrive before visibility or binding changes.
+    if (same && !newCard && !d->fade.deadline &&
+        BPPDockIncomingCard(&d->reveal,visible,bound)) {
+        d->fade = (BPPTooltipFade){0};
+        fresh = false;
+    }
+    bool active = UnityIsActiveInHierarchy(controller);
+    float alpha = NAN;
+    if (same && (d->fade.closing || !visible || !bound)) {
+        Object *group = Member(controller, "tooltipCanvasGroup", "get_PositioningCanvasGroup");
+        UnityUnboxFloat(Get(group, "get_alpha"), &alpha);
+        if (d->moved) active = active && UnityIsActiveInHierarchy(Target(d->node));
+    }
+    // Refreshing the same card's description must not cancel an in-flight close.
+    bool refresh = same && card && (uintptr_t)card == d->cardIdentity && !fresh && changed;
+    BPPDockTracking tracking = !same ? BPPDockUntracked : (d->moved ? BPPDockMirrored : BPPDockNative);
+    BPPDockAction action = BPPTooltipFadeStep(&d->fade, tracking, active, visible, bound,
+                                             changed && data && !refresh, alpha, now);
+    if (action == BPPDockFreeze) {
+        // Consume stale entrance writes on either side. The native right
+        // tween owns its position throughout dismissal.
+        for (unsigned i = 0; i < stagedCount; i++)
+            if (staged[i].controller == controller) staged[i].consumed = true;
+        d->slide = 0;
+        d->reveal = (BPPDockReveal){0};
+        if (d->moved) PositionSlide(d,now,false,false);
+        return 0;
+    }
+    if (action == BPPDockClear) {
         Clear(d);
         return 0;
     }
-    if (Target(d->controller) != controller || Target(d->data) != data || d->fresh) {
+    // An asynchronous description refresh can replace the tooltip object
+    // while the same card is still entering. Keep its original side and timer.
+    if (refresh) {
+        Hold(&d->data,data);
+        d->hadTooltip = tooltip != NULL;
+        changed = false;
+    }
+    if (changed || fresh) {
+        bool previous = same && d->data;
+        bool wasLeft = d->left;
+        if (d->moved || docks[1].moved) Sample(now);
+        double opening = Opening(controller,card,board,now);
+        bool left = BPPTooltipDocksLeft(preset,opening,width);
         Clear(d);
         Hold(&d->controller, controller);
         Hold(&d->data, data);
-        d->opening = Opening(controller, card, board, now);
+        d->hadTooltip = tooltip != NULL;
+        d->cardIdentity = (uintptr_t)card;
+        d->opening = opening;
+        d->left = left;
+        d->sameSide = previous && wasLeft == left;
+        d->reveal = BPPDockBeginReveal(previous,wasLeft,left,now);
+        Conceal(d,d->reveal.pending);
         BPPTooltipArm(&pace);
     }
-    if (d->closing || !BPPTooltipDocksLeft(preset, d->opening, width)) {
+    bool left = BPPTooltipDocksLeft(preset,d->opening,width);
+    if (left != d->left) {
         Restore(d);
-        return 0;
+        d->left = left;
+        d->sameSide = false;
+        d->reveal = BPPDockBeginReveal(true,!left,left,now);
+        Conceal(d,true);
     }
-    Object *camera = Camera(Transform(controller));
-    Object *node = Column(controller, host, camera);
-    if (node != Target(d->node)) {
+    Entrance *entrance = NULL;
+    for (unsigned i = 0; i < stagedCount; i++)
+        if (staged[i].controller == controller) entrance = &staged[i];
+    if (!left && !d->reveal.switching && !entrance) return 0;
+
+    Object *clock = Transform(Member(controller,"cooldownClock","get_cooldownClock"));
+    Object *scroll = Target(d->scroll);
+    if (d->moved && (d->screenWidth != width || d->inset != safeLeft ||
+        !UnityIsActiveInHierarchy(Target(d->node)) ||
+        (entrance && (scroll != entrance->rect || fabsf(entrance->showX-d->showX) > .1f)))) {
         Restore(d);
-        Hold(&d->node, node);
+        scroll = NULL;
     }
-    Bounds b, ring;
-    Object *clock = Transform(Member(controller, "cooldownClock", "get_cooldownClock"));
-    if (!d->node || !Measure(node, camera, &b) || b.min >= width - 2 || b.max <= 2) {
-        Gate(d, clock, UnityIsActiveInHierarchy(clock));
-        return 0;
+    if (left && !d->moved) {
+        Object *camera = Camera(Transform(controller));
+        Object *root = NULL;
+        Object *node = Column(controller,host,camera,&root);
+        if (!node) goto waiting;
+        Hold(&d->node,node);
+        scroll = Scroll(d,controller,node,root,entrance);
+        float point[2];
+        bool anchored = scroll && Anchored(scroll,point);
+        if (anchored) {
+            d->nativeSlide = (entrance || d->reveal.fromRight) ? 0 : BPPDockNativeSlide(point[0],d->showX);
+            AnchorX(scroll,d->showX);
+        }
+        // Only the settled show pose participates in probing, inset and board avoidance.
+        Bounds b, ring;
+        if (!Measure(node,camera,&b) || !Mirror(d,node,camera,clock,&b) || !d->moved) {
+            if (anchored) AnchorX(scroll,point[0]);
+            Restore(d);
+            goto waiting;
+        }
+        bool hide = UnityIsActiveInHierarchy(clock) && Measure(clock,camera,&ring) &&
+            (ring.min < safeLeft - 1 || !BPPTooltipClockReady(true,Center(b),ring.min,ring.max,width));
+        Gate(d,clock,hide);
+        d->wroteScroll = anchored && Anchored(scroll,point);
+        if (d->wroteScroll) d->lastScrollX = point[0];
+    } else if (!left && (!scroll || (entrance && scroll != entrance->rect))) {
+        scroll = Scroll(d,controller,NULL,NULL,entrance);
+        if (!scroll) goto waiting;
+        Gate(d,NULL,false);
     }
-    if (!Mirror(d, node, camera, clock, &b)) {
-        Restore(d);
-        return 0;
+
+    bool hidden = false;
+    if (left && !d->reveal.exposed) {
+        Object *group = Member(controller,"tooltipCanvasGroup","get_PositioningCanvasGroup");
+        UnityUnboxFloat(Get(group,"get_alpha"),&alpha);
+        hidden = alpha <= .01f || BPPTooltipWaitingForReveal(controller);
     }
-    bool hide = UnityIsActiveInHierarchy(clock) && Measure(clock, camera, &ring) &&
-        (ring.min < safeLeft - 1 || !BPPTooltipClockReady(true, Center(b), ring.min, ring.max, width));
-    Gate(d, clock, hide);
-    return BPPMonsterBoardIsLeftColumn(width, b.min, b.max) ? b.max : 0;
+    if (!left) BPPDockConcealed(&d->reveal,true,now);
+    d->recheckRight = !left && (d->reveal.switching || d->slide > 0 || (entrance && entrance->offset > 0));
+    if (entrance && entrance->rect == scroll) entrance->consumed = true;
+    d->slide = entrance && !d->sameSide ? entrance->offset : 0;
+    if (!left && d->reveal.switching) {
+        if (d->slide > 0) d->reveal.switching = false;
+        else {
+            d->slide = BPPDockSwitchSlide(d->reveal,d->distance,now);
+            if (d->slide <= .01f) d->reveal.switching = false;
+        }
+    }
+    PositionSlide(d,now,entrance != NULL,hidden);
+    Conceal(d,false);
+    Bounds b = d->restingBounds;
+    return left && BPPMonsterBoardIsLeftColumn(width,b.min,b.max) ? b.max : 0;
+waiting:
+    Conceal(d,BPPDockConcealed(&d->reveal,false,now));
+    Gate(d,clock,d->concealed && UnityIsActiveInHierarchy(clock));
+    return 0;
 }
 
 void BPPTooltipDockTick(Object *parent, Object *primary, BOOL visible, double now) {
@@ -652,6 +876,7 @@ void BPPTooltipDockTick(Object *parent, Object *primary, BOOL visible, double no
         wasVisible = false;
         goto done;
     }
+    docks[0].recheckRight = docks[1].recheckRight = false;
     Hooks(primary, now);
     ClassInfo *screen = FindClass("UnityEngine", "Screen");
     int32_t pixels = 0;
@@ -659,8 +884,11 @@ void BPPTooltipDockTick(Object *parent, Object *primary, BOOL visible, double no
     if (width != pixels || visible != wasVisible) BPPTooltipArm(&pace);
     width = pixels;
     wasVisible = visible;
-    Sample(now);
-    if (!BPPTooltipAdvance(&pace, installed && intercepted) && !content && !docks[0].gate && !docks[1].gate)
+    if (!docks[0].moved && !docks[1].moved) Sample(now);
+    if (!BPPTooltipAdvance(&pace, installed && intercepted) && !content && !docks[0].gate && !docks[1].gate &&
+        !docks[0].fade.closing && !docks[1].fade.closing && !stagedCount &&
+        !docks[0].reveal.pending && !docks[1].reveal.pending &&
+        !docks[0].reveal.switching && !docks[1].reveal.switching)
         goto done;
     DockRect safe;
     safeLeft = safeRight = 0;
@@ -673,15 +901,18 @@ void BPPTooltipDockTick(Object *parent, Object *primary, BOOL visible, double no
     Object *secondary = Get(parent, "get_SecondaryCardTooltipController");
     Object *board = Board(primary);
     Object *owner = board ? primary : secondary;
-    double right = 0;
-    if (visible) right = Apply(&docks[0], primary, host, NULL, preset, now);
-    else Clear(&docks[0]);
+    double right = Apply(&docks[0], primary, host, NULL, preset, now, visible);
     Object *hider = Get(secondary, "get_CanvasHiderComponent");
-    if (secondary && secondary != primary && (!hider || UnityUnboxBool(Get(hider, "IsVisible"))))
-        right = fmax(right, Apply(&docks[1], secondary, host, board, preset, now));
-    else Clear(&docks[1]);
+    bool shown = secondary && secondary != primary && (!hider || UnityUnboxBool(Get(hider, "IsVisible")));
+    right = fmax(right, Apply(&docks[1], secondary, host, board, preset, now, shown));
     if (right || content) MoveBoard(owner, board ?: Board(secondary), right, now);
 done:
+    for (unsigned i = 0; i < stagedCount; i++) {
+        Entrance *e = &staged[i];
+        if (!e->consumed) AnchorX(e->rect,e->showX + e->offset);
+        *e = (Entrance){0};
+    }
+    stagedCount = 0;
     Hold(&pendingAnchor, NULL);
     Hold(&pendingOwner, NULL);
 }

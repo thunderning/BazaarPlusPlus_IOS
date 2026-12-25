@@ -7,6 +7,9 @@
 }
 @end
 @implementation QoLTestDefaults
+- (id)objectForKey:(NSString *)key {
+    return [values objectForKey:key];
+}
 - (BOOL)boolForKey:(NSString *)key {
     return [[values objectForKey:key] boolValue];
 }
@@ -72,6 +75,11 @@ int main(void) {
         assert(BPPHandleFromNumber(@(handle)) == 0x0000000123456780ULL);
         assert(BPPHandleFromNumber(nil) == 0 && BPPHandleFromNumber(@0) == 0);
         NSUserDefaults *defaults = [QoLTestDefaults new];
+        assert(BPPRunSkillPreference(defaults));
+        [defaults setBool:NO forKey:EnableRunSkillImpact];
+        assert(!BPPRunSkillPreference(defaults));
+        [defaults setBool:YES forKey:EnableRunSkillImpact];
+        assert(BPPRunSkillPreference(defaults));
         [defaults setBool:YES forKey:BPPNames];
         [defaults setBool:YES forKey:BPPFrames];
         assert(!BPPFramesPreference(defaults));

@@ -1,5 +1,10 @@
 <linker>
+  <assembly fullname="Newtonsoft.Json">
+    <type fullname="Newtonsoft.Json.Utilities.CollectionWrapper`1" preserve="all" />
+    <type fullname="Newtonsoft.Json.Utilities.DictionaryWrapper`2" preserve="all" />
+  </assembly>
   <assembly fullname="BazaarPlusPlus.Core">
+    <type fullname="BazaarPlusPlus.Game.RunSkillImpact.*" preserve="all" />
     <type fullname="BazaarPlusPlus.Game.CollectionPanel.Sources.CollectionSourceCatalogDto" preserve="all" />
     <type fullname="BazaarPlusPlus.Game.CollectionPanel.Sources.CollectionSourceEntryDto" preserve="all" />
     <type fullname="BazaarPlusPlus.Game.CollectionPanel.Sources.CollectionSourceOfferSegmentDto" preserve="all" />

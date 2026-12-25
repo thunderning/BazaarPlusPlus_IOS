@@ -132,14 +132,14 @@ static NSData *ReadEncounters(NSString *directory, BOOL hasTranslations) {
     NSMutableArray *modes = [NSMutableArray array];
     NSMutableArray *levelUps = [NSMutableArray array];
     NSArray *sourceKeys = @[@"Id", @"Type", @"InternalName", @"Localization", @"Heroes", @"Tags", @"HiddenTags"];
-    NSArray *eventKeys = [sourceKeys arrayByAddingObjectsFromArray:@[@"SelectionContext", @"Abilities", @"Auras", @"Attributes"]];
+    NSArray *eventKeys = [sourceKeys arrayByAddingObjectsFromArray:@[@"SelectionContext", @"Abilities", @"Auras", @"Attributes", @"Size", @"StartingTier", @"Tiers"]];
     NSArray *packageKeys = [sourceKeys arrayByAddingObject:@"Abilities"];
     NSMutableSet *textKeys = [NSMutableSet set];
     if (!ReadRows(path, "SELECT Data FROM cards", @"Id", NSString.class, ^(NSDictionary *card) {
         NSMutableDictionary *projected = [NSMutableDictionary dictionary];
         NSString *type = card[@"Type"];
         NSArray *keys = sourceKeys;
-        if ([type isEqual:@"EventEncounter"] || [type isEqual:@"EncounterStep"]) keys = eventKeys;
+        if ([type isEqual:@"Item"] || [type isEqual:@"Skill"] || [type isEqual:@"EventEncounter"] || [type isEqual:@"EncounterStep"]) keys = eventKeys;
         else if ([card[@"HiddenTags"] isKindOfClass:NSArray.class] && [card[@"HiddenTags"] containsObject:@"Package"])
             keys = packageKeys;
         for (NSString *key in keys) if (card[key]) projected[key] = card[key];
@@ -169,7 +169,7 @@ static NSData *ReadEncounters(NSString *directory, BOOL hasTranslations) {
         [cards addObject:projected];
     }) || !cards.count) return nil;
     BOOL hasModes = ReadRows(path, "SELECT Data FROM game_modes", @"Id", NSString.class, ^(NSDictionary *mode) {
-        [modes addObject:@{@"Id": mode[@"Id"], @"ItemSkillSpawnTierPercantagesByDay":
+        [modes addObject:@{@"Id": mode[@"Id"], @"StandardPrices": mode[@"StandardPrices"] ?: NSNull.null, @"ItemSkillSpawnTierPercantagesByDay":
             mode[@"ItemSkillSpawnTierPercantagesByDay"] ?: NSNull.null}];
     });
     BOOL hasLevels = ReadRows(path, "SELECT Data FROM level_ups", @"Level", NSNumber.class, ^(NSDictionary *level) {

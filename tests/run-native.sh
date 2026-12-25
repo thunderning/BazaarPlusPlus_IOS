@@ -29,6 +29,7 @@ run_objc() {
 }
 
 run_objc qol src/ios/QoL.m
+run_objc run_skill src/ios/RunSkillStore.m
 run_c runtime_and_frame src/ios/UnityRuntimeCache.c src/ios/GameFrameSchedule.c
 run_c tooltip_dock src/ios/TooltipDockMath.c -lm
 run_c history src/ios/HistoryState.c src/ios/HistoryStore.c -lsqlite3 -lm
