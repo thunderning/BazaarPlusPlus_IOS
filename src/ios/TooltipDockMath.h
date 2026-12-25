@@ -4,8 +4,9 @@
 typedef enum { BPPTooltipAuto, BPPTooltipRight, BPPTooltipLeft } BPPTooltipPositionPreset;
 typedef struct { double x, at; } BPPTooltipTap;
 typedef struct { bool closing, shown, complete; double deadline; } BPPTooltipFade;
+typedef enum { BPPDockUntracked, BPPDockMirrored, BPPDockNative } BPPDockTracking;
 typedef enum { BPPDockApply, BPPDockFreeze, BPPDockClear } BPPDockAction;
-BPPDockAction BPPTooltipFadeStep(BPPTooltipFade *fade, bool moved, bool active, bool visible,
+BPPDockAction BPPTooltipFadeStep(BPPTooltipFade *fade, BPPDockTracking tracking, bool active, bool visible,
                                  bool bound, bool changed, float alpha, double now);
 typedef struct { double a, b; } BPPTooltipProbes;
 typedef struct { unsigned settle, poll; } BPPTooltipDockPace;

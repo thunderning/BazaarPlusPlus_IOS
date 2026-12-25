@@ -704,12 +704,13 @@ void BPPTooltipDockBeforeRender(void) {
 
 static double Apply(Dock *d, Object *controller, Object *host, Object *board,
                     BPPTooltipPositionPreset preset, double now, bool visible) {
-    if (!visible && !d->moved) { Clear(d); return 0; }
-    if (!visible) controller = Target(d->controller);
+    Object *tracked = Target(d->controller);
+    if (!visible) controller = tracked;
+    if (!controller) { Clear(d); return 0; }
     Object *card = Get(controller, "get_CurrentCard");
     Object *tooltip = Get(controller, "get_CurrentTooltipData");
     Object *data = tooltip ?: card;
-    bool same = Target(d->controller) == controller;
+    bool same = tracked == controller;
     bool newCard = card && d->cardIdentity && d->cardIdentity != (uintptr_t)card;
     bool changed = !same || newCard || Target(d->data) != data;
     bool fresh = d->fade.shown;
@@ -726,21 +727,24 @@ static double Apply(Dock *d, Object *controller, Object *host, Object *board,
     }
     bool active = UnityIsActiveInHierarchy(controller);
     float alpha = NAN;
-    if (d->moved && same && (d->fade.closing || !visible || !bound)) {
+    if (same && (d->fade.closing || !visible || !bound)) {
         Object *group = Member(controller, "tooltipCanvasGroup", "get_PositioningCanvasGroup");
         UnityUnboxFloat(Get(group, "get_alpha"), &alpha);
-        active = active && UnityIsActiveInHierarchy(Target(d->node));
+        if (d->moved) active = active && UnityIsActiveInHierarchy(Target(d->node));
     }
-    BPPDockAction action = BPPTooltipFadeStep(&d->fade, d->moved, active, visible, bound,
-                                             changed && data, alpha, now);
+    // Refreshing the same card's description must not cancel an in-flight close.
+    bool refresh = same && card && (uintptr_t)card == d->cardIdentity && !fresh && changed;
+    BPPDockTracking tracking = !same ? BPPDockUntracked : (d->moved ? BPPDockMirrored : BPPDockNative);
+    BPPDockAction action = BPPTooltipFadeStep(&d->fade, tracking, active, visible, bound,
+                                             changed && data && !refresh, alpha, now);
     if (action == BPPDockFreeze) {
-        // Keep the solved rest pose through unbind. Only the fade tween can
-        // change the displacement until the column has actually disappeared.
+        // Consume stale entrance writes on either side. The native right
+        // tween owns its position throughout dismissal.
         for (unsigned i = 0; i < stagedCount; i++)
             if (staged[i].controller == controller) staged[i].consumed = true;
         d->slide = 0;
         d->reveal = (BPPDockReveal){0};
-        PositionSlide(d,now,false,false);
+        if (d->moved) PositionSlide(d,now,false,false);
         return 0;
     }
     if (action == BPPDockClear) {
@@ -749,7 +753,7 @@ static double Apply(Dock *d, Object *controller, Object *host, Object *board,
     }
     // An asynchronous description refresh can replace the tooltip object
     // while the same card is still entering. Keep its original side and timer.
-    if (same && card && (uintptr_t)card == d->cardIdentity && !fresh && changed) {
+    if (refresh) {
         Hold(&d->data,data);
         d->hadTooltip = tooltip != NULL;
         changed = false;

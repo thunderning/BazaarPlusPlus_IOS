@@ -94,24 +94,50 @@ static void board(void) {
 
 static void fade(void) {
     BPPTooltipFade f = {.closing = true};
-    assert(BPPTooltipFadeStep(&f,true,true,true,true,false,.9f,1) == BPPDockFreeze);
-    assert(BPPTooltipFadeStep(&f,true,true,false,false,true,.2f,1.2) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,true,true,false,.9f,1) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,false,false,true,.2f,1.2) == BPPDockFreeze);
     f.complete = true;
-    assert(BPPTooltipFadeStep(&f,true,true,false,false,false,.02f,1.3) == BPPDockFreeze);
-    assert(BPPTooltipFadeStep(&f,true,true,false,false,false,.01f,1.4) == BPPDockClear);
-    assert(BPPTooltipFadeStep(&f,true,false,true,true,false,.5f,1.4) == BPPDockClear);
-    assert(BPPTooltipFadeStep(&f,true,true,false,false,false,NAN,1.4) == BPPDockClear);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,false,false,false,.02f,1.3) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,false,false,false,.01f,1.4) == BPPDockClear);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,false,true,true,false,.5f,1.4) == BPPDockClear);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,false,false,false,NAN,1.4) == BPPDockClear);
     // Rebinding while the old animation completes must win in this frame.
-    assert(BPPTooltipFadeStep(&f,true,true,true,true,true,.6f,1.4) == BPPDockApply);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,true,true,true,.6f,1.4) == BPPDockApply);
     assert(!f.closing && !f.complete && !f.deadline);
     // Losing the bound data while the old card is still visible must not reopen it.
-    assert(BPPTooltipFadeStep(&f,true,true,true,false,true,NAN,2) == BPPDockFreeze);
-    assert(BPPTooltipFadeStep(&f,true,true,true,true,false,.8f,2.1) == BPPDockFreeze);
-    assert(BPPTooltipFadeStep(&f,true,true,false,true,false,.4f,2.59) == BPPDockFreeze);
-    assert(BPPTooltipFadeStep(&f,true,true,false,true,false,.4f,2.61) == BPPDockClear);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,true,false,true,NAN,2) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,true,true,false,.8f,2.1) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,false,true,false,.4f,2.59) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,false,true,false,.4f,2.61) == BPPDockClear);
     f.shown = true;
-    assert(BPPTooltipFadeStep(&f,true,true,true,true,false,0,3) == BPPDockApply);
-    assert(BPPTooltipFadeStep(&f,false,true,false,true,false,.9f,4) == BPPDockClear);
+    assert(BPPTooltipFadeStep(&f,BPPDockMirrored,true,true,true,false,0,3) == BPPDockApply);
+    assert(BPPTooltipFadeStep(&f,BPPDockUntracked,true,false,true,false,.9f,4) == BPPDockClear);
+}
+
+static void rightFade(void) {
+    BPPTooltipFade f = {.closing=true};
+    // Start/Fade arrives before the old card unbinds. A tap on the right
+    // must not reopen that card on the left on the next frame.
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,true,true,false,.8f,1) == BPPDockFreeze);
+    assert(f.closing && f.deadline > 1);
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,true,true,false,.6f,1.02) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,false,true,false,.4f,1.04) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,false,false,false,.2f,1.06) == BPPDockFreeze);
+
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,false,false,false,.01f,1.08) == BPPDockClear);
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,false,true,true,false,.5f,1.08) == BPPDockClear);
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,true,true,false,NAN,1.61) == BPPDockClear);
+    f.complete = true;
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,true,true,false,.2f,1.08) == BPPDockClear);
+
+    // A new card wins even on the frame the old fade completes.
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,true,true,true,.8f,1.08) == BPPDockApply);
+    assert(!f.closing && !f.complete && !f.deadline);
+    // Either visibility or binding can drop before the close callback.
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,false,true,false,.8f,2) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,true,true,true,.8f,2.01) == BPPDockApply);
+    assert(!f.closing && !f.deadline);
+    assert(BPPTooltipFadeStep(&f,BPPDockNative,true,true,false,false,.8f,3) == BPPDockFreeze);
 }
 
 static void motion(void) {
@@ -138,11 +164,11 @@ static void motion(void) {
         double slide = BPPDockNativeSlide(-320 + i*32,-320);
         double x = BPPDockSlideX(24,slide,true);
         assert(x < last);
-        assert(BPPTooltipFadeStep(&closing,true,true,false,false,false,.4f,1+i*.01) == BPPDockFreeze);
+        assert(BPPTooltipFadeStep(&closing,BPPDockMirrored,true,false,false,false,.4f,1+i*.01) == BPPDockFreeze);
         last = x;
     }
     assert(last == -296);
-    assert(BPPTooltipFadeStep(&closing,true,true,false,false,false,0,1.11) == BPPDockClear);
+    assert(BPPTooltipFadeStep(&closing,BPPDockMirrored,true,false,false,false,0,1.11) == BPPDockClear);
     BPPDockReveal r = BPPDockBeginReveal(true,false,true,2);
     assert(BPPDockConcealed(&r,false,2.01));
     assert(BPPDockSwitchSlide(r,320,2.01) == 0);
@@ -169,14 +195,14 @@ static void closeImmediatelyAfterReveal(void) {
     assert(!BPPDockIncomingCard(&r,false,true));
     assert(!BPPDockIncomingCard(&r,true,false));
     if (BPPDockIncomingCard(&r,true,true)) fade = (BPPTooltipFade){0};
-    assert(BPPTooltipFadeStep(&fade,true,true,true,true,false,1,1.01) == BPPDockApply);
+    assert(BPPTooltipFadeStep(&fade,BPPDockMirrored,true,true,true,false,1,1.01) == BPPDockApply);
 
     BPPDockLeftTravel(&r,1.02,320,0,280,false,false);
     assert(r.exposed);
     // The user taps outside 40 ms later, before visibility and binding change.
     fade.closing = true;
     if (BPPDockIncomingCard(&r,true,true)) fade = (BPPTooltipFade){0};
-    assert(BPPTooltipFadeStep(&fade,true,true,true,true,false,1,1.06) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&fade,BPPDockMirrored,true,true,true,false,1,1.06) == BPPDockFreeze);
     assert(fade.closing && fade.deadline > 1.06);
     assert(BPPDockLeftTravel(&r,1.07,320,300,NAN,false,fade.closing) == 300);
 }
@@ -231,6 +257,7 @@ int main(void) {
     incomingLeft();
     motion();
     fade();
+    rightFade();
     selection();
     geometry();
     board();
