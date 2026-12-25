@@ -22,7 +22,14 @@ static inline BPPDropdownRowLayout BPPDropdownLayout(void) {
     return (BPPDropdownRowLayout){.64f, 1, 0, .40f, 0, .58f};
 }
 
-static inline float BPPDropdownRowHeight(float toggle, float nativeRow) {
+static inline float BPPDropdownWidth(float nativeControl, float sectionWidth) {
+    if (nativeControl > 0 && sectionWidth > 0 && nativeControl <= sectionWidth * .60f) return nativeControl;
+    if (sectionWidth > 0) return sectionWidth * BPPDropdownLayout().choiceMaxX;
+    return nativeControl > 0 ? nativeControl : 0;
+}
+
+static inline float BPPDropdownRowHeight(float toggle, float nativeRow, BOOL stacked) {
+    if (stacked && nativeRow >= toggle * 1.25f) return nativeRow;
     if (nativeRow >= toggle * 2.f) return nativeRow;
     return toggle * 2.1f;
 }

@@ -23,10 +23,19 @@ int main(void) {
         assert(layout.choiceMinY == 0 && layout.choiceMaxY > 0);
         assert(layout.choiceMaxY < layout.labelMinY && layout.labelMinY < layout.labelMaxY);
         assert(layout.labelMaxY == 1);
-        assert(BPPDropdownRowHeight(44, 118) == 118);
-        assert(BPPDropdownRowHeight(44, 0) >= 88);
-        assert(BPPDropdownRowHeight(60, 48) >= 120);
-        assert(BPPDropdownRowHeight(60, 120) == 120);
+        assert(BPPDropdownWidth(280, 950) == 280);
+        assert(BPPDropdownWidth(570, 950) == 570);
+        assert(BPPDropdownWidth(900, 950) == 950 * layout.choiceMaxX);
+        assert(BPPDropdownWidth(0, 950) == 950 * layout.choiceMaxX);
+        assert(BPPDropdownWidth(280, 0) == 280);
+        assert(BPPDropdownWidth(0, 0) == 0);
+        assert(BPPDropdownRowHeight(56, 86, YES) == 86);
+        assert(BPPDropdownRowHeight(56, 70, YES) == 70);
+        assert(BPPDropdownRowHeight(56, 69, YES) >= 112);
+        assert(BPPDropdownRowHeight(44, 118, NO) == 118);
+        assert(BPPDropdownRowHeight(44, 0, NO) >= 88);
+        assert(BPPDropdownRowHeight(60, 48, NO) >= 120);
+        assert(BPPDropdownRowHeight(60, 120, NO) == 120);
 
         const int scales[] = {100, 80, 67, 50};
         for (int row = 2; row <= 3; row++) {
