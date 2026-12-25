@@ -161,6 +161,26 @@ static void motion(void) {
     }
 }
 
+static void closeImmediatelyAfterReveal(void) {
+    BPPDockReveal r = BPPDockBeginReveal(true,false,true,1);
+    BPPTooltipFade fade = {.closing=true};
+    // The previous card's Fade can arrive while the new one is still masked.
+    assert(!r.exposed && BPPDockIncomingCard(&r,true,true));
+    assert(!BPPDockIncomingCard(&r,false,true));
+    assert(!BPPDockIncomingCard(&r,true,false));
+    if (BPPDockIncomingCard(&r,true,true)) fade = (BPPTooltipFade){0};
+    assert(BPPTooltipFadeStep(&fade,true,true,true,true,false,1,1.01) == BPPDockApply);
+
+    BPPDockLeftTravel(&r,1.02,320,0,280,false,false);
+    assert(r.exposed);
+    // The user taps outside 40 ms later, before visibility and binding change.
+    fade.closing = true;
+    if (BPPDockIncomingCard(&r,true,true)) fade = (BPPTooltipFade){0};
+    assert(BPPTooltipFadeStep(&fade,true,true,true,true,false,1,1.06) == BPPDockFreeze);
+    assert(fade.closing && fade.deadline > 1.06);
+    assert(BPPDockLeftTravel(&r,1.07,320,300,NAN,false,fade.closing) == 300);
+}
+
 static void incomingLeft(void) {
     // The departing right panel moves 0 -> 320 -> 0 while the new one opens.
     BPPDockReveal r = BPPDockBeginReveal(true,false,true,1);
@@ -174,11 +194,6 @@ static void incomingLeft(void) {
         if (i >= 5) assert(travel < .001);
         prior = travel;
     }
-    // Start/Fade on the reused, still-bound controller must not close the new card.
-    assert(BPPDockIncomingCard(&r,true,true,1.2));
-    assert(!BPPDockIncomingCard(&r,true,true,1.26));
-    assert(!BPPDockIncomingCard(&r,false,true,1.05));
-    assert(!BPPDockIncomingCard(&r,true,false,1.05));
     assert(BPPDockLeftTravel(&r,1.3,320,160,NAN,false,true) == 160);
 
     // A masked controller has no running switch timer. Once ready the cubic
@@ -212,6 +227,7 @@ static void incomingLeft(void) {
 }
 
 int main(void) {
+    closeImmediatelyAfterReveal();
     incomingLeft();
     motion();
     fade();

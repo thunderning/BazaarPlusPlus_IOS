@@ -25,7 +25,7 @@ typedef struct {
 BPPDockReveal BPPDockBeginReveal(bool previous, bool wasLeft, bool left, double now);
 bool BPPDockConcealed(BPPDockReveal *reveal, bool positioned, double now);
 double BPPDockSwitchSlide(BPPDockReveal reveal, double distance, double now);
-bool BPPDockIncomingCard(const BPPDockReveal *r, bool visible, bool bound, double now);
+bool BPPDockIncomingCard(const BPPDockReveal *r, bool visible, bool bound);
 double BPPDockLeftTravel(BPPDockReveal *r, double now, double distance, double nativeSlide,
                          double managedSlide, bool hidden, bool closing);
 double BPPDockNativeSlide(double anchoredX, double showX);

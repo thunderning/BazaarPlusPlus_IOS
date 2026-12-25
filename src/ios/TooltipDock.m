@@ -717,10 +717,10 @@ static double Apply(Dock *d, Object *controller, Object *host, Object *board,
     // Falling back to that old card is not a new presentation.
     bool lostTooltip = same && !newCard && d->hadTooltip && !tooltip && !fresh;
     bool bound = !lostTooltip && (data || Board(controller));
-    // Start/Fade are reported before native code, Show afterwards. A late
-    // callback on the reused controller must not close or restart the new card.
+    // Ignore old callbacks only while masked. After reveal, a real dismissal
+    // can arrive before visibility or binding changes.
     if (same && !newCard && !d->fade.deadline &&
-        BPPDockIncomingCard(&d->reveal,visible,bound,now)) {
+        BPPDockIncomingCard(&d->reveal,visible,bound)) {
         d->fade = (BPPTooltipFade){0};
         fresh = false;
     }

@@ -64,9 +64,8 @@ double BPPDockSwitchSlide(BPPDockReveal r, double distance, double now) {
     return distance * remaining * remaining;
 }
 
-bool BPPDockIncomingCard(const BPPDockReveal *r, bool visible, bool bound, double now) {
-    // The mobile card-to-card transition reuses the controller for 0.25 s.
-    return r->fromRight && visible && bound && (!r->exposed || now - r->start < .25);
+bool BPPDockIncomingCard(const BPPDockReveal *r, bool visible, bool bound) {
+    return r->fromRight && !r->exposed && visible && bound;
 }
 
 double BPPDockLeftTravel(BPPDockReveal *r, double now, double distance, double nativeSlide,
