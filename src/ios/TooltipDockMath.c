@@ -40,9 +40,44 @@ bool BPPTooltipDocksLeft(BPPTooltipPositionPreset p, double x, double w) {
     return p == BPPTooltipLeft || (p == BPPTooltipAuto && isfinite(w) && w > 0 && isfinite(x) && x >= w/2);
 }
 
+BPPDockReveal BPPDockBeginReveal(bool previous, bool wasLeft, bool left, double now) {
+    bool switching = previous && wasLeft != left;
+    return (BPPDockReveal){.deadline = now + .12, .switching = switching,
+                           .pending = switching || (!previous && left)};
+}
+
+bool BPPDockConcealed(BPPDockReveal *r, bool positioned, double now) {
+    if (!r->pending) return false;
+    if (!positioned && now < r->deadline) return true;
+    r->pending = false;
+    if (positioned && r->switching) r->start = now;
+    else r->switching = false;
+    return false;
+}
+
+// Card-to-card transitions may only animate alpha. Supply the missing OutQuad
+// travel on a side change, never on a same-side refresh.
+double BPPDockSwitchSlide(BPPDockReveal r, double distance, double now) {
+    if (r.pending || !r.switching || !(distance > 0)) return 0;
+    double remaining = fmax(0, 1 - fmax(0, now - r.start) / .1);
+    return distance * remaining * remaining;
+}
+
+double BPPDockNativeSlide(double anchoredX, double showX) {
+    return isfinite(anchoredX) && isfinite(showX) ? fmax(0, anchoredX - showX) : 0;
+}
+
+double BPPDockReadSlide(double x, double showX, double lastWritten, double previous) {
+    return fabs(x - lastWritten) < .01 ? previous : BPPDockNativeSlide(x, showX);
+}
+
+double BPPDockSlideX(double restX, double slide, bool left) {
+    return restX + (left ? -slide : slide);
+}
+
 double BPPTooltipMirrorDelta(double w, double min, double max) {
     if (!isfinite(w) || w <= 0 || !isfinite(min) || !isfinite(max) || max <= min || min + max <= w) return 0;
-    double delta = fmax(0, w - max) - min;
+    double delta = w - max - min;
     return fabs(delta) < 1 ? 0 : delta;
 }
 

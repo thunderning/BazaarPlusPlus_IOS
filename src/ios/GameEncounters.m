@@ -3112,6 +3112,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) GCHandle controller;
 @property(nonatomic) NSArray<NSNumber *> *masks;
 @property(nonatomic) float alpha;
+@property(nonatomic) BOOL dockHidden;
 @property(nonatomic) NSTimeInterval retryMasksAt;
 @property(nonatomic) BOOL dismissing;
 @property(nonatomic) NSUInteger dismissalTouch;
@@ -3140,14 +3141,23 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
         SetProperty(unity.gchandle_get_target(stored.unsignedLongLongValue), "set_blocksRaycasts", &blocks);
     }
 }
+- (void)setDockHidden:(BOOL)hidden {
+    if (_dockHidden == hidden) return;
+    _dockHidden = hidden;
+    float value = hidden ? 0 : _alpha;
+    for (NSNumber *mask in _masks)
+        SetProperty(unity.gchandle_get_target(mask.unsignedLongLongValue), "set_alpha", &value);
+}
 - (void)showWithAlpha:(float)alpha {
     if (_alpha == alpha) return;
     _alpha = alpha;
+    if (_dockHidden) return;
     for (NSNumber *stored in _masks) {
         SetProperty(unity.gchandle_get_target(stored.unsignedLongLongValue), "set_alpha", &alpha);
     }
 }
 - (void)dealloc {
+    _dockHidden = NO;
     [self showWithAlpha:1];
     for (NSNumber *stored in _masks) {
         GCHandle handle = stored.unsignedLongLongValue;
@@ -3183,7 +3193,6 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) float entranceOffset;
 @property(nonatomic) float lastEntranceX;
 @property(nonatomic) BOOL usesMobilePosition;
-@property(nonatomic) BOOL reportedPositionReset;
 @property(nonatomic) BOOL observedNativeDismissal;
 @property(nonatomic) GCHandle selectionSource;
 @property(nonatomic) NSString *original;
@@ -3205,6 +3214,11 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
         float width = bounds ? ((const float *)unity.object_unbox(bounds))[2] : 0;
         if (!isfinite(width) || width <= 0) return;
         point[0] = -width + offset;
+        if (BPPTooltipStageEntrance(unity.gchandle_get_target(_controller), rect, -width, offset)) {
+            _entranceOffset = offset;
+            _lastEntranceX = point[0];
+            return;
+        }
     } else {
         // Preserve any native layout update made since the last frame we wrote.
         if (_entranceOffset && fabsf(point[0] - _lastEntranceX) < .25f) point[0] -= _entranceOffset;
@@ -3307,6 +3321,11 @@ static BOOL FinishItemTooltipFadeIn(Object *controller) {
 @end
 
 static EncounterTooltip *encounterTooltip;
+
+void BPPConcealDockTransition(Object *controller, BOOL hidden) {
+    TooltipCanvasGate *gate = encounterTooltip.canvasGates[@((uintptr_t)controller)];
+    gate.dockHidden = hidden;
+}
 
 static struct {
     ClassInfo *type;
@@ -3964,13 +3983,6 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             }
             [self keepRenderedText:state on:controller];
             if (state.usesMobilePosition && !state.revealAt) {
-                Object *rect = unity.gchandle_get_target(state.entranceRect);
-                Object *position = Get(rect, "get_anchoredPosition");
-                if (!state.reportedPositionReset && position &&
-                    fabsf(*(const float *)unity.object_unbox(position) - state.lastEntranceX) >= 2) {
-                    state.reportedPositionReset = YES;
-                    [self record:@"tooltip-native-position-reset-while-visible" query:nil preview:nil];
-                }
                 [state setEntranceDisplacement:0];
             } else {
                 [self advanceReveal:state];

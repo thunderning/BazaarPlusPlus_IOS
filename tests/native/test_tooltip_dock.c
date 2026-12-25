@@ -35,7 +35,7 @@ static void selection(void) {
 static void geometry(void) {
     assert(BPPTooltipMirrorDelta(1000, 700, 980) == -680);
     assert(BPPTooltipMirrorDelta(1000, 20, 300) == 0);
-    assert(BPPTooltipMirrorDelta(1000, 710, 1010) == -710);
+    assert(BPPTooltipMirrorDelta(1000, 710, 1010) == -720);
     assert(BPPTooltipMirrorDelta(1000, NAN, 980) == 0);
     assert(BPPTooltipMirrorDelta(1000, 800, 790) == 0);
     BPPTooltipProbes p = BPPTooltipSolveProbes(3, 2, -1, 4, -700);
@@ -114,7 +114,55 @@ static void fade(void) {
     assert(BPPTooltipFadeStep(&f,false,true,false,true,false,.9f,4) == BPPDockClear);
 }
 
+static void motion(void) {
+    // A fully parked native scroll starts one panel-width beyond its show anchor.
+    assert(BPPDockNativeSlide(0,-320) == 320);
+    assert(BPPDockNativeSlide(-400,-320) == 0);
+    assert(BPPDockNativeSlide(NAN,-320) == 0);
+    // A second render pass must not treat our mirrored X as a native reset.
+    double slide = BPPDockReadSlide(-240,-320,NAN,0);
+    assert(slide == 80);
+    double child = BPPDockSlideX(-320,slide,true);
+    assert(child == -400 && BPPDockReadSlide(child,-320,child,slide) == 80);
+    assert(BPPDockReadSlide(-320,-320,child,slide) == 0);
+    // The same displacement applies once whether moving the column or its scroll.
+    assert(24 + (child - (-320)) == BPPDockSlideX(24,slide,true));
+    assert(BPPTooltipMirrorDelta(1000,1000,1320) == -1320);
+    assert(BPPDockSlideX(24,320,true) == -296);
+    assert(BPPDockSlideX(24,40,true) == -16);
+    assert(BPPDockSlideX(24,0,true) == 24);
+    assert(BPPDockSlideX(-320,40,false) == -280);
+    BPPTooltipFade closing = {.closing=true};
+    double last = 24;
+    for (int i = 1; i <= 10; i++) {
+        double slide = BPPDockNativeSlide(-320 + i*32,-320);
+        double x = BPPDockSlideX(24,slide,true);
+        assert(x < last);
+        assert(BPPTooltipFadeStep(&closing,true,true,false,false,false,.4f,1+i*.01) == BPPDockFreeze);
+        last = x;
+    }
+    assert(last == -296);
+    assert(BPPTooltipFadeStep(&closing,true,true,false,false,false,0,1.11) == BPPDockClear);
+    BPPDockReveal r = BPPDockBeginReveal(true,false,true,2);
+    assert(BPPDockConcealed(&r,false,2.01));
+    assert(BPPDockSwitchSlide(r,320,2.01) == 0);
+    assert(!BPPDockConcealed(&r,true,2.02));
+    assert(BPPDockSwitchSlide(r,320,2.02) == 320);
+    assert(fabs(BPPDockSwitchSlide(r,320,2.07)-80) < .001);
+    assert(BPPDockSwitchSlide(r,320,2.13) == 0);
+    r = BPPDockBeginReveal(true,true,false,3);
+    assert(BPPDockConcealed(&r,false,3));
+    assert(!BPPDockConcealed(&r,false,3.13));
+    assert(!r.switching);
+    for (int left = 0; left <= 1; left++) {
+        r = BPPDockBeginReveal(true,left,left,4);
+        assert(!BPPDockConcealed(&r,false,4));
+        assert(BPPDockSwitchSlide(r,320,4) == 0);
+    }
+}
+
 int main(void) {
+    motion();
     fade();
     selection();
     geometry();

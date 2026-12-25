@@ -376,13 +376,17 @@ static void BeforeCanvasFrame(void *target, const MethodInfo *method) {
     @autoreleasepool { [sharedFrameCoordinator tickFromCanvas:YES]; }
 }
 
-static BOOL InstallCanvasCallback(void) {
+static void FinalCanvasFrame(void *target, const MethodInfo *method) {
+    if (!sharedFrameCoordinator.inFrame) BPPTooltipDockBeforeRender();
+}
+
+static BOOL InstallCanvasCallback(const char *event, void *callback) {
     ClassInfo *canvas = FindClass("UnityEngine", "Canvas");
-    const MethodInfo *add = Method(canvas, "add_preWillRenderCanvases", 1);
+    const MethodInfo *add = Method(canvas, event, 1);
     if (!add) return NO;
     ClassInfo *delegateType = unity.class_from_type(unity.method_get_param(add, 0));
     static const uint32_t expected[5] = {0xf9400c02, 0xf9402008, 0xf9401401, 0xaa0803e0, 0xd61f0040};
-    Object *delegate = UnityCreateInvokeDelegate(delegateType, 0, expected, (void *)BeforeCanvasFrame);
+    Object *delegate = UnityCreateInvokeDelegate(delegateType, 0, expected, callback);
     if (!delegate) return NO;
     void *addArgs[] = {delegate};
     BOOL registered = NO;
@@ -628,7 +632,9 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     if (self.attemptedCanvas) return;
     if (!FindClass("UnityEngine", "Canvas")) return;
     self.attemptedCanvas = YES;
-    self.hasCanvasCallback = InstallCanvasCallback();
+    self.hasCanvasCallback = InstallCanvasCallback("add_preWillRenderCanvases", (void *)BeforeCanvasFrame);
+    if (self.hasCanvasCallback)
+        InstallCanvasCallback("add_willRenderCanvases", (void *)FinalCanvasFrame);
     if (self.onCanvasCallbackStatus) self.onCanvasCallbackStatus(self.hasCanvasCallback);
 }
 

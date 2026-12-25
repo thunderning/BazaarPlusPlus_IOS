@@ -6,6 +6,7 @@ NSDictionary *ReadHistoryPlayerAttributes(struct Il2CppObject *player);
 NSDictionary *ReadHistoryLoadout(struct Il2CppObject *player);
 NSString *ReadHistoryTooltip(NSDictionary *snapshot);
 void InstallEncounterTooltips(void);
+void BPPConcealDockTransition(struct Il2CppObject *controller, BOOL hidden);
 NSDictionary *ReadTenWinRun(void);
 void ItemTooltipTouchBegan(void);
 extern NSNotificationName const BPPItemTooltipVisibilityChanged;
