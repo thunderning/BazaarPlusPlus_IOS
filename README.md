@@ -1,6 +1,6 @@
 # BazaarPlusPlus iOS
 
-[![Version](https://img.shields.io/badge/version-0.7.1-6dd9a0?style=flat-square)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.8.0-6dd9a0?style=flat-square)](VERSION)
 [![License](https://img.shields.io/badge/license-MIT-e8c87a?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B%20arm64-c1875a?style=flat-square)](docs/adr/0003-standalone-dylib-plugin-distribution.md)
 
@@ -20,7 +20,10 @@
 - **事件与英雄等级预览**：长按事件选项、复合事件或英雄等级徽标时，在游戏原生右侧提示框中追加子事件、当日品阶概率（如青铜/白银概率）、指定奖励及库存条件高亮（未满足条件灰显、满足条件高亮）。
 - **物品附魔与升级预览**：在物品长按详情栏内嵌入原生的「升级预览」与「附魔预览」开关，支持查看升级前后冷却变化与效果数值对比、全附魔效果滚动浏览，以及在游戏设置中切换「物品详情默认展开附魔预览」。
 - **手选十胜阵容推荐**：结合共享 Core 与内置 `ten-win-builds.json` 语料库，在对局中点击十胜快捷入口即可跨棋盘、仓库、商店点选物品，实时匹配并排序十胜推荐阵容。
-- **本机历史对局与幽灵对战**：从大厅或对局内非战斗时的战斗菜单查看逐场阵容，收藏单场、编辑备注并删除整局；支持拉取当前账号的云端「幽灵」对战记录，并可在「更多」中通过绑定码关联 BazaarDB 账号。在空闲大厅可从场次详情启动原生 3D 回放，退出后回到原对局、场次与滚动位置。支持《The Bazaar》`1.0.10 (13334)` 的已采录 PvP。
+- **本机历史对局与幽灵对战**：从大厅或对局内非战斗时的战斗菜单查看逐场阵容，支持英雄评分、赛季最高（`★`）、非传奇排位分数与锦标赛模式显示，收藏单场、编辑备注并删除整局；支持拉取当前账号的云端「幽灵」对战记录，并可在「更多」中通过绑定码关联 BazaarDB 账号。在空闲大厅可从场次详情启动原生 3D 回放（带过渡期防误触遮罩），退出后回到原对局、场次与滚动位置。支持《The Bazaar》`1.0.14 (13629)` 的已采录 PvP。
+- **技能本局收益 & 详情智能防遮挡**：对局内自动累计技能收益并在悬浮详情与移动端全屏技能弹窗中展示「本局累计」；支持卡牌详情自动左右避让（智能防遮挡、对称滑入滑出）、双语物品名、尚缺类型与任务奖励预览。
+- **大厅排位铭牌与原生收藏筛选**：支持 6 档排位显示（含大厅双徽章铭牌及结算页展示），以及在游戏原生「收藏」页面按「全部 / 未拥有 / 已拥有」筛选并显示匹配计数。
+- **性能与画质调优**：内置帧率优先、渲染比例（`100% / 80% / 67% / 50%`）、帧率/内存监控浮窗与诊断调试日志开关，全部多元选项采用游戏原生下拉菜单。
 - **战斗状态栏**：锚定在金币宝箱右侧的纯 UIKit 浮层，提供基于模拟帧的 `m:ss.cc` 停表计时、暂停/继续控制以及加载遮罩避让；遵循上游 BazaarPlusPlus 原生设计，**不做加速功能，仅支持减速（`0.5× / 0.67×`）与原速（`1×`）切换**，可在设置中随时开关。
 
 ---
@@ -29,8 +32,8 @@
 
 从 `v0.5.3` 起，GitHub Releases 提供两个独立下载包。
 
-- **`BazaarPlusPlus-iOS-v0.7.1-plugin.zip`** 包含 `BazaarPlusPlus.dylib` 和 `BPPCatalog.bundle`。使用 LiveContainer 或支持直接添加插件的签名器时，只需下载此包。
-- **`BazaarPlusPlus-iOS-v0.7.1-injector.zip`** 包含桌面图形界面、命令行注入器和 Windows 启动脚本。使用桌面工具时需同时下载插件包。
+- **`BazaarPlusPlus-iOS-v0.8.0-plugin.zip`** 包含 `BazaarPlusPlus.dylib` 和 `BPPCatalog.bundle`。使用 LiveContainer 或支持直接添加插件的签名器时，只需下载此包。
+- **`BazaarPlusPlus-iOS-v0.8.0-injector.zip`** 包含桌面图形界面、命令行注入器和 Windows 启动脚本。使用桌面工具时需同时下载插件包。
 
 ### 准备工作
 
@@ -46,7 +49,7 @@
 
 1. 在 iPhone 上侧载安装 [LiveContainer](https://github.com/LiveContainer/LiveContainer)（建议配合 SideStore 实现无线续签）。
 2. 将干净脱壳版《The Bazaar》`.ipa` 导入 LiveContainer。
-3. 解压 `BazaarPlusPlus-iOS-v0.7.1-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
+3. 解压 `BazaarPlusPlus-iOS-v0.8.0-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
    - `BazaarPlusPlus.dylib`
    - `BPPCatalog.bundle`
 4. 在 LiveContainer 的 Apps 列表长按《The Bazaar》→ **Settings** → **Tweak Folder** 选择刚创建的 `BazaarPlusPlus` 文件夹，直接启动游戏即可。
@@ -58,10 +61,10 @@
 适合习惯使用 Sideloadly、AltStore、SideStore、Feather 等工具直接签名安装独立图标的用户。工具需要 **Python 3.11+**，图形界面还需要 Tkinter。
 
 - **Windows 图形界面（推荐）**：
-  1. 解压 `BazaarPlusPlus-iOS-v0.7.1-injector.zip`。插件 ZIP 可以直接选用。
+  1. 解压 `BazaarPlusPlus-iOS-v0.8.0-injector.zip`。插件 ZIP 可以直接选用。
   2. 双击 **`BPP-Injector.bat`**（或直接把干净脱壳 `.ipa` 拖拽到 `BPP-Injector.bat` 上）启动图形界面。
   3. 选择干净脱壳游戏 IPA 和插件 ZIP（或解压后的插件目录），点击「开始注入」。
-  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.7.1.ipa`，使用你常用的侧载工具签名安装即可。
+  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.8.0.ipa`，使用你常用的侧载工具签名安装即可。
 
 - **macOS / Linux / 命令行**：
   ```bash
@@ -69,10 +72,10 @@
   python3 -B inject_ipa_gui.py
 
   # 或在工具目录运行命令行注入
-  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.7.1-plugin.zip
+  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.8.0-plugin.zip
 
   # 可在最后追加输出路径
-  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.7.1-plugin.zip TheBazaar-BPP.ipa
+  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.8.0-plugin.zip TheBazaar-BPP.ipa
   ```
 
 命令中的文件名可替换为实际路径。图形界面也可通过 `--plugin` 预填插件路径。
@@ -101,6 +104,7 @@
   - **战斗计时与变速栏（暂停/减速）**（`Combat status`，控制战斗状态栏显隐）
   - **显示帧率与内存监控浮窗**（`Performance overlay`，控制帧率和内存显示）
   - **自动保存 PvP 战斗回放**（`Record combat replays`，默认开启，设置跨重启保存）
+  - **诊断调试日志**、**双语物品名**、**帧率优先**、**技能本局收益**，以及原生下拉菜单：**渲染比例**、**卡牌信息位置**、**排位显示**
 - **本机历史对局**：打开历史，选中一场带素材的 PvP，再点「回放」。对局内请先回大厅。新 PvP 默认静默采录，可在游戏设置中关闭。清除历史会保留收藏、备注和收藏场次的素材。保留规则和使用方法见 [历史回放](docs/历史回放采录.md)。未完成局的接续条件见 [只读取证](docs/历史只读取证.md)。
 - **战斗状态栏**：进入战斗后自动出现在金币宝箱右侧；点击计时器区域可暂停/继续战斗，点击倍速标签可在 `1×` / `0.5×` / `0.67×` 之间循环切换（仅减速，不做加速；偏好自动保存）。
 
@@ -114,7 +118,7 @@
 4. **机型实测范围与多设备适配说明**：作者手头仅有 **iPhone 15 Pro Max**，目前**一切真机测试与界面适配均仅基于该设备完成**。其余 iPhone 机型或 iPad 在不同分辨率、安全区或刘海/灵动岛布局下如出现显示错位或未知 Bug，排查和修复需要时间；**建议有能力的开发者（或借助 AI 工具）自行排查适配并欢迎提交 PR**。
 5. **系统与游戏版本兼容性**：
    - 运行环境要求 **iOS 15.0+（arm64 真机）**。
-   - 当前实现基于《The Bazaar》iOS **`1.0.10 (13334)`** 验证。游戏仅做服务端数据/卡图热更时，插件会自动读取 `Documents/prod/cache` 与 Unity Addressables，无需重装；若游戏客户端发布大版本更新并改动 `UnityFramework` 内部类型、虚表或指令布局，部分 IL2CPP 钩子会触发内置安全守卫并自动降级，需等待插件同步适配。
+   - 当前实现基于《The Bazaar》iOS **`1.0.14 (13629)`** 验证。游戏仅做服务端数据/卡图热更时，插件会自动读取 `Documents/prod/cache` 与 Unity Addressables，无需重装；若游戏客户端发布大版本更新并改动 `UnityFramework` 内部类型、虚表或指令布局，部分 IL2CPP 钩子会触发内置安全守卫并自动降级，需等待插件同步适配。
 6. **侧载签名与续签限制**：
    - 使用免费个人 Apple ID 侧载时，受苹果政策限制每 7 天需要续签一次；推荐使用 **LiveContainer + SideStore** 组合实现无线续签并避免频繁重打包。
    - 若直接修改注入版 `.ipa` 后再签名，请使用支持保留动态库与额外 Bundle 资源的签名工具（如 Sideloadly / SideStore / Feather / ESign）。
@@ -128,7 +132,7 @@
 
 ### 目录结构
 
-- `VERSION`：当前插件版本号（`0.7.1`）。
+- `VERSION`：当前插件版本号（`0.8.0`）。
 - `src/ios/`：iOS 原生 arm64 动态库源码（UIKit 浮层、IL2CPP 缓存互操作、`GameFrameCoordinator`、`CoreWebHost`、`CatalogServer`、`CatalogArtwork`、`GameEncounters`、`ItemPreviewView`、`CombatStatus` 等）。
 - `src/SharedCatalog/`：引用上游 `BazaarPlusPlus.Core` 的共享项目配置与 NFKC 适配。
 - `src/CatalogCore/`：WebAssembly 桥接入口（`Program.cs`、`Encounters.cs`、`ItemPreviews.cs`、`TenWin.cs` 等）与锁定的上游版本文件 `upstream-revision.txt`。
@@ -162,7 +166,7 @@ Windows 可用 LLVM 构建，macOS 可用 Xcode 构建。面板源码一致时�
 本项目的核心逻辑、界面规范与数据体系高度依赖以下优秀的开源上游项目，在此致以诚挚感谢：
 
 - **[BazaarPlusPlus](https://github.com/BazaarPlusPlus/BazaarPlusPlus)**（by Xinyu YANG & BazaarPlusPlus Team · MIT License · [bazaarplusplus.com](https://bazaarplusplus.com)）
-  - 提供共享核心 **`BazaarPlusPlus.Core`**（本项目 `src/CatalogCore/upstream-revision.txt` 锁定上游提交 [`7b58e6a`](https://github.com/BazaarPlusPlus/BazaarPlusPlus/tree/7b58e6a1481b0a9c164b657a70e93b974a1dfe9b)），承担图鉴搜索/筛选/排序、事件解析、物品附魔/升级数值推演与十胜推荐核心算法；
+  - 提供共享核心 **`BazaarPlusPlus.Core`**（本项目 `src/CatalogCore/upstream-revision.txt` 锁定上游提交 [`fb44014`](https://github.com/BazaarPlusPlus/BazaarPlusPlus/tree/fb4401485db774ad5b9ff6436170ce9f74158f26)，并同步吸收 `v6.8.0` 排位铭牌与原生收藏筛选），承担图鉴搜索/筛选/排序、事件解析、物品附魔/升级数值推演、技能本局收益与十胜推荐核心算法；
   - 提供 Android 端 `BazaarPlusPlus.Android` 适配层作为 iOS IL2CPP 接口移植的重要对照参考；
   - 提供十胜阵容语料数据服务（`cdn.bazaarplusplus.com`）与前端视觉交互设计规范。
 - **上游社区启发与数据来源**：
