@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYLIB_INSTALL_NAME = "@rpath/BazaarPlusPlus.dylib"
 DEFAULT_SDK_VERSION = "26.2.0"
 
-C_SOURCES = ("RankDisplayMath.c", "CollectionFilterMath.c", "UnityRuntimeCache.c", "GameFrameSchedule.c", "TooltipDockMath.c", "HistoryState.c", "HistoryStore.c", "NativeReplayStore.c", "NativeReplayGate.c")
+C_SOURCES = ("RankDisplayMath.c", "CollectionFilterMath.c", "UnityRuntimeCache.c", "GameFrameSchedule.c", "TooltipDockMath.c", "HistoryState.c", "HistoryStore.c", "NativeReplayStore.c", "NativeReplayGate.c", "BundleV6MsgPack.c")
 OBJC_SOURCES = (
     "Launcher.m",
     "PluginBundle.m",
@@ -41,6 +41,8 @@ OBJC_SOURCES = (
     "TooltipExtras.m",
     "TooltipDock.m",
     "History.m",
+    "BundleV6.m",
+    "BundleOutbox.m",
     "NativeReplay.m",
     "NativeReplayEngine.m",
     "NativeReplayOverlay.m",
@@ -177,7 +179,7 @@ def build_dylib(sdk, llvm, stage, min_ios, sdk_version, marker):
         subprocess.run([
             *compile_command(tools.clang, sdk, min_ios, objective_c=True),
             "-fobjc-arc", "-fblocks", "-Os", "-Wall", "-Wextra", "-Werror",
-            "-Wno-unused-parameter", f'-DBPP_BUILD_MARKER="{marker}"', "-c", str(ROOT / "src/ios" / filename),
+            "-Wno-unused-parameter", f'-DBPP_PLUGIN_VERSION="{read_plugin_version()}"', f'-DBPP_BUILD_MARKER="{marker}"', "-c", str(ROOT / "src/ios" / filename),
             "-o", str(obj),
         ], check=True)
         objects.append(obj)

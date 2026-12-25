@@ -1,5 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "History.h"
+#import "BundleV6.h"
+#import "BundleOutbox.h"
 #import "NativeReplay.h"
 #import "HistoryValues.h"
 #import "GameFrameCoordinator.h"
@@ -279,7 +281,7 @@ static NSNumber *Counter(Object *run, const char *name) {
     return value && value.unsignedLongLongValue <= INT_MAX ? value : nil;
 }
 
-static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame) {
+static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame, NSMutableDictionary *extra) {
     Object *player = Get(frame.run, "get_Opponent");
     NSString *side = UnityEnumName(Get(player, "get_CombatantId"));
     if (!BPPHistoryOpponent(player && player != frame.player, side.UTF8String)) return nil;
@@ -292,6 +294,8 @@ static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame) {
     Object *sim = UnityStaticProperty(frame.dataClass, "SimPvpOpponent");
     if (UnityIsKind(sim, FindClass("BazaarGameShared.Infra.Messages.GameSimEvents", "SimPvpOpponent")) &&
         BPPHistoryMetadata(hero.UTF8String, UnityEnumName(Get(sim, "get_Hero")).UTF8String)) {
+        NSString *opponentID = BPPHistoryOpponentAccount(sim);
+        if (!extra[@"accountId"] && BPPBundleV6Identifier(opponentID)) extra[@"accountId"] = opponentID;
         NSString *name = UnityManagedString(Get(sim, "get_Name"));
         if (name.length) row[@"name"] = name;
         NSDictionary *rank = BPPHistoryOpponentRank(Get(sim,"get_Rank"),Get(sim,"get_Division") ?: UnityFieldObject(sim,"<Division>k__BackingField"),Get(sim,"get_Rating"));
@@ -393,15 +397,29 @@ static void RefreshRank(NSDictionary *summary, NSDictionary *updated) {
     });
 }
 
-static NSDictionary *BattleFrame(GameFrameSnapshot *frame, NSNumber *time, NSDictionary *cards) {
+static NSDictionary *BattleFrame(GameFrameSnapshot *frame, NSNumber *time, NSDictionary *cards, NSMutableDictionary *extra) {
     NSMutableDictionary *sample = [@{@"time": time, @"cards": cards} mutableCopy];
     sample[@"attributes"] = ReadHistoryPlayerAttributes(frame.player);
-    sample[@"opponent"] = OpponentSnapshot(frame);
+    sample[@"opponent"] = OpponentSnapshot(frame,extra);
+    if (!extra[@"encounterId"]) {
+        Object *value = Get(frame.currentState,"get_CurrentEncounterId");
+        NSString *encounter = UnityManagedString(value);
+        uint32_t alignment = 0;
+        if (value && unity.object_get_class(value) == FindClass("System","Guid") &&
+            unity.class_value_size && unity.class_value_size(unity.object_get_class(value),&alignment) == 16) {
+            const void *bytes = unity.object_unbox(value);
+            if (bytes && memcmp(bytes,(uint8_t[16]){0},16)) encounter = BPPHistoryGuid(bytes);
+        }
+        extra[@"encounterId"] = encounter;
+    }
     return [sample copy];
 }
 
 static BPPProbeCode CachedCandidate(NSData *key, ClassInfo *app, BOOL *empty);
 static BPPProbeCode ProfileCandidate(NSData *key);
+static Object *CachedInitialization(ClassInfo *app, BOOL *empty);
+static BPPProbeCode ScalarCode(NSData *key, Object *owner, const char *name, char domain);
+static BPPProbeCode ReadScalar(NSData *key, Object *owner, const char *name, char domain, NSString **account);
 static NSData *identityKey; // main thread only
 
 static BPPHistoryIdentity IdentitySample(BOOL *empty) {
@@ -444,6 +462,58 @@ static int StoredCounter(id value) {
         return -1;
     int n = [value intValue];
     return n >= 0 && [value isEqual:@(n)] ? n : -1;
+}
+
+// Main-thread only. This sidecar is never passed to Checkpoint or the panel.
+static NSMutableDictionary *bundleFields;
+static __weak NSMutableDictionary *rankWindow;
+
+static void QueueBundle(NSDictionary *summary, NSArray *battles, NSDictionary *fields) {
+    if (!BPPBundleV6Identifier(fields[@"serverRunId"]) || !BPPBundleV6Identifier(fields[@"playerAccountId"])) {
+        BPPDebugLog(@"bundle",@"skip=identity");
+        return;
+    }
+    NSMutableDictionary *window = [summary mutableCopy];
+    rankWindow = window;
+    BOOL wait = [summary[@"mode"] isEqual:@"Ranked"] && !summary[@"endRank"];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait ? 15*NSEC_PER_SEC : 0), dispatch_get_main_queue(), ^{
+        NSDictionary *settled = [window copy];
+        dispatch_async(BPPHistoryQueue(), ^{
+            @autoreleasepool {
+                NSMutableDictionary *run = [settled mutableCopy];
+                run[@"bundlerVersion"] = @BPP_PLUGIN_VERSION;
+                for (NSString *key in @[@"serverRunId",@"playerAccountId",@"playerDisplayName",@"attributes"])
+                    run[key] = fields[key];
+                NSMutableArray *rows = [NSMutableArray array];
+                NSUInteger remaining = 64*1024*1024;
+                for (NSDictionary *battle in battles.reverseObjectEnumerator) {
+                    NSMutableDictionary *row = [battle mutableCopy];
+                    NSString *bid = row[@"id"];
+                    NSDictionary *extra = fields[bid];
+                    row[@"encounterId"] = extra[@"encounterId"];
+                    NSMutableDictionary *other = [(row[@"opponent"] ?: row[@"duringCombat"][@"opponent"]) mutableCopy];
+                    other[@"accountId"] = extra[@"accountId"];
+                    row[@"opponent"] = other;
+                    if (remaining && row[@"cards"][@"board"] && row[@"cards"][@"skills"] &&
+                        other[@"cards"][@"board"] && other[@"cards"][@"skills"]) {
+                        @autoreleasepool {
+                            NSArray<NSData *> *parts = NRBundleParts(run[@"id"],bid);
+                            NSUInteger size = 0;
+                            for (NSData *part in parts) size += part.length;
+                            if (size && size <= remaining) {
+                                row[@"replayParts"] = parts;
+                                remaining -= size;
+                            }
+                        }
+                    }
+                    [rows addObject:row];
+                }
+                NSData *data = BPPBundleV6Build(run,rows,nil,NULL);
+                BOOL saved = data && BPPBundleOutboxPut(BPPBundleOutboxDirectory(),data,NULL);
+                BPPDebugLog(@"bundle", saved ? @"saved=1" : data ? @"abort=store" : @"abort=encode");
+            }
+        });
+    });
 }
 
 static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
@@ -501,6 +571,7 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
                 NSDictionary *updated = WithRefreshedRank(summary);
                 if (updated) {
                     RefreshRank(summary, updated);
+                    if ([rankWindow[@"id"] isEqual:updated[@"id"]]) [rankWindow addEntriesFromDictionary:updated];
                     summary = updated;
                 }
             }
@@ -513,6 +584,7 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
         summary = nil;
     }
     if (lobby) {
+        bundleFields = nil;
         if (historyHandle) unity.gchandle_free(historyHandle);
         historyHandle = 0;
         summary = latest = nil;
@@ -552,6 +624,7 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
     // A cache can lead the managed object. Do not stamp the outgoing
     // board with an incoming identity or append it to a different account.
     if (state.active && same && conflict) {
+        bundleFields = nil;
         InterruptHistory(&state);
         return;
     }
@@ -568,6 +641,7 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
     BOOL recovered = NO;
     if (!state.active) {
         owner = sample;
+        bundleFields = [NSMutableDictionary dictionary];
         writer = [BPPCheckpointWriter new];
         __block NSDictionary *restored = nil;
         BOOL edge = BPPHistoryEdge(&evidence, BPPBoundaryStart, sample, empty, frame.now, current.day);
@@ -608,6 +682,32 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
             state = (BPPHistoryState){true, duplicate, duplicate, current.wins, current.losses};
         }
     }
+    // Bind only while this managed Run owns the same sampled identity. A cleared
+    // settlement cache may reuse the binding, a different identity invalidates it.
+    if (bundleFields && !end && sample.run && sample.account && !bundleFields[@"serverRunId"]) {
+        NSString *server = nil;
+        Object *cached = CachedInitialization(FindClass("TheBazaar","AppState"),&empty);
+        ReadScalar(nil,cached,"<RunId>k__BackingField",'r',&server);
+        NSString *account = LiveAccount();
+        if (BPPBundleV6Identifier(server) && ![server isEqual:@"00000000-0000-0000-0000-000000000000"] &&
+            BPPBundleV6Identifier(account) && ScalarCode(identityKey,cached,"<RunId>k__BackingField",'r') == sample.run) {
+            bundleFields[@"serverRunId"] = server;
+            bundleFields[@"playerAccountId"] = account;
+            bundleFields[@"runAlias"] = @(sample.run);
+            bundleFields[@"accountAlias"] = @(sample.account);
+        }
+    }
+    if (bundleFields[@"serverRunId"]) {
+        if ((sample.run && ![bundleFields[@"runAlias"] isEqual:@(sample.run)]) ||
+            (sample.account && ![bundleFields[@"accountAlias"] isEqual:@(sample.account)])) bundleFields = nil;
+        if (bundleFields && !bundleFields[@"playerDisplayName"]) {
+            ClassInfo *cache = FindClass("TheBazaar","ClientCache");
+            Object *profile = cache && unity.class_is_inited(cache) ? UnityStaticFieldObject(cache,"Profile") : NULL;
+            BOOL present = NO;
+            if (UnityFieldBool(profile,"<HasData>k__BackingField",&present) && present)
+                bundleFields[@"playerDisplayName"] = BPPHistoryProfileName(UnityFieldObject(profile,"_value"));
+        }
+    }
     if (state.pending && day.intValue - [battles.lastObject[@"day"] intValue] > (pvp ? 0 : 1))
         state.pending = false; // missed an entire boundary, leave that result unknown
     BPPHistoryPhase phase = end ? BPPHistoryEnd : pvp ? BPPHistoryPvp : BPPHistoryPlay;
@@ -632,8 +732,10 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
             changed = YES;
         }
         if (actions & BPPHistoryBattle) {
-            NSMutableDictionary *row = [BattleFrame(frame, now, cards) mutableCopy];
+            NSMutableDictionary *extra = [NSMutableDictionary dictionary];
+            NSMutableDictionary *row = [BattleFrame(frame, now, cards, extra) mutableCopy];
             row[@"id"] = NSUUID.UUID.UUIDString;
+            bundleFields[row[@"id"]] = extra;
             row[@"day"] = day;
             row[@"hour"] = hour;
             if ([summary[@"mode"] isEqual:@"Ranked"]) row[@"playerRank"] = RankSnapshot(hero);
@@ -649,7 +751,7 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
         // Keep the opening intact. The second sample can include temporary values
         // and an opponent that had not yet loaded on the first frame.
         NSMutableDictionary *row = [battles.lastObject mutableCopy];
-        row[@"duringCombat"] = BattleFrame(frame, now, ReadHistoryLoadout(frame.player));
+        row[@"duringCombat"] = BattleFrame(frame, now, ReadHistoryLoadout(frame.player), bundleFields[row[@"id"]]);
         battles[battles.count - 1] = [row copy];
         changed = YES;
     }
@@ -687,6 +789,11 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
     }
     if (play && !state.pending && !end) NRBaseline(frame);
     if (end) {
+        if (bundleFields) {
+            bundleFields[@"attributes"] = ReadHistoryPlayerAttributes(frame.player) ?: latest[@"attributes"];
+            QueueBundle(summary,[battles copy],[bundleFields copy]);
+            bundleFields = nil;
+        }
         settledSegment = currentRunID;
         currentRunID = nil;
         rankDeadline = frame.now + 15;
@@ -772,7 +879,7 @@ static BPPProbeCode ScalarCode(NSData *key, Object *owner, const char *name, cha
     return ReadScalar(key,owner,name,domain,NULL);
 }
 
-static BPPProbeCode CachedCandidate(NSData *key, ClassInfo *app, BOOL *empty) {
+static Object *CachedInitialization(ClassInfo *app, BOOL *empty) {
     if (!app || !unity.class_is_inited(app)) return 0;
     ClassInfo *expected = FindClass("BazaarGameShared.Infra.Messages","NetMessageRunInitialized");
     FieldInfo *field = unity.class_get_field_from_name(app,"_cachedRunInitialized");
@@ -783,7 +890,11 @@ static BPPProbeCode CachedCandidate(NSData *key, ClassInfo *app, BOOL *empty) {
     unity.field_static_get_value(field,&cached);
     *empty = !cached;
     if (!cached || unity.object_get_class(cached) != expected) return 0;
-    return ScalarCode(key,cached,"<RunId>k__BackingField",'r');
+    return cached;
+}
+
+static BPPProbeCode CachedCandidate(NSData *key, ClassInfo *app, BOOL *empty) {
+    return ScalarCode(key,CachedInitialization(app,empty),"<RunId>k__BackingField",'r');
 }
 
 static BPPProbeCode ReadProfile(NSData *key, NSString **account) {
@@ -890,6 +1001,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         BPPDebugLog(@"spectate", spectating ? @"enter" : @"exit");
     }
     if (spectating) {
+        bundleFields = nil;
         NRObserve(frame, YES);
         return;
     }

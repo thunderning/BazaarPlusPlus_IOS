@@ -94,6 +94,11 @@ jobs:
           xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_run_skill.m src/ios/RunSkillStore.m -framework Foundation -o "$RUNNER_TEMP/test_run_skill"
           "$RUNNER_TEMP/test_run_skill"
 
+          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_bundle_v6.m src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -framework Foundation -lz -o "$RUNNER_TEMP/test_bundle_v6"
+          export BPP_BUNDLE_SAMPLE="$RUNNER_TEMP/native.bundle"
+          "$RUNNER_TEMP/test_bundle_v6"
+          python -B tests/test_bundle_v6_interop.py
+
       - name: Build and verify the standalone iOS dylib
         run: |
           python -B - <<'PY'
