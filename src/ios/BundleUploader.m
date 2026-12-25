@@ -114,7 +114,7 @@ static Disposition Classify(NSInteger status, NSData *data, NSDictionary *row, N
     return RetryRow;
 }
 
-static NSInteger Delay(NSUInteger failures, NSInteger retryAfter) {
+static NSInteger BackoffDelay(NSUInteger failures, NSInteger retryAfter) {
     NSInteger delay = Poll << MIN(failures,4u);
     return MIN(MAX(delay,retryAfter),MaximumDelay);
 }
@@ -192,9 +192,9 @@ static NSInteger Delay(NSUInteger failures, NSInteger retryAfter) {
     } else if (result == Failed) {
         saved = BPPBundleOutboxMarkFailed(_root,bid,reason);
     } else {
-        NSInteger delay = Delay([[row objectForKey:@"attempts"] unsignedIntegerValue],retry);
+        NSInteger delay = BackoffDelay([[row objectForKey:@"attempts"] unsignedIntegerValue],retry);
         if (result == RetryQueue) {
-            NSInteger quiet = Delay(_failures,retry);
+            NSInteger quiet = BackoffDelay(_failures,retry);
             _failures = MIN(_failures+1,4u);
             _next = _now + quiet;
             _remaining = 0;
