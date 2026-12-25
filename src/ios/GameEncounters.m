@@ -1465,10 +1465,18 @@ static BOOL SetSettingsParent(Object *rect, Object *parent) {
     return Get(rect, "get_parent") == parent;
 }
 
-static void GroupDropdownRows(Object *section, Object *choiceGroup, Object **rows, size_t count, float height) {
+static void GroupDropdownRows(Object *section, Object *choiceGroup, Object **rows, size_t count,
+                              float width, float height) {
     ClassInfo *type = FindClass("UnityEngine", "GameObject");
     ClassInfo *rectType = FindClass("UnityEngine", "RectTransform");
-    if (!type || !rectType || height <= 0) return;
+    if (!type || !rectType || count < 2 || height <= 0) return;
+    int indices[count];
+    for (size_t i = 0; i < count; i++) {
+        NSNumber *index = BoxedInteger(Get(rows[i], "GetSiblingIndex"));
+        if (!index || index.intValue < 0) return;
+        indices[i] = index.intValue;
+    }
+    int firstIndex = indices[0];
     const MethodInfo *ctor = Overload(type, ".ctor", 1, 0, FindClass("System", "String"));
     const MethodInfo *add = Overload(type, "AddComponent", 1, 0, FindClass("System", "Type"));
     Object *key = unity.type_get_object(unity.class_get_type(rectType));
@@ -1478,8 +1486,7 @@ static void GroupDropdownRows(Object *section, Object *choiceGroup, Object **row
     BOOL ok = NO;
     Call(ctor, go, (void *[]){unity.string_new("BPPDropdownGroup")}, &ok);
     Object *container = ok ? Call(add, go, (void *[]){key}, NULL) : NULL;
-    if (!container || Get(go, "get_transform") != container || !SetSettingsParent(container, section))
-        goto failed;
+    if (!container || Get(go, "get_transform") != container) goto failed;
 
     Object *group = SettingsComponent(container, "VerticalLayoutGroup", YES);
     Object *layout = SettingsComponent(container, "LayoutElement", YES);
@@ -1488,9 +1495,11 @@ static void GroupDropdownRows(Object *section, Object *choiceGroup, Object **row
         !SetLayoutValue(container, "set_anchorMax", (float[]){1, 1}) ||
         !SetLayoutValue(container, "set_pivot", (float[]){.5f, 1}) ||
         !SetLayoutValue(container, "set_localScale", (float[]){1, 1, 1}) ||
-        !SetLayoutValue(container, "set_sizeDelta", (float[]){0, height}) ||
+        !SetLayoutValue(container, "set_sizeDelta", (float[]){width > 0 ? width : 0, height}) ||
         !SetLayoutValue(layout, "set_minHeight", &height) ||
         !SetLayoutValue(layout, "set_preferredHeight", &height)) goto failed;
+    if (!SetSettingsParent(container, section) ||
+        !SetLayoutValue(container, "SetSiblingIndex", &firstIndex)) goto failed;
 
     for (size_t i = 0; i < count; i++) {
         if (SetSettingsParent(rows[i], container)) continue;
@@ -1499,7 +1508,10 @@ static void GroupDropdownRows(Object *section, Object *choiceGroup, Object **row
             if (!SetSettingsParent(rows[j], section)) restored = NO;
         }
         if (!restored) return; // Never destroy a row still inside the container.
-        goto failed;
+        // Remove the temporary sibling before restoring the original indices.
+        UnityDestroyImmediate(go);
+        for (size_t j = 0; j < i; j++) SetProperty(rows[j], "SetSiblingIndex", &indices[j]);
+        return;
     }
     return;
 
@@ -1551,7 +1563,8 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceD
         float currentSpacing = SettingsFloat(group, "get_spacing");
         if (choiceSpacing >= 0 && choiceSpacing < currentSpacing) {
             float groupHeight = BPPDropdownGroupHeight(choiceHeight, choiceSpacing, dropdownCount);
-            GroupDropdownRows(section, choiceGroup, dropdownRows, dropdownCount, groupHeight);
+            float width = fmaxf(SettingsWidth(section), SettingsNaturalWidth(dropdownRows[0]));
+            GroupDropdownRows(section, choiceGroup, dropdownRows, dropdownCount, width, groupHeight);
         }
     }
     return donorH;
