@@ -1403,9 +1403,11 @@ static float SettingsFloat(Object *target, const char *getter) {
 }
 
 static float SettingsNaturalHeight(Object *rect) {
+    float h = SettingsHeight(rect);
+    if (isfinite(h) && h > 0) return h;
     Object *delta = Get(rect, "get_sizeDelta");
     Object *element = SettingsComponent(rect, "LayoutElement", NO);
-    float h = fmaxf(SettingsHeight(rect), delta ? ((const float *)unity.object_unbox(delta))[1] : 0);
+    h = delta ? ((const float *)unity.object_unbox(delta))[1] : 0;
     h = fmaxf(h, SettingsFloat(element, "get_minHeight"));
     h = fmaxf(h, SettingsFloat(element, "get_preferredHeight"));
     return isfinite(h) ? h : 0;
@@ -1432,7 +1434,8 @@ typedef struct {
     BOOL stacked;
 } ChoiceGeometry;
 
-static float SettingsLayout(Object *donor, Object *donorSection, Object *section, Object **rows, size_t count, ChoiceGeometry geometry) {
+static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceSection,
+                            Object *section, Object **rows, size_t count, ChoiceGeometry geometry) {
     Object *source = SettingsComponent(Get(donor, "get_parent"), "VerticalLayoutGroup", NO) ?:
         SettingsComponent(donorSection, "VerticalLayoutGroup", NO);
     Object *group = SettingsComponent(section, "VerticalLayoutGroup", NO);
@@ -1450,6 +1453,13 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
             if (value) SetProperty(group, properties[i][1], unity.object_unbox(value));
         }
     }
+    Object *choiceGroup = choiceSection ? SettingsComponent(choiceSection, "VerticalLayoutGroup", NO) : NULL;
+    if (group && choiceGroup) {
+        float choiceSpacing = SettingsFloat(choiceGroup, "get_spacing");
+        float currentSpacing = SettingsFloat(group, "get_spacing");
+        if (choiceSpacing >= 0 && (currentSpacing <= 0 || choiceSpacing < currentSpacing))
+            SetProperty(group, "set_spacing", &choiceSpacing);
+    }
     Object *delta = Get(donor, "get_sizeDelta");
     float donorH = SettingsHeight(donor);
     float height = fmaxf(donorH, delta ? ((const float *)unity.object_unbox(delta))[1] : 0);
@@ -1457,8 +1467,8 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
     Object *element = SettingsComponent(donor, "LayoutElement", NO);
     float minimum = fmaxf(height, SettingsFloat(element, "get_minHeight"));
     float preferred = fmaxf(minimum, SettingsFloat(element, "get_preferredHeight"));
-    float choiceHeight = BPPDropdownRowHeight(height, geometry.row, geometry.stacked);
-    if (!geometry.stacked || geometry.row < height * 1.25f) {
+    float choiceHeight = BPPDropdownRowHeight(height, geometry.row, geometry.control, geometry.stacked);
+    if (!geometry.stacked || geometry.row < fmaxf(geometry.control * 1.25f, 40.f)) {
         choiceHeight = fmaxf(choiceHeight, geometry.control + geometry.title + 14.f);
         choiceHeight = fmaxf(choiceHeight, geometry.control / BPPDropdownLayout().choiceMaxY);
     }
@@ -1962,7 +1972,9 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     for (int i = 0; i < 4; i++) _extra[i] = unity.gchandle_new(extraControls[i], false);
     _dockRow = unity.gchandle_new(extraRows[3], false);
     _scaleRow = unity.gchandle_new(extraRows[2], false);
-    _donorHeight = SettingsLayout(donorRoot, donorSection, section, rows, sizeof(rows) / sizeof(rows[0]), geometry);
+    Object *choiceSection = choiceDonor ? SettingsChildOf(content, choiceDonor) : NULL;
+    _donorHeight = SettingsLayout(donorRoot, donorSection, choiceSection, section, rows,
+                                  sizeof(rows) / sizeof(rows[0]), geometry);
     _replayRecordingSetting = unity.gchandle_new(replayToggle, false);
     _section = unity.gchandle_new(section, false);
     _navigation = unity.gchandle_new(navToggle, false);
@@ -1994,9 +2006,10 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     for (int i = 2; i < 4; ++i) {
         if (!_dropdown[i]) continue;
         Object *rect = Get(extraControls[i], "get_transform");
-        BPPDebugLog(@"settings", [NSString stringWithFormat:@"dropdown=ready row=%d donorH=%.1f rowH=%.1f choiceH=%.1f donorW=%.1f sectionW=%.1f choiceW=%.1f",
+        BPPDebugLog(@"settings", [NSString stringWithFormat:@"dropdown=ready row=%d donorH=%.1f rowH=%.1f choiceH=%.1f donorW=%.1f sectionW=%.1f choiceW=%.1f spacing=%.1f",
             i, geometry.row, SettingsHeight(extraRows[i]), SettingsHeight(rect),
-            geometry.controlWidth, geometry.sectionWidth, SettingsWidth(rect)]);
+            geometry.controlWidth, geometry.sectionWidth, SettingsWidth(rect),
+            SettingsFloat(SettingsComponent(section, "VerticalLayoutGroup", NO), "get_spacing")]);
     }
 }
 

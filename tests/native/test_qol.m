@@ -29,13 +29,18 @@ int main(void) {
         assert(BPPDropdownWidth(0, 950) == 950 * layout.choiceMaxX);
         assert(BPPDropdownWidth(280, 0) == 280);
         assert(BPPDropdownWidth(0, 0) == 0);
-        assert(BPPDropdownRowHeight(56, 86, YES) == 86);
-        assert(BPPDropdownRowHeight(56, 70, YES) == 70);
-        assert(BPPDropdownRowHeight(56, 69, YES) >= 112);
-        assert(BPPDropdownRowHeight(44, 118, NO) == 118);
-        assert(BPPDropdownRowHeight(44, 0, NO) >= 88);
-        assert(BPPDropdownRowHeight(60, 48, NO) >= 120);
-        assert(BPPDropdownRowHeight(60, 120, NO) == 120);
+        assert(BPPDropdownRowHeight(80, 92, 52, YES) == 92);
+        assert(BPPDropdownRowHeight(80, 50, 52, YES) >= 160);
+        assert(BPPDropdownRowHeight(80, 92, 52, NO) >= 160);
+        assert(BPPDropdownRowHeight(80, 40, 24, YES) == 40);
+        assert(BPPDropdownRowHeight(80, 39, 24, YES) >= 160);
+        assert(BPPDropdownRowHeight(56, 86, 56, YES) == 86);
+        assert(BPPDropdownRowHeight(56, 70, 56, YES) == 70);
+        assert(BPPDropdownRowHeight(56, 69, 56, YES) >= 112);
+        assert(BPPDropdownRowHeight(44, 118, 48, NO) == 118);
+        assert(BPPDropdownRowHeight(44, 0, 48, NO) >= 88);
+        assert(BPPDropdownRowHeight(60, 48, 48, NO) >= 120);
+        assert(BPPDropdownRowHeight(60, 120, 48, NO) == 120);
 
         const int scales[] = {100, 80, 67, 50};
         for (int row = 2; row <= 3; row++) {

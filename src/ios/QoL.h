@@ -1,3 +1,4 @@
+#include <math.h>
 #import <Foundation/Foundation.h>
 
 #define BPPNames @"BPPBilingualNames"
@@ -28,8 +29,8 @@ static inline float BPPDropdownWidth(float nativeControl, float sectionWidth) {
     return nativeControl > 0 ? nativeControl : 0;
 }
 
-static inline float BPPDropdownRowHeight(float toggle, float nativeRow, BOOL stacked) {
-    if (stacked && nativeRow >= toggle * 1.25f) return nativeRow;
+static inline float BPPDropdownRowHeight(float toggle, float nativeRow, float controlHeight, BOOL stacked) {
+    if (stacked && nativeRow > 0 && nativeRow >= fmaxf(controlHeight * 1.25f, 40.f)) return nativeRow;
     if (nativeRow >= toggle * 2.f) return nativeRow;
     return toggle * 2.1f;
 }
