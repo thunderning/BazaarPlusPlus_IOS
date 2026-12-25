@@ -305,19 +305,8 @@ static NSDictionary *OpponentSnapshot(GameFrameSnapshot *frame) {
     return row.count ? [row copy] : nil;
 }
 
-static Object *HistoryService(const char *space, const char *name) {
-    ClassInfo *type = FindClass(space, name);
-    if (!type) return NULL;
-    Object *map = UnityStaticFieldObject(FindClass("TheBazaar.AppFramework", "Services"), "_serviceMap");
-    Object *key = map ? unity.type_get_object(unity.class_get_type(type)) : NULL;
-    Object *value = NULL;
-    if (key) Call(Method(unity.object_get_class(map), "TryGetValue", 2), map,
-                  (void *[]){key, &value}, NULL);
-    return UnityIsKind(value, type) ? value : NULL;
-}
-
 static Object *AccountSession(void) {
-    return HistoryService("TheBazaar.Auth", "AccountSessionCoordinator");
+    return UnityService("TheBazaar.Auth", "AccountSessionCoordinator");
 }
 
 static NSNumber *HeroScore(Object *session, NSString *hero) {
@@ -351,16 +340,16 @@ static NSDictionary *RankSnapshot(NSString *hero) {
         NSNumber *division = legendary && !progress ? @0 : UnityBoxedInt(Get(progress, "get_Division"));
         NSNumber *peak = UnityBoxedInt(Get(rating, "get_Score"));
         NSNumber *personal = HeroScore(session, hero);
-        NSNumber *score = personal ?: peak;
-        BOOL rated = score && score.intValue >= 0;
+        NSNumber *score = personal.intValue > 0 ? personal : peak;
+        BOOL rated = score.intValue > 0;
         if (name && [@[@"Bronze",@"Silver",@"Gold",@"Diamond",@"Legendary"] containsObject:name] &&
-            division && division.intValue >= 0 && division.intValue <= 5 && (!legendary || rated)) {
+            division && division.intValue >= 0 && division.intValue <= 5) {
             NSMutableDictionary *result = [@{@"rank":name, @"division":division, @"source":@"sdk"} mutableCopy];
             if (BPPDebugLogIsEnabled()) BPPDebugLog(@"rank",
                 [NSString stringWithFormat:@"source=sdk rank=%@ division=%@ rating=%@ peak=%@ hero=%d",
-                    name, division, rated ? score.stringValue : @"none", peak.stringValue ?: @"none", personal != nil]);
-            if (peak && peak.intValue >= 0) result[@"peakRating"] = peak;
-            if (personal) result[@"heroRating"] = @YES;
+                    name, division, rated ? score.stringValue : @"none", peak.stringValue ?: @"none", personal.intValue > 0]);
+            if (peak.intValue > 0) result[@"peakRating"] = peak;
+            if (personal.intValue > 0) result[@"heroRating"] = @YES;
             if (rated) result[@"rating"] = score;
             return [result copy];
         }
@@ -895,7 +884,7 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
     }
     static BOOL wasSpectating;
     BOOL spectating = UnityIsKind(frame.appState, FindClass("TheBazaar", "StartTournamentSpectateAppState")) ||
-        UnityUnboxBool(Get(HistoryService("Networking", "TournamentSpectatorService"), "get_IsSpectating"));
+        UnityUnboxBool(Get(UnityService("Networking", "TournamentSpectatorService"), "get_IsSpectating"));
     if (spectating != wasSpectating) {
         wasSpectating = spectating;
         BPPDebugLog(@"spectate", spectating ? @"enter" : @"exit");

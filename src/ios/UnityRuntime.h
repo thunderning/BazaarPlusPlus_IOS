@@ -122,3 +122,9 @@ Object *UnityCreateInvokeDelegate(ClassInfo *delegateType, int invokeArity,
 Object *UnityCreateTriggerDelegate(ClassInfo *delegateType, const MethodInfo *trigger,
                                      size_t offsetInsns, const uint32_t *expected,
                                      size_t expectedCount, void *callback, NSString **outError);
+
+Object *UnityService(const char *space, const char *name);
+Object *UnityActiveInstance(ClassInfo *type);
+BOOL UnityDropdownOptions(Object *choice, NSArray<NSString *> *labels);
+Object *UnityReflectedPair(ClassInfo *type, const char *name, bool isStatic);
+Object *UnityInvokePair(Object *method, Object *target, Object *first, Object *second);

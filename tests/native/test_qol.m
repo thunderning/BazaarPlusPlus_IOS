@@ -53,8 +53,8 @@ int main(void) {
         assert(BPPDropdownRowHeight(60, 120, 48, NO) == 120);
 
         const int scales[] = {100, 80, 67, 50};
-        for (int row = 2; row <= 3; row++) {
-            int count = row == 2 ? 4 : 3;
+        for (int row = 2; row <= 4; row++) {
+            int count = row == 2 ? 4 : row == 3 ? 3 : 6;
             for (int i = 0; i < count; i++) {
                 int value = row == 2 ? scales[i] : i;
                 assert(BPPChoiceValue(row, i) == value);
@@ -75,6 +75,10 @@ int main(void) {
         assert(BPPHandleFromNumber(@(handle)) == 0x0000000123456780ULL);
         assert(BPPHandleFromNumber(nil) == 0 && BPPHandleFromNumber(@0) == 0);
         NSUserDefaults *defaults = [QoLTestDefaults new];
+        assert(BPPRankPreference(defaults) == 0 && ![defaults objectForKey:BPPRankDisplayMode]);
+        assert(BPPDropdownGroupHeight(70, 5, 3) == 220);
+        assert([[BPPChoiceOptions(4, @"zh-Hant") lastObject] isEqual:@"戰力爆表"]);
+        assert([[BPPChoiceOptions(4, @"en") firstObject] isEqual:@"Default"]);
         assert(BPPRunSkillPreference(defaults));
         [defaults setBool:NO forKey:EnableRunSkillImpact];
         assert(!BPPRunSkillPreference(defaults));

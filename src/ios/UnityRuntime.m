@@ -712,3 +712,79 @@ Object *UnityCreateTriggerDelegate(ClassInfo *delegateType, const MethodInfo *tr
     memcpy((uint8_t *)delegate + 0x18, &callback, sizeof(callback));
     return delegate;
 }
+
+Object *UnityService(const char *space, const char *name) {
+    ClassInfo *type = FindClass(space, name);
+    if (!type) return NULL;
+    Object *map = UnityStaticFieldObject(FindClass("TheBazaar.AppFramework", "Services"), "_serviceMap");
+    Object *key = map ? unity.type_get_object(unity.class_get_type(type)) : NULL;
+    Object *value = NULL;
+    if (key) Call(Method(unity.object_get_class(map), "TryGetValue", 2), map,
+                  (void *[]){key, &value}, NULL);
+    return UnityIsKind(value, type) ? value : NULL;
+}
+
+Object *UnityActiveInstance(ClassInfo *type) {
+    if (!type) return NULL;
+    ClassInfo *obj = FindClass("UnityEngine", "Object"), *sys = FindClass("System", "Type");
+    const MethodInfo *find = Overload(obj, "FindFirstObjectByType", 1, 0, sys) ?:
+                             Overload(obj, "FindObjectOfType", 1, 0, sys);
+    Object *result = Call(find, NULL, (void *[]){unity.type_get_object(unity.class_get_type(type))}, NULL);
+    return UnityIsKind(result, type) && UnityUnboxBool(Get(result, "get_isActiveAndEnabled")) ? result : NULL;
+}
+
+BOOL UnityDropdownOptions(Object *choice, NSArray<NSString *> *labels) {
+    Object *old = Get(choice, "get_onValueChanged");
+    if (!old) return NO;
+    ClassInfo *type = unity.object_get_class(choice), *eventType = unity.object_get_class(old);
+    Object *event = unity.object_new(eventType);
+    BOOL ok = NO;
+    if (event) Call(Method(eventType, ".ctor", 0), event, NULL, &ok);
+    if (!ok) return NO;
+    UnitySetProperty(choice, "set_onValueChanged", event);
+    if (Get(choice, "get_onValueChanged") != event) return NO;
+
+    Call(Method(type, "ClearOptions", 0), choice, NULL, &ok);
+    if (!ok) return NO;
+    // Resolve the nested OptionData from the concrete List<OptionData> backing array.
+    Object *options = Get(choice, "get_options"), *items = UnityFieldObject(options, "_items");
+    ClassInfo *optionType = items ? unity.class_get_element_class(unity.object_get_class(items)) : NULL;
+    if (!optionType || strcmp(unity.class_get_name(optionType), "OptionData")) return NO;
+    const MethodInfo *add = Method(unity.object_get_class(options), "Add", 1);
+    const MethodInfo *ctor = Method(optionType, ".ctor", 0);
+    const MethodInfo *setText = Method(optionType, "set_text", 1);
+    for (NSString *text in labels) {
+        Object *option = unity.object_new(optionType);
+        if (!option) return NO;
+        Call(ctor, option, NULL, &ok);
+        if (ok) Call(setText, option, (void *[]){unity.string_new(text.UTF8String)}, &ok);
+        if (ok) Call(add, options, (void *[]){option}, &ok);
+        if (!ok) return NO;
+    }
+    return YES;
+}
+
+// Let the managed binder marshal Nullable<T> from a boxed enum or null.
+// This also keeps the boxed BazaarSaleItem out of native generic value argument slots.
+Object *UnityReflectedPair(ClassInfo *type, const char *name, bool isStatic) {
+    if (!type || !Method(type, name, 2)) return NULL;
+    Object *runtimeType = unity.type_get_object(unity.class_get_type(type));
+    int flags = 16 | 32 | (isStatic ? 8 : 4);
+    const MethodInfo *lookup = Overload(FindClass("System", "Type"), "GetMethod", 2, 1,
+                                        FindClass("System.Reflection", "BindingFlags"));
+    return runtimeType ? Call(lookup, runtimeType, (void *[]){unity.string_new(name), &flags}, NULL) : NULL;
+}
+
+Object *UnityInvokePair(Object *method, Object *target, Object *first, Object *second) {
+    ClassInfo *type = FindClass("System", "Object");
+    if (!method || !type) return NULL;
+    Object *args = unity.array_new(type, 2);
+    if (!args) return NULL;
+    const MethodInfo *set = Overload(FindClass("System", "Array"), "SetValue", 2, 1, FindClass("System", "Int32"));
+    BOOL ok = NO;
+    for (int i = 0; i < 2; i++) {
+        Call(set, args, (void *[]){i ? second : first, &i}, &ok);
+        if (!ok) return NULL;
+    }
+    return Call(Method(unity.object_get_class(method), "Invoke", 2), method, (void *[]){target, args}, NULL);
+}
