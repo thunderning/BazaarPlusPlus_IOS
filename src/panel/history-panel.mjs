@@ -915,17 +915,41 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       health.textContent = "本地数据库已连接 · 普通对局可离线查看";
       const sharing = el("div", "history-service-line");
       const label = enabled ? "关闭" : "开启";
+      const policy = "游戏在前台且非对局时后台自动上传 · 不含结算截图";
+      const prompt = state.uploadAvailable
+        ? enabled ? "关闭 BazaarDB 上传？立即取消当前上传，待传包保留在本机。"
+          : "开启 BazaarDB 上传？将发送本机待传及后续对局包，包含玩家账号标识、昵称、对局与回放数据。" + policy + "。"
+        : label + "本机上传偏好？当前不发送对局包，绑定时会提交游戏账号和绑定码。";
       sharing.append(el("h3", "", "BazaarDB 数据共享"), button("上传偏好 · " + (enabled ? "开" : "关"),
-        () => dialog(label + "本机上传偏好？当前不发送对局包，绑定时会提交游戏账号和绑定码。",
-          "确认" + label, { action:"uploadChoice", enabled:!enabled }, () => services(select))));
+        () => dialog(prompt, "确认" + label, { action:"uploadChoice", enabled:!enabled }, () => services(select))));
+      const progress = el("p", "", "数据上传待 V6 封包接入 · 当前不发送对局包 · 未发送 · 待处理 " + queue.pending + " · 失败 " + queue.failed);
+      if (state.uploadAvailable) {
+        const render = q => {
+          const mode = !enabled ? "已关闭" : q.sending ? "已开启 · 上传中" : "已开启";
+          progress.textContent = mode + " · 待传 " + q.pending + " · 已传 " + q.done + " · 失败 " + q.failed + " · " + policy;
+        };
+        render(queue);
+        const refresh = async () => {
+          if (!overlay.isConnected || root.hidden) return;
+          try {
+            const update = await request({action:"services"});
+            if (!overlay.isConnected || root.hidden) return;
+            if (!update.uploadAvailable || enabled !== update.enabled) return services(select);
+            render(update.queue);
+          } catch {
+            progress.textContent = "队列状态读取失败，正在重试…";
+          }
+          if (overlay.isConnected) setTimeout(refresh, 3000);
+        };
+        setTimeout(refresh, 3000);
+      }
       const account = el("div", "history-service-line");
       const hint = el("p", "", "查看状态或解绑请登录 bazaarplusplus.com/account。插件不读取网站会话。");
       account.append(el("h3", "", "BPP 账号"), button("前往官网", async () => {
         try { await request({action:"accountSite"}); }
         catch { hint.textContent = "请手动在浏览器打开 bazaarplusplus.com/account。"; }
       }));
-      body.append(sharing, el("p", "", "数据上传待 V6 封包接入 · 当前不发送对局包 · 未发送 · 待处理 " + queue.pending + " · 失败 " + queue.failed),
-        binding(state), account, hint);
+      body.append(sharing, progress, binding(state), account, hint);
     } catch {
       if (overlay.isConnected) health.replaceChildren(button("本机设置读取失败，点按重试", () => services(select)));
     }

@@ -1,6 +1,7 @@
 #import "BundleOutbox.h"
 #import "BundleV6.h"
 #include <stdio.h>
+#include <unistd.h>
 
 static NSString *const Index = @"outbox.json";
 static const int64_t Day = 86400000;
@@ -41,39 +42,102 @@ NSArray *BPPBundleOutboxEntries(NSString *root) {
     NSData *bytes = [NSData dataWithContentsOfFile:file];
     id rows = bytes ? [NSJSONSerialization JSONObjectWithData:bytes options:0 error:NULL] : nil;
     if (![rows isKindOfClass:NSArray.class]) return nil;
+    NSMutableArray *entries = [NSMutableArray array];
     for (id row in rows) {
         if (![row isKindOfClass:NSDictionary.class] || !ValidID([row objectForKey:@"bundle_id"]) ||
             !BPPBundleV6Identifier([row objectForKey:@"run_id"]) || !State([row objectForKey:@"state"]) ||
             ![[row objectForKey:@"updated_at_ms"] isKindOfClass:NSNumber.class] ||
             ![[row objectForKey:@"bytes"] isKindOfClass:NSNumber.class]) return nil;
+        NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithDictionary:row];
+        for (NSString *key in @[@"attempts",@"next_due_at"]) {
+            id value = [entry objectForKey:key];
+            if (![value isKindOfClass:NSNumber.class] || [value longLongValue] < 0)
+                [entry setObject:@0 forKey:key];
+        }
+        [entries addObject:entry];
     }
-    return rows;
+    return entries;
+}
+
+NSData *BPPBundleOutboxVerifiedData(NSString *root, NSDictionary *row, NSString **digest) {
+    NSString *bid = [row objectForKey:@"bundle_id"];
+    if (!ValidID(bid)) return nil;
+    NSString *path = File(root,bid);
+    NSUInteger size = [[NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL] fileSize];
+    if (!size || size > 8388607 || size != [[row objectForKey:@"bytes"] unsignedIntegerValue]) return nil;
+    NSData *bytes = [NSData dataWithContentsOfFile:path];
+    NSDictionary *info = BPPBundleV6Inspect(bytes,NULL);
+    for (NSString *key in @[@"bytes",@"sha256Hex",@"bundle_id",@"run_id"])
+        if (![[info objectForKey:key] isEqual:[row objectForKey:key]]) return nil;
+    if (digest) *digest = [info objectForKey:@"contentDigest"];
+    return bytes;
 }
 
 NSData *BPPBundleOutboxRead(NSString *root, NSString *bid) {
     if (!ValidID(bid)) return nil;
     for (id row in BPPBundleOutboxEntries(root)) if ([[row objectForKey:@"bundle_id"] isEqual:bid]) {
-        NSData *bytes = [NSData dataWithContentsOfFile:File(root,bid)];
-        NSDictionary *info = BPPBundleV6Inspect(bytes,NULL);
-        return [[info objectForKey:@"sha256Hex"] isEqual:[row objectForKey:@"sha256Hex"]] &&
-            [[info objectForKey:@"bundle_id"] isEqual:bid] &&
-            [[info objectForKey:@"run_id"] isEqual:[row objectForKey:@"run_id"]] ? bytes : nil;
+        return BPPBundleOutboxVerifiedData(root,row,NULL);
     }
     return nil;
 }
 
-BOOL BPPBundleOutboxSetState(NSString *root, NSString *bid, NSString *state) {
+NSDictionary *BPPBundleOutboxSummary(NSString *root) {
+    NSUInteger pending = 0, done = 0, failed = 0;
+    for (NSDictionary *row in BPPBundleOutboxEntries(root)) {
+        NSString *state = [row objectForKey:@"state"];
+        if ([state isEqual:@"pending"]) pending++;
+        else if ([state isEqual:@"sent"]) done++;
+        else failed++;
+    }
+    return @{@"pending":@(pending), @"done":@(done), @"failed":@(failed)};
+}
+
+NSDictionary *BPPBundleOutboxNextDue(NSString *root, int64_t nowSec) {
+    NSDictionary *first = nil;
+    for (NSDictionary *row in BPPBundleOutboxEntries(root)) {
+        if (![[row objectForKey:@"state"] isEqual:@"pending"]) continue;
+        int64_t due = [[row objectForKey:@"next_due_at"] longLongValue];
+        if (due <= nowSec && (!first || due < [[first objectForKey:@"next_due_at"] longLongValue]))
+            first = row;
+    }
+    return first;
+}
+
+static BOOL Update(NSString *root, NSString *bid, NSString *state, int64_t due, NSString *reason) {
     if (!State(state)) return NO;
     NSMutableArray *rows = [BPPBundleOutboxEntries(root) mutableCopy];
     for (NSUInteger i = 0; i < rows.count; i++) {
         NSMutableDictionary *row = [[rows objectAtIndex:i] mutableCopy];
         if (![[row objectForKey:@"bundle_id"] isEqual:bid]) continue;
         [row setObject:state forKey:@"state"];
+        if (due >= 0) {
+            int64_t count = [[row objectForKey:@"attempts"] longLongValue];
+            [row setObject:@(MIN(count, INT32_MAX-1) + 1) forKey:@"attempts"];
+        }
+        [row setObject:@(MAX(due,0)) forKey:@"next_due_at"];
+        [row removeObjectForKey:@"last_error"];
+        if (reason.length) [row setObject:[reason substringToIndex:MIN(reason.length,64u)] forKey:@"last_error"];
         [row setObject:@(Now()) forKey:@"updated_at_ms"];
         [rows replaceObjectAtIndex:i withObject:row];
-        return Save(root,rows);
+        if (!Save(root,rows)) return NO;
+        // A committed receipt survives interruptions during unlink. Clean retries the unlink.
+        if ([state isEqual:@"sent"]) unlink(File(root,bid).fileSystemRepresentation);
+        return YES;
     }
     return NO;
+}
+
+BOOL BPPBundleOutboxSetState(NSString *root, NSString *bid, NSString *state) {
+    return Update(root,bid,state,-1,nil);
+}
+BOOL BPPBundleOutboxMarkSent(NSString *root, NSString *bid) {
+    return Update(root,bid,@"sent",-1,nil);
+}
+BOOL BPPBundleOutboxMarkFailed(NSString *root, NSString *bid, NSString *reason) {
+    return Update(root,bid,@"failed",-1,reason);
+}
+BOOL BPPBundleOutboxRecordRetry(NSString *root, NSString *bid, int64_t due, NSString *reason) {
+    return Update(root,bid,@"pending",MAX(due,0),reason);
 }
 
 BOOL BPPBundleOutboxClean(NSString *root, int64_t now, NSUInteger capacity) {
@@ -87,6 +151,10 @@ BOOL BPPBundleOutboxClean(NSString *root, int64_t now, NSUInteger capacity) {
         NSString *file = File(root,[row objectForKey:@"bundle_id"]);
         BOOL pending = [[row objectForKey:@"state"] isEqual:@"pending"];
         int64_t updated = [[row objectForKey:@"updated_at_ms"] longLongValue];
+        if ([[row objectForKey:@"state"] isEqual:@"sent"]) {
+            if (updated >= now - 7*Day) [keep addObject:row];
+            continue;
+        }
         if (updated <= now - (pending ? 14 : 7)*Day || ![fm fileExistsAtPath:file]) continue;
         total += [[row objectForKey:@"bytes"] unsignedIntegerValue];
         [keep addObject:row];
@@ -95,13 +163,15 @@ BOOL BPPBundleOutboxClean(NSString *root, int64_t now, NSUInteger capacity) {
     for (int pass = 0; pass < 2 && total > capacity; pass++) {
         for (id row in [NSArray arrayWithArray:keep]) {
             if (total <= capacity) break;
+            if ([[row objectForKey:@"state"] isEqual:@"sent"]) continue;
             if (!pass && [[row objectForKey:@"state"] isEqual:@"pending"]) continue;
             total -= [[row objectForKey:@"bytes"] unsignedIntegerValue];
             [keep removeObject:row];
         }
     }
     if (keep.count != rows.count && !Save(root,keep)) return NO;
-    for (id row in keep) [files addObject:[row objectForKey:@"bundle_id"]];
+    for (id row in keep) if (![[row objectForKey:@"state"] isEqual:@"sent"])
+        [files addObject:[row objectForKey:@"bundle_id"]];
     // Reap interrupted writes only after committing the new index.
     for (NSString *name in [fm contentsOfDirectoryAtPath:root error:NULL]) {
         NSString *stem = name.stringByDeletingPathExtension;
@@ -137,6 +207,8 @@ BOOL BPPBundleOutboxPut(NSString *root, NSData *data, NSError **error) {
     }
     NSMutableDictionary *row = [info mutableCopy];
     [row setObject:@"pending" forKey:@"state"];
+    [row setObject:@0 forKey:@"attempts"];
+    [row setObject:@0 forKey:@"next_due_at"];
     [row setObject:@(now) forKey:@"updated_at_ms"];
     [rows addObject:row];
     NSString *file = File(root,bid);

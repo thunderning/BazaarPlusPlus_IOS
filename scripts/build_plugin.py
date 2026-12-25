@@ -43,6 +43,7 @@ OBJC_SOURCES = (
     "History.m",
     "BundleV6.m",
     "BundleOutbox.m",
+    "BundleUploader.m",
     "NativeReplay.m",
     "NativeReplayEngine.m",
     "NativeReplayOverlay.m",

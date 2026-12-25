@@ -185,6 +185,11 @@ int main(void) {
         assert((![offline panel:@{@"action":@"uploadChoice", @"enabled":@"yes"}]));
         NSDictionary *status = [offline panel:@{@"action":@"services"}];
         assert(![[status objectForKey:@"enabled"] boolValue] && ![[status objectForKey:@"available"] boolValue]);
+        assert(![offline uploadChoice] && ![[status objectForKey:@"uploadAvailable"] boolValue]);
+        NSDictionary *liveQueue = @{@"pending":@3,@"done":@2,@"failed":@1,@"sending":@(YES)};
+        status = [offline panel:@{@"action":@"services"} uploadQueue:liveQueue];
+        assert([[status objectForKey:@"available"] boolValue] && [[status objectForKey:@"uploadAvailable"] boolValue]);
+        assert([[status objectForKey:@"queue"] isEqual:liveQueue]);
         assert(([offline panel:@{@"action":@"uploadChoice", @"enabled":@(YES)}]));
         offline = [[BPPHistoryServices alloc] initWithVault:nil path:path];
         assert([[[offline panel:@{@"action":@"services"}] objectForKey:@"enabled"] boolValue]);

@@ -216,7 +216,10 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
     else if (data) [NSFileManager.defaultManager removeItemAtPath:_path error:NULL];
 }
 - (BOOL)canLink {
-    return !_vault && _session && [[NSString stringWithContentsOfFile:[_path stringByAppendingString:@".choice"]
+    return !_vault && _session && [self uploadChoice];
+}
+- (BOOL)uploadChoice {
+    return [[NSString stringWithContentsOfFile:[_path stringByAppendingString:@".choice"]
         encoding:NSUTF8StringEncoding error:NULL] isEqual:@"1"];
 }
 - (BOOL)markBazaarDbLinked {
@@ -255,9 +258,11 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
     if (status == 429 || (status >= 500 && status < 600)) return @"server_error";
     return @"offline";
 }
-// A preference is not consent to transmit. V6 has no native authorization
-// provider here. Do not arm the queue from a WebKit request or a saved choice.
 - (NSDictionary *)panel:(NSDictionary *)request {
+    return [self panel:request uploadQueue:nil];
+}
+// Only the native history owner can supply the live V6 queue.
+- (NSDictionary *)panel:(NSDictionary *)request uploadQueue:(NSDictionary *)queue {
     id action = [request objectForKey:@"action"];
     if ([action isEqual:@"ghosts"]) {
         NSNumber *offset = [request objectForKey:@"offset"];
@@ -280,9 +285,9 @@ static BOOL ValidState(NSDictionary *state, NSString *scope) {
     } else if ([action isEqual:@"bazaarDbMarkLinked"]) {
         if (![self markBazaarDbLinked]) return nil;
     } else if (![action isEqual:@"services"]) return nil;
-    NSString *saved = [NSString stringWithContentsOfFile:choice encoding:NSUTF8StringEncoding error:NULL];
-    return @{@"enabled":@([saved isEqual:@"1"]), @"available":@(NO), @"queue":[self uploadStatus],
-        @"uploadAvailable":@(NO), @"signedIn":@(_session != nil), @"bazaarDbLinked":@(_linked),
+    if (_vault) queue = nil;
+    return @{@"enabled":@([self uploadChoice]), @"available":@(queue != nil), @"queue":queue ?: [self uploadStatus],
+        @"uploadAvailable":@(queue != nil), @"signedIn":@(_session != nil), @"bazaarDbLinked":@(_linked),
         @"bazaarDbLinking":@(_link != nil)};
 }
 - (BOOL)hasSession { return _session != nil; }
