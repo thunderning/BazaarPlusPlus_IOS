@@ -1,3 +1,4 @@
+#include <math.h>
 #import <Foundation/Foundation.h>
 
 #define BPPNames @"BPPBilingualNames"
@@ -14,6 +15,56 @@ BOOL BPPFramesPreference(NSUserDefaults *defaults);
 static inline int ScalePercent(NSInteger n) {
     return n == 80 || n == 67 || n == 50 ? (int)n : 100;
 }
+typedef struct {
+    float labelMinY, labelMaxY, choiceMinX, choiceMaxX, choiceMinY, choiceMaxY;
+} BPPDropdownRowLayout;
+
+static inline BPPDropdownRowLayout BPPDropdownLayout(void) {
+    return (BPPDropdownRowLayout){.64f, 1, 0, .40f, 0, .58f};
+}
+
+static inline float BPPDropdownWidth(float nativeControl, float sectionWidth) {
+    if (nativeControl > 0 && sectionWidth > 0 && nativeControl <= sectionWidth * .60f) return nativeControl;
+    if (sectionWidth > 0) return sectionWidth * BPPDropdownLayout().choiceMaxX;
+    return nativeControl > 0 ? nativeControl : 0;
+}
+
+static inline float BPPDropdownGroupHeight(float rowHeight, float spacing, NSUInteger count) {
+    if (count == 0 || rowHeight <= 0) return 0;
+    float gap = spacing > 0 ? spacing : 0;
+    return rowHeight * (float)count + gap * (float)(count - 1);
+}
+
+static inline float BPPDropdownRowHeight(float toggle, float nativeRow, float controlHeight, BOOL stacked) {
+    if (stacked && controlHeight > 0 && nativeRow >= fmaxf(controlHeight * 1.25f, 40.f)) return nativeRow;
+    if (nativeRow >= toggle * 2.f) return nativeRow;
+    return toggle * 2.1f;
+}
+
+static inline int BPPChoiceValue(int row, int index) {
+    static const int scales[] = {100, 80, 67, 50};
+    if (row == 2 && index >= 0 && index < 4) return scales[index];
+    if (row == 3 && index >= 0 && index < 3) return index;
+    return -1;
+}
+
+static inline int BPPChoiceIndex(int row, NSInteger value) {
+    for (int i = 0; i < 4; ++i)
+        if (value >= 0 && BPPChoiceValue(row, i) == value) return i;
+    return 0;
+}
+
+static inline NSArray<NSString *> *BPPChoiceOptions(int row, NSString *language) {
+    if (row == 2) return @[@"100%", @"80%", @"67%", @"50%"];
+    if (row != 3) return @[];
+    NSString *lang = language.lowercaseString;
+    if ([lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"])
+        return @[@"智能（擋住就換左側）", @"右側（原版）", @"始終左側"];
+    if (!lang.length || [lang hasPrefix:@"zh"])
+        return @[@"智能（挡住就换左侧）", @"右侧（原版）", @"始终左侧"];
+    return @[@"Auto (left when covering)", @"Right (native)", @"Always left"];
+}
+
 static inline int NextScale(NSInteger n) {
     switch (ScalePercent(n)) {
         case 100: return 80;

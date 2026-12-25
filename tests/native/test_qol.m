@@ -18,6 +18,56 @@
 
 int main(void) {
     @autoreleasepool {
+        BPPDropdownRowLayout layout = BPPDropdownLayout();
+        assert(layout.choiceMinX == 0 && layout.choiceMaxX >= .34f && layout.choiceMaxX <= .42f);
+        assert(layout.choiceMinY == 0 && layout.choiceMaxY > 0);
+        assert(layout.choiceMaxY < layout.labelMinY && layout.labelMinY < layout.labelMaxY);
+        assert(layout.labelMaxY == 1);
+        assert(BPPDropdownWidth(280, 950) == 280);
+        assert(BPPDropdownWidth(570, 950) == 570);
+        assert(BPPDropdownWidth(900, 950) == 950 * layout.choiceMaxX);
+        assert(BPPDropdownWidth(0, 950) == 950 * layout.choiceMaxX);
+        assert(BPPDropdownWidth(280, 0) == 280);
+        assert(BPPDropdownWidth(0, 0) == 0);
+        assert(BPPDropdownGroupHeight(92, 0, 2) == 184);
+        assert(BPPDropdownGroupHeight(92, 12, 2) == 196);
+        assert(BPPDropdownGroupHeight(92, -5, 2) == 184);
+        assert(BPPDropdownGroupHeight(92, 12, 1) == 92);
+        assert(BPPDropdownGroupHeight(92, 12, 0) == 0);
+        assert(BPPDropdownGroupHeight(0, 12, 2) == 0);
+        assert(BPPDropdownRowHeight(80, 92, 52, YES) == 92);
+        assert(BPPDropdownRowHeight(80, 50, 52, YES) >= 160);
+        assert(BPPDropdownRowHeight(80, 92, 52, NO) >= 160);
+        assert(BPPDropdownRowHeight(80, 40, 0, YES) >= 160);
+        assert(BPPDropdownRowHeight(80, 40, 24, YES) == 40);
+        assert(BPPDropdownRowHeight(80, 39, 24, YES) >= 160);
+        assert(BPPDropdownRowHeight(56, 86, 56, YES) == 86);
+        assert(BPPDropdownRowHeight(56, 70, 56, YES) == 70);
+        assert(BPPDropdownRowHeight(56, 69, 56, YES) >= 112);
+        assert(BPPDropdownRowHeight(44, 118, 48, NO) == 118);
+        assert(BPPDropdownRowHeight(44, 0, 48, NO) >= 88);
+        assert(BPPDropdownRowHeight(60, 48, 48, NO) >= 120);
+        assert(BPPDropdownRowHeight(60, 120, 48, NO) == 120);
+
+        const int scales[] = {100, 80, 67, 50};
+        for (int row = 2; row <= 3; row++) {
+            int count = row == 2 ? 4 : 3;
+            for (int i = 0; i < count; i++) {
+                int value = row == 2 ? scales[i] : i;
+                assert(BPPChoiceValue(row, i) == value);
+                assert(BPPChoiceIndex(row, value) == i);
+            }
+            assert(BPPChoiceValue(row, -1) == -1 && BPPChoiceValue(row, count) == -1);
+            assert(BPPChoiceIndex(row, -1) == 0 && BPPChoiceIndex(row, 999) == 0);
+            for (NSString *lang in @[@"zh-Hans", @"zh-Hant", @"en"]) {
+                NSArray *options = BPPChoiceOptions(row, lang);
+                assert(options.count == (NSUInteger)count);
+                for (NSString *opt in options) assert(![opt containsString:@"?"]);
+            }
+        }
+        assert([[BPPChoiceOptions(3, @"zh-Hant") lastObject] isEqual:@"始終左側"]);
+        assert([[BPPChoiceOptions(3, @"zh-Hans") lastObject] isEqual:@"始终左侧"]);
+        assert([[BPPChoiceOptions(3, @"en") lastObject] isEqual:@"Always left"]);
         uintptr_t handle = 0x0000000123456780ULL;
         assert(BPPHandleFromNumber(@(handle)) == 0x0000000123456780ULL);
         assert(BPPHandleFromNumber(nil) == 0 && BPPHandleFromNumber(@0) == 0);

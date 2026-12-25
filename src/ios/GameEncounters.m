@@ -1362,10 +1362,14 @@ static float SettingsScrollTarget(Object *scroll, Object *section) {
     return fminf(1, fmaxf(0, 1 - offset / extent));
 }
 
-static void SettingsLabels(Object *root, NSString *text) {
+static void StripSettingsLocalization(Object *root) {
     ClassInfo *localizable = FindClass("TheBazaar.UIScripts", "LocalizableTextComponent") ?:
         FindClass("TheBazaar.Utilities", "LocalizableTextComponent") ?: FindClass("", "LocalizableTextComponent");
     for (NSValue *entry in UnityComponentsInChildren(root, localizable)) UnityDestroyImmediate(entry.pointerValue);
+}
+
+static void SettingsLabels(Object *root, NSString *text) {
+    StripSettingsLocalization(root);
     for (NSValue *entry in UnityComponentsInChildren(root, FindClass("TMPro", "TextMeshProUGUI"))) {
         Object *label = entry.pointerValue;
         SetProperty(label, "set_text", unity.string_new(text.UTF8String));
@@ -1398,24 +1402,132 @@ static float SettingsFloat(Object *target, const char *getter) {
     return value;
 }
 
-static float SettingsLayout(Object *donor, Object *donorSection, Object *section, Object **rows, size_t count) {
+static float SettingsNaturalHeight(Object *rect) {
+    float h = SettingsHeight(rect);
+    if (isfinite(h) && h > 0) return h;
+    Object *delta = Get(rect, "get_sizeDelta");
+    Object *element = SettingsComponent(rect, "LayoutElement", NO);
+    h = delta ? ((const float *)unity.object_unbox(delta))[1] : 0;
+    h = fmaxf(h, SettingsFloat(element, "get_minHeight"));
+    h = fmaxf(h, SettingsFloat(element, "get_preferredHeight"));
+    return isfinite(h) ? h : 0;
+}
+
+static float SettingsWidth(Object *target) {
+    Object *rect = Get(target, "get_rect");
+    return rect ? ((const float *)unity.object_unbox(rect))[2] : 0;
+}
+
+static float SettingsNaturalWidth(Object *rect) {
+    float width = SettingsWidth(rect);
+    if (width > 0) return width;
+    Object *delta = Get(rect, "get_sizeDelta");
+    Object *element = SettingsComponent(rect, "LayoutElement", NO);
+    width = delta ? ((const float *)unity.object_unbox(delta))[0] : 0;
+    width = fmaxf(width, SettingsFloat(element, "get_preferredWidth"));
+    return fmaxf(width, SettingsFloat(element, "get_minWidth"));
+}
+
+typedef struct {
+    float row, control, title;
+    float controlWidth, sectionWidth;
+    BOOL stacked;
+} ChoiceGeometry;
+
+static BOOL SetLayoutValue(Object *target, const char *setter, void *value) {
+    BOOL ok = NO;
+    Call(Method(unity.object_get_class(target), setter, 1), target, (void *[]){value}, &ok);
+    return ok;
+}
+
+static BOOL CopyVerticalLayout(Object *source, Object *target) {
+    if (!source || !target) return NO;
+    static const char *const properties[][2] = {
+        {"get_spacing", "set_spacing"},
+        {"get_childControlHeight", "set_childControlHeight"},
+        {"get_childForceExpandHeight", "set_childForceExpandHeight"},
+        {"get_childScaleHeight", "set_childScaleHeight"},
+        {"get_childControlWidth", "set_childControlWidth"},
+        {"get_childForceExpandWidth", "set_childForceExpandWidth"}
+    };
+    BOOL copied = YES;
+    for (size_t i = 0; i < sizeof(properties) / sizeof(properties[0]); i++) {
+        Object *value = Get(source, properties[i][0]);
+        if (!value || !SetLayoutValue(target, properties[i][1], unity.object_unbox(value))) copied = NO;
+    }
+    return copied;
+}
+
+static BOOL SetSettingsParent(Object *rect, Object *parent) {
+    bool keepWorld = false;
+    Call(Method(FindClass("UnityEngine", "Transform"), "SetParent", 2), rect,
+        (void *[]){parent, &keepWorld}, NULL);
+    return Get(rect, "get_parent") == parent;
+}
+
+static void GroupDropdownRows(Object *section, Object *choiceGroup, Object **rows, size_t count,
+                              float width, float height) {
+    ClassInfo *type = FindClass("UnityEngine", "GameObject");
+    ClassInfo *rectType = FindClass("UnityEngine", "RectTransform");
+    if (!type || !rectType || count < 2 || height <= 0) return;
+    int indices[count];
+    for (size_t i = 0; i < count; i++) {
+        NSNumber *index = BoxedInteger(Get(rows[i], "GetSiblingIndex"));
+        if (!index || index.intValue < 0) return;
+        indices[i] = index.intValue;
+    }
+    int firstIndex = indices[0];
+    const MethodInfo *ctor = Overload(type, ".ctor", 1, 0, FindClass("System", "String"));
+    const MethodInfo *add = Overload(type, "AddComponent", 1, 0, FindClass("System", "Type"));
+    Object *key = unity.type_get_object(unity.class_get_type(rectType));
+    if (!ctor || !add || !key) return;
+    Object *go = unity.object_new(type);
+    if (!go) return;
+    BOOL ok = NO;
+    Call(ctor, go, (void *[]){unity.string_new("BPPDropdownGroup")}, &ok);
+    Object *container = ok ? Call(add, go, (void *[]){key}, NULL) : NULL;
+    if (!container || Get(go, "get_transform") != container) goto failed;
+
+    Object *group = SettingsComponent(container, "VerticalLayoutGroup", YES);
+    Object *layout = SettingsComponent(container, "LayoutElement", YES);
+    if (!layout || !CopyVerticalLayout(choiceGroup, group) ||
+        !SetLayoutValue(container, "set_anchorMin", (float[]){0, 1}) ||
+        !SetLayoutValue(container, "set_anchorMax", (float[]){1, 1}) ||
+        !SetLayoutValue(container, "set_pivot", (float[]){.5f, 1}) ||
+        !SetLayoutValue(container, "set_localScale", (float[]){1, 1, 1}) ||
+        !SetLayoutValue(container, "set_sizeDelta", (float[]){width > 0 ? width : 0, height}) ||
+        !SetLayoutValue(layout, "set_minHeight", &height) ||
+        !SetLayoutValue(layout, "set_preferredHeight", &height)) goto failed;
+    if (!SetSettingsParent(container, section) ||
+        !SetLayoutValue(container, "SetSiblingIndex", &firstIndex)) goto failed;
+
+    for (size_t i = 0; i < count; i++) {
+        if (SetSettingsParent(rows[i], container)) continue;
+        BOOL restored = YES;
+        for (size_t j = 0; j < i; j++) {
+            if (!SetSettingsParent(rows[j], section)) restored = NO;
+        }
+        if (!restored) return; // Never destroy a row still inside the container.
+        // Remove the temporary sibling before restoring the original indices.
+        UnityDestroyImmediate(go);
+        for (size_t j = 0; j < i; j++) SetProperty(rows[j], "SetSiblingIndex", &indices[j]);
+        return;
+    }
+    return;
+
+failed:
+    UnityDestroyImmediate(go);
+}
+
+static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceDonor, Object *choiceSection,
+                            Object *section, Object **rows, size_t count, ChoiceGeometry geometry) {
     Object *source = SettingsComponent(Get(donor, "get_parent"), "VerticalLayoutGroup", NO) ?:
         SettingsComponent(donorSection, "VerticalLayoutGroup", NO);
     Object *group = SettingsComponent(section, "VerticalLayoutGroup", NO);
-    if (source && group) {
-        static const char *const properties[][2] = {
-            {"get_spacing", "set_spacing"},
-            {"get_childControlHeight", "set_childControlHeight"},
-            {"get_childForceExpandHeight", "set_childForceExpandHeight"},
-            {"get_childScaleHeight", "set_childScaleHeight"},
-            {"get_childControlWidth", "set_childControlWidth"},
-            {"get_childForceExpandWidth", "set_childForceExpandWidth"}
-        };
-        for (size_t i = 0; i < sizeof(properties) / sizeof(properties[0]); i++) {
-            Object *value = Get(source, properties[i][0]);
-            if (value) SetProperty(group, properties[i][1], unity.object_unbox(value));
-        }
-    }
+    CopyVerticalLayout(source, group);
+    Object *choiceGroup =
+        (choiceDonor ? SettingsComponent(Get(choiceDonor, "get_parent"), "VerticalLayoutGroup", NO) : NULL) ?:
+        (choiceSection ? SettingsComponent(choiceSection, "VerticalLayoutGroup", NO) : NULL);
     Object *delta = Get(donor, "get_sizeDelta");
     float donorH = SettingsHeight(donor);
     float height = fmaxf(donorH, delta ? ((const float *)unity.object_unbox(delta))[1] : 0);
@@ -1423,17 +1535,37 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
     Object *element = SettingsComponent(donor, "LayoutElement", NO);
     float minimum = fmaxf(height, SettingsFloat(element, "get_minHeight"));
     float preferred = fmaxf(minimum, SettingsFloat(element, "get_preferredHeight"));
+    float choiceHeight = BPPDropdownRowHeight(height, geometry.row, geometry.control, geometry.stacked);
+    if (!geometry.stacked || geometry.control <= 0 || geometry.row < fmaxf(geometry.control * 1.25f, 40.f)) {
+        choiceHeight = fmaxf(choiceHeight, geometry.control + geometry.title + 14.f);
+        choiceHeight = fmaxf(choiceHeight, geometry.control / BPPDropdownLayout().choiceMaxY);
+    }
+    Object *dropdownRows[count];
+    size_t dropdownCount = 0;
     BOOL controlsHeight = BoxedTrue(Get(group, "get_childControlHeight"));
     for (size_t i = 0; i < count; i++) {
+        BOOL dropdown = UnityComponentsInChildren(rows[i], FindClass("TMPro", "TMP_Dropdown")).count > 0;
+        if (dropdown) dropdownRows[dropdownCount++] = rows[i];
+        float rowMin = dropdown ? choiceHeight : minimum;
+        float rowPreferred = dropdown ? choiceHeight : preferred;
         Object *size = Get(rows[i], "get_sizeDelta");
         if (size) {
-            float dimensions[] = {((const float *)unity.object_unbox(size))[0], minimum};
+            float dimensions[] = {((const float *)unity.object_unbox(size))[0], rowMin};
             SetProperty(rows[i], "set_sizeDelta", dimensions);
         }
         Object *layout = SettingsComponent(rows[i], "LayoutElement", NO);
         if (!layout && controlsHeight) layout = SettingsComponent(rows[i], "LayoutElement", YES);
-        SetProperty(layout, "set_minHeight", &minimum);
-        SetProperty(layout, "set_preferredHeight", &preferred);
+        SetProperty(layout, "set_minHeight", &rowMin);
+        SetProperty(layout, "set_preferredHeight", &rowPreferred);
+    }
+    if (dropdownCount >= 2 && group && choiceGroup) {
+        float choiceSpacing = SettingsFloat(choiceGroup, "get_spacing");
+        float currentSpacing = SettingsFloat(group, "get_spacing");
+        if (choiceSpacing >= 0 && choiceSpacing < currentSpacing) {
+            float groupHeight = BPPDropdownGroupHeight(choiceHeight, choiceSpacing, dropdownCount);
+            float width = fmaxf(SettingsWidth(section), SettingsNaturalWidth(dropdownRows[0]));
+            GroupDropdownRows(section, choiceGroup, dropdownRows, dropdownCount, width, groupHeight);
+        }
     }
     return donorH;
 }
@@ -1442,21 +1574,283 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *section
 - (void)updateWithSnapshot:(GameFrameSnapshot *)snapshot coordinator:(GameFrameCoordinator *)coordinator;
 @end
 
-static NSString *ExtraLabel(int index) {
+static int ChoiceIndex(int row) {
+    return BPPChoiceIndex(row, row == 2 ? [NSUserDefaults.standardUserDefaults integerForKey:BPPScale] :
+        (NSInteger)BPPTooltipPreset());
+}
+
+static NSString *ExtraLabel(int index, BOOL dropdown) {
     NSString *lang = PreviewLanguage().lowercaseString;
-    if (index == 3) {
-        NSArray *choices = [lang hasPrefix:@"zh-t"] ?
-            @[@"卡牌資訊位置：", @"智能（擋住就換左側）", @"右側（原版）", @"始終左側"] :
-            !lang.length || [lang hasPrefix:@"zh"] ?
-            @[@"卡牌信息位置：", @"智能（挡住就换左侧）", @"右侧（原版）", @"始终左侧"] :
-            @[@"Card info position: ", @"Auto (left when covering)", @"Right (native)", @"Always left"];
-        return [choices[0] stringByAppendingString:choices[1 + BPPTooltipPreset()]];
+    BOOL traditional = [lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"];
+    BOOL chinese = !lang.length || [lang hasPrefix:@"zh"];
+    NSArray *labels = traditional ? @[@"雙語物品名", @"幀率優先", @"渲染比例", @"卡牌資訊位置"] :
+        chinese ? @[@"双语物品名", @"帧率优先", @"渲染比例", @"卡牌信息位置"] :
+        @[@"Bilingual item names", @"Frame rate priority", @"Render scale", @"Card info position"];
+    if (index < 2 || dropdown) return labels[index];
+    return [NSString stringWithFormat:@"%@%@%@", labels[index], chinese ? @"：" : @": ",
+        BPPChoiceOptions(index, lang)[ChoiceIndex(index)]];
+}
+
+static Object *ChoiceDonor(Object *content, ChoiceGeometry *geometry) {
+    ClassInfo *type = FindClass("TMPro", "TMP_Dropdown");
+    if (!type) return NULL;
+    NSArray *candidates = UnityComponentsInChildren(content, type);
+    Object *mobile = SettingsFindTransform(content, "Sec_Mobile");
+    Object *best = NULL;
+    float bestScore = -1;
+    Object *fallback = NULL, *standalone = NULL;
+    for (NSValue *entry in candidates) {
+        Object *choice = entry.pointerValue;
+        if (!BoxedTrue(Get(Get(choice, "get_gameObject"), "get_activeInHierarchy")) ||
+            !Get(choice, "get_itemText") || !Get(choice, "get_captionText")) continue;
+        Object *root = Get(choice, "get_transform"), *section = SettingsChildOf(content, root);
+        if (!section || root == section) continue;
+        Object *template = Get(choice, "get_template"), *caption = Get(choice, "get_captionText");
+        if (!template || !SettingsChildOf(root, template)) continue;
+        Object *choiceTransform = root;
+        if (!standalone) standalone = choiceTransform;
+        // Stop before climbing into a group of unrelated settings.
+        ClassInfo *selectable = FindClass("UnityEngine.UI", "Selectable");
+        NSUInteger controls = UnityComponentsInChildren(root, selectable).count;
+        for (root = Get(root, "get_parent"); root && root != section; root = Get(root, "get_parent")) {
+            if (UnityComponentsInChildren(root, selectable).count != controls ||
+                UnityComponentsInChildren(root, type).count != 1) break;
+            if (!fallback) fallback = root;
+            BOOL found = NO;
+            for (NSValue *label in UnityComponentsInChildren(root, FindClass("TMPro", "TMP_Text"))) {
+                Object *transform = Get(label.pointerValue, "get_transform");
+                if (transform == choiceTransform || SettingsChildOf(choiceTransform, transform) ||
+                    label.pointerValue == caption || !BoxedTrue(Get(Get(transform, "get_gameObject"), "get_activeInHierarchy"))) continue;
+                Object *top = SettingsChildOf(root, transform), *bottom = SettingsChildOf(root, choiceTransform);
+                if (!top || top == bottom) continue;
+                Object *a = Get(top, "get_localPosition"), *b = Get(bottom, "get_localPosition");
+                BOOL stacked = section == mobile || SettingsComponent(root, "VerticalLayoutGroup", NO) ||
+                    (a && b && ((float *)unity.object_unbox(a))[1] > ((float *)unity.object_unbox(b))[1] + 1.f);
+                float width = SettingsWidth(root), controlWidth = SettingsNaturalWidth(choiceTransform);
+                float ratio = width > 0 && controlWidth > 0 ? controlWidth / width : 1;
+                float score = (section == mobile ? 4 : 0) + (stacked ? 2 : 0) + 1 - fminf(1, ratio);
+                if (score > bestScore) {
+                    best = root;
+                    bestScore = score;
+                    float sectionWidth = SettingsWidth(section);
+                    *geometry = (ChoiceGeometry){SettingsNaturalHeight(root), SettingsNaturalHeight(choiceTransform),
+                        SettingsNaturalHeight(transform), controlWidth,
+                        sectionWidth > 0 ? sectionWidth : SettingsWidth(content), stacked};
+                }
+                found = YES;
+                break;
+            }
+            if (found) break;
+        }
     }
-    NSArray *labels = [lang hasPrefix:@"zh-t"] ? @[@"雙語物品名", @"幀率優先", @"渲染比例："] :
-        !lang.length || [lang hasPrefix:@"zh"] ? @[@"双语物品名", @"帧率优先", @"渲染比例："] :
-        @[@"Bilingual item names", @"Frame rate priority", @"Render scale: "];
-    return index == 2 ? [labels[index] stringByAppendingFormat:@"%d%%",
-        ScalePercent([NSUserDefaults.standardUserDefaults integerForKey:BPPScale])] : labels[index];
+    if (best) return best;
+    Object *row = fallback ?: standalone;
+    Object *control = [UnityComponentsInChildren(row, type) firstObject].pointerValue;
+    if (row) {
+        Object *rect = Get(control, "get_transform");
+        float sectionWidth = SettingsWidth(SettingsChildOf(content, row));
+        *geometry = (ChoiceGeometry){SettingsNaturalHeight(row), SettingsNaturalHeight(rect), 0,
+            SettingsNaturalWidth(rect), sectionWidth > 0 ? sectionWidth : SettingsWidth(content), NO};
+    }
+    return row;
+}
+
+static Object *CloneChoiceRow(Object *donor, Object *toggleRow, Object *section) {
+    if (!donor) return NULL;
+    Object *choice = [UnityComponentsInChildren(donor, FindClass("TMPro", "TMP_Dropdown")) firstObject].pointerValue;
+    if (Get(choice, "get_transform") != donor) return UnityCloneInactiveTransform(donor, section);
+
+    // A standalone dropdown needs a separate row for its title and anchors.
+    Object *root = UnityCloneInactiveTransform(toggleRow, section);
+    if (!root) return NULL;
+    for (NSValue *entry in UnityComponentsInChildren(root, FindClass("UnityEngine.UI", "Toggle")))
+        UnityDestroyImmediate(entry.pointerValue);
+    if (UnityCloneInactiveTransform(donor, root)) return root;
+    UnityDestroyImmediate(Get(root, "get_gameObject"));
+    return NULL;
+}
+
+static BOOL SelectChoice(Object *choice, int index) {
+    BOOL ok = NO;
+    ClassInfo *type = unity.object_get_class(choice);
+    Call(Method(type, "SetValueWithoutNotify", 1), choice, (void *[]){&index}, &ok);
+    if (ok) Call(Method(type, "RefreshShownValue", 0), choice, NULL, &ok);
+    return ok;
+}
+
+static Object *ChoiceTitle(Object *root, Object *choiceTransform) {
+    ClassInfo *text = FindClass("TMPro", "TMP_Text");
+    for (NSValue *entry in UnityComponentsInChildren(root, text)) {
+        Object *transform = Get(entry.pointerValue, "get_transform");
+        if (transform == choiceTransform || SettingsChildOf(choiceTransform, transform)) continue;
+        if (SettingsChildOf(root, transform) && !SettingsChildOf(transform, choiceTransform) &&
+            BoxedTrue(Get(Get(transform, "get_gameObject"), "get_activeSelf"))) return entry.pointerValue;
+    }
+    return NULL;
+}
+
+static BOOL PositionStackedControl(Object *root, Object *rect, BOOL title) {
+    bool keepWorld = false, active = true;
+    if (Get(rect, "get_parent") != root) {
+        Call(Method(FindClass("UnityEngine", "Transform"), "SetParent", 2), rect,
+            (void *[]){root, &keepWorld}, NULL);
+        if (Get(rect, "get_parent") != root) return NO;
+    }
+    BPPDropdownRowLayout r = BPPDropdownLayout();
+    SetProperty(rect, "set_pivot", (float[]){title ? 0 : .5f, .5f});
+    SetProperty(rect, "set_anchorMin", (float[]){title ? 0 : r.choiceMinX, title ? r.labelMinY : r.choiceMinY});
+    SetProperty(rect, "set_anchorMax", (float[]){title ? 1 : r.choiceMaxX, title ? r.labelMaxY : r.choiceMaxY});
+    SetProperty(rect, "set_offsetMin", (float[]){0, 0});
+    SetProperty(rect, "set_offsetMax", (float[]){0, 0});
+    SetProperty(Get(rect, "get_gameObject"), "SetActive", &active);
+    return YES;
+}
+
+// Restrict only X. Keep the native vertical anchors, offsets and template intact.
+static void PreserveChoiceWidth(Object *rect, float targetWidth) {
+    if (targetWidth <= 0) return;
+    Object *parent = Get(rect, "get_parent");
+    Object *group = SettingsComponent(parent, "VerticalLayoutGroup", NO);
+    if (group) {
+        bool off = false;
+        SetProperty(group, "set_childForceExpandWidth", &off);
+        float zero = 0;
+        Object *layout = SettingsComponent(rect, "LayoutElement", NO) ?: SettingsComponent(rect, "LayoutElement", YES);
+        SetProperty(layout, "set_minWidth", &targetWidth);
+        SetProperty(layout, "set_preferredWidth", &targetWidth);
+        SetProperty(layout, "set_flexibleWidth", &zero);
+        if (!BoxedTrue(Get(group, "get_childControlWidth"))) {
+            Object *size = Get(rect, "get_sizeDelta");
+            if (size) SetProperty(rect, "set_sizeDelta", (float[]){targetWidth, ((float *)unity.object_unbox(size))[1]});
+        }
+        return;
+    }
+    Object *min = Get(rect, "get_anchorMin"), *max = Get(rect, "get_anchorMax");
+    Object *size = Get(rect, "get_sizeDelta");
+    if (!min || !max || !size) return;
+    const float *a = unity.object_unbox(min), *b = unity.object_unbox(max), *delta = unity.object_unbox(size);
+    if (fabsf(b[0] - a[0]) < .01f) {
+        if (delta[0] > targetWidth + 4.f || delta[0] <= 1.f)
+            SetProperty(rect, "set_sizeDelta", (float[]){targetWidth, delta[1]});
+        return;
+    }
+    if (b[0] <= a[0] + .01f) return;
+    Object *offset = Get(rect, "get_offsetMin"), *pivot = Get(rect, "get_pivot");
+    Object *position = Get(rect, "get_anchoredPosition");
+    if (!offset || !pivot || !position) return;
+    float left = ((float *)unity.object_unbox(offset))[0];
+    SetProperty(rect, "set_anchorMin", (float[]){0, a[1]});
+    SetProperty(rect, "set_anchorMax", (float[]){0, b[1]});
+    SetProperty(rect, "set_pivot", (float[]){0, ((float *)unity.object_unbox(pivot))[1]});
+    SetProperty(rect, "set_anchoredPosition", (float[]){left, ((float *)unity.object_unbox(position))[1]});
+    SetProperty(rect, "set_sizeDelta", (float[]){targetWidth, delta[1]});
+}
+
+static void FitChoiceText(Object *text) {
+    bool off = false;
+    SetProperty(text, "set_enableWordWrapping", &off);
+    Object *ellipsis = UnityNamedEnum(FindClass("TMPro", "TextOverflowModes"), "Ellipsis");
+    if (ellipsis) SetProperty(text, "set_overflowMode", unity.object_unbox(ellipsis));
+    float fontSize = SettingsFloat(text, "get_fontSize");
+    if (fontSize > 10.f) {
+        bool on = true;
+        float minimum = fontSize * .72f;
+        SetProperty(text, "set_enableAutoSizing", &on);
+        SetProperty(text, "set_fontSizeMax", &fontSize);
+        SetProperty(text, "set_fontSizeMin", &minimum);
+    }
+}
+
+static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int index, ChoiceGeometry geometry) {
+    Object *choice = [UnityComponentsInChildren(root, FindClass("TMPro", "TMP_Dropdown")) firstObject].pointerValue;
+    Object *caption = Get(choice, "get_captionText"), *item = Get(choice, "get_itemText");
+    Object *template = Get(choice, "get_template"), *old = Get(choice, "get_onValueChanged");
+    if (!caption || !item || !template || !old || !SettingsChildOf(root, template) ||
+        !SettingsChildOf(root, Get(caption, "get_transform")) ||
+        !SettingsChildOf(template, Get(item, "get_transform"))) return NULL;
+    ClassInfo *type = unity.object_get_class(choice), *eventType = unity.object_get_class(old);
+    Object *event = unity.object_new(eventType);
+    BOOL ok = NO;
+    if (event) Call(Method(eventType, ".ctor", 0), event, NULL, &ok);
+    if (!ok) return NULL;
+    SetProperty(choice, "set_onValueChanged", event);
+    if (Get(choice, "get_onValueChanged") != event) return NULL;
+
+    StripSettingsLocalization(root);
+    Object *choiceTransform = Get(choice, "get_transform");
+    if (!SettingsChildOf(root, choiceTransform)) return NULL;
+    ClassInfo *text = FindClass("TMPro", "TMP_Text");
+    Object *source = [UnityComponentsInChildren(donorRoot, text) firstObject].pointerValue;
+    Object *label = ChoiceTitle(root, choiceTransform);
+    if (!label) {
+        Object *original = Get(source, "get_transform");
+        if (!original || original == donorRoot) return NULL;
+        Object *copy = UnityCloneInactiveTransform(original, root);
+        if (!copy) return NULL;
+        StripSettingsLocalization(copy);
+        label = [UnityComponentsInChildren(copy, text) firstObject].pointerValue;
+    }
+    Object *title = Get(label, "get_transform");
+    Object *font = Get(source, "get_font") ?: Get(label, "get_font");
+    if (!title || !font) return NULL;
+    if (geometry.stacked) {
+        float targetWidth = BPPDropdownWidth(geometry.controlWidth, geometry.sectionWidth);
+        PreserveChoiceWidth(choiceTransform, targetWidth);
+        SetProperty(label, "set_text", unity.string_new(ExtraLabel(row, YES).UTF8String));
+        Object *style = Get(label, "get_fontStyle");
+        if (style) {
+            uint32_t flags = *(const uint32_t *)unity.object_unbox(style) & ~16u;
+            SetProperty(label, "set_fontStyle", &flags);
+        }
+    } else {
+        UnityDestroyImmediate(SettingsComponent(root, "ContentSizeFitter", NO));
+        UnityDestroyImmediate(SettingsComponent(root, "HorizontalLayoutGroup", NO));
+        UnityDestroyImmediate(SettingsComponent(root, "VerticalLayoutGroup", NO));
+
+        if (!PositionStackedControl(root, title, YES) ||
+            !PositionStackedControl(root, choiceTransform, NO)) return NULL;
+
+        // Hide leftover wrappers and duplicate titles without touching the dropdown template.
+        bool off = false;
+        int count = BoxedInteger(Get(root, "get_childCount")).intValue;
+        for (int i = 0; i < count; ++i) {
+            Object *child = Call(Method(unity.object_get_class(root), "GetChild", 1), root, (void *[]){&i}, NULL);
+            if (child != title && child != choiceTransform)
+                SetProperty(Get(child, "get_gameObject"), "SetActive", &off);
+        }
+        SettingsLabels(title, ExtraLabel(row, YES));
+        int alignment = 4097, overflow = 0;
+        SetProperty(label, "set_alignment", &alignment);
+        SetProperty(label, "set_enableWordWrapping", &off);
+        SetProperty(label, "set_overflowMode", &overflow);
+        SetProperty(label, "set_font", font);
+    }
+    SetProperty(caption, "set_font", font);
+    SetProperty(item, "set_font", font);
+    if (Get(caption, "get_font") != font || Get(item, "get_font") != font) return NULL;
+    FitChoiceText(caption);
+    FitChoiceText(item);
+    bool enabled = true;
+    SetProperty(choice, "set_interactable", &enabled);
+    Call(Method(type, "ClearOptions", 0), choice, NULL, &ok);
+    if (!ok) return NULL;
+    // Resolve the nested OptionData from the concrete List<OptionData> backing array.
+    Object *options = Get(choice, "get_options"), *items = Field(options, "_items");
+    ClassInfo *optionType = items ? unity.class_get_element_class(unity.object_get_class(items)) : NULL;
+    if (!optionType || strcmp(unity.class_get_name(optionType), "OptionData")) return NULL;
+    const MethodInfo *add = Method(unity.object_get_class(options), "Add", 1);
+    const MethodInfo *ctor = Method(optionType, ".ctor", 0);
+    const MethodInfo *setText = Method(optionType, "set_text", 1);
+    for (NSString *text in BPPChoiceOptions(row, PreviewLanguage())) {
+        Object *option = unity.object_new(optionType);
+        if (!option) return NULL;
+        Call(ctor, option, NULL, &ok);
+        if (ok) Call(setText, option, (void *[]){unity.string_new(text.UTF8String)}, &ok);
+        if (ok) Call(add, options, (void *[]){option}, &ok);
+        if (!ok) return NULL;
+    }
+    if (!SelectChoice(choice, index)) return NULL;
+    return choice;
 }
 
 @implementation PreviewSettings {
@@ -1466,7 +1860,8 @@ static NSString *ExtraLabel(int index) {
     GCHandle _combatSetting;
     GCHandle _perfHudSetting;
     GCHandle _extra[4], _dockRow, _scaleRow;
-    BOOL _extraState[4];
+    BOOL _extraState[4], _dropdown[4];
+    int _choiceIndex[4];
     GCHandle _debugSetting;
     BOOL _previousDebugSetting;
     BOOL _sectionVisible;
@@ -1605,17 +2000,32 @@ static NSString *ExtraLabel(int index) {
     NSString *perfHudFailure = SettingsResetToggle(perfHudToggle, _previousPerfHudSetting);
     NSString *replayFailure = SettingsResetToggle(replayToggle, _previousReplayRecordingSetting);
     NSString *debugFailure = SettingsResetToggle(debugToggle, _previousDebugSetting);
-    Object *extraRows[4] = {}, *extraToggles[4] = {};
+    Object *extraRows[4] = {}, *extraControls[4] = {};
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     _extraState[3] = BPPTooltipPreset() != BPPTooltipAuto;
     _extraState[0] = [defaults boolForKey:BPPNames];
     _extraState[1] = BPPFramesPreference(defaults);
     _extraState[2] = ScalePercent([defaults integerForKey:BPPScale]) != 100;
+    ChoiceGeometry geometry = {0};
+    Object *choiceDonor = ChoiceDonor(content, &geometry);
     for (int i = 0; i < 4 && !settingFailure; i++) {
+        if (i >= 2) {
+            _choiceIndex[i] = ChoiceIndex(i);
+            Object *clone = CloneChoiceRow(choiceDonor, donorRoot, section);
+            Object *choice = clone ? ConfigureChoice(clone, donorRoot, i, _choiceIndex[i], geometry) : NULL;
+            _dropdown[i] = choice != NULL;
+            if (choice) {
+                extraRows[i] = clone;
+                extraControls[i] = choice;
+                continue;
+            }
+            if (clone) UnityDestroyImmediate(Get(clone, "get_gameObject"));
+            BPPDebugLog(@"settings", choiceDonor ? @"dropdown=setup-fallback" : @"dropdown=no-donor");
+        }
         extraRows[i] = UnityCloneInactiveTransform(donorRoot, section);
-        extraToggles[i] = [UnityComponentsInChildren(extraRows[i], toggleType) firstObject].pointerValue;
-        settingFailure = SettingsResetToggle(extraToggles[i], _extraState[i]);
-        if (!settingFailure) SettingsLabels(extraRows[i], ExtraLabel(i));
+        extraControls[i] = [UnityComponentsInChildren(extraRows[i], toggleType) firstObject].pointerValue;
+        settingFailure = SettingsResetToggle(extraControls[i], _extraState[i]);
+        if (!settingFailure) SettingsLabels(extraRows[i], ExtraLabel(i, NO));
     }
     if (navigationFailure || settingFailure || combatFailure || perfHudFailure || replayFailure || debugFailure) {
         [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@ perf=%@ replay=%@ debug=%@",
@@ -1639,10 +2049,12 @@ static NSString *ExtraLabel(int index) {
         !language.length || [language hasPrefix:@"zh"] ? @"诊断调试日志" : @"Diagnostic debug log");
     _debugSetting = unity.gchandle_new(debugToggle, false);
     Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3]};
-    for (int i = 0; i < 4; i++) _extra[i] = unity.gchandle_new(extraToggles[i], false);
+    for (int i = 0; i < 4; i++) _extra[i] = unity.gchandle_new(extraControls[i], false);
     _dockRow = unity.gchandle_new(extraRows[3], false);
     _scaleRow = unity.gchandle_new(extraRows[2], false);
-    _donorHeight = SettingsLayout(donorRoot, donorSection, section, rows, sizeof(rows) / sizeof(rows[0]));
+    Object *choiceSection = choiceDonor ? SettingsChildOf(content, choiceDonor) : NULL;
+    _donorHeight = SettingsLayout(donorRoot, donorSection, choiceDonor, choiceSection, section, rows,
+                                  sizeof(rows) / sizeof(rows[0]), geometry);
     _replayRecordingSetting = unity.gchandle_new(replayToggle, false);
     _section = unity.gchandle_new(section, false);
     _navigation = unity.gchandle_new(navToggle, false);
@@ -1671,26 +2083,49 @@ static NSString *ExtraLabel(int index) {
     _mountStatus = _nativeNavigation ? @"settings-mounted-native-scroll-spy" :
         [@"settings-mounted-manual-scroll " stringByAppendingString:navigationIssue];
     [self rebuildSection:section content:content];
+    for (int i = 2; i < 4; ++i) {
+        if (!_dropdown[i]) continue;
+        Object *rect = Get(extraControls[i], "get_transform");
+        BPPDebugLog(@"settings", [NSString stringWithFormat:@"dropdown=ready row=%d donorH=%.1f rowH=%.1f choiceH=%.1f donorW=%.1f sectionW=%.1f choiceW=%.1f spacing=%.1f groupSpacing=%.1f",
+            i, geometry.row, SettingsHeight(extraRows[i]), SettingsHeight(rect),
+            geometry.controlWidth, geometry.sectionWidth, SettingsWidth(rect),
+            SettingsFloat(SettingsComponent(section, "VerticalLayoutGroup", NO), "get_spacing"),
+            SettingsFloat(SettingsComponent(Get(extraRows[i], "get_parent"), "VerticalLayoutGroup", NO), "get_spacing")]);
+    }
 }
 
 - (void)pollExtras {
     if (!_sectionVisible) return;
     for (int i = 0; i < 4; i++) {
         Object *control = _extra[i] ? unity.gchandle_get_target(_extra[i]) : NULL;
+        if (_dropdown[i]) {
+            NSNumber *selected = BoxedInteger(Get(control, "get_value"));
+            if (!selected) continue;
+            int index = selected.intValue, stored = ChoiceIndex(i);
+            int value = BPPChoiceValue(i, index);
+            if (value < 0 || (index == _choiceIndex[i] && stored != index)) {
+                if (SelectChoice(control, stored)) _choiceIndex[i] = stored;
+            } else if (index != _choiceIndex[i]) {
+                if (i == 2) [NSUserDefaults.standardUserDefaults setInteger:value forKey:BPPScale];
+                else BPPSetTooltipPreset((BPPTooltipPositionPreset)value);
+                _choiceIndex[i] = index;
+            }
+            continue;
+        }
         Object *value = Get(control, "get_isOn");
         if (!value || BoxedTrue(value) == _extraState[i]) continue;
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         if (i == 3) {
             bool on = BPPCycleTooltipPreset() != BPPTooltipAuto;
             SetProperty(control, "SetIsOnWithoutNotify", &on);
-            SettingsLabels(unity.gchandle_get_target(_dockRow), ExtraLabel(i));
+            SettingsLabels(unity.gchandle_get_target(_dockRow), ExtraLabel(i, NO));
             _extraState[i] = on;
         } else if (i == 2) {
             int percent = NextScale([defaults integerForKey:BPPScale]);
             [defaults setInteger:percent forKey:BPPScale];
             bool on = percent != 100;
             SetProperty(control, "SetIsOnWithoutNotify", &on);
-            SettingsLabels(unity.gchandle_get_target(_scaleRow), ExtraLabel(i));
+            SettingsLabels(unity.gchandle_get_target(_scaleRow), ExtraLabel(i, NO));
             _extraState[i] = on;
         } else {
             _extraState[i] = BoxedTrue(value);
