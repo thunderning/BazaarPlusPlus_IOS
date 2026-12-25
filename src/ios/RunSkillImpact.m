@@ -280,12 +280,13 @@ static void Accept(NSString *run, NSDictionary *input) {
 
 static void Observe(BPPRunMessage kind, Object *message) {
     NSString *run = kind == BPPInitialized ? UnityManagedString(Read(message,@"RunId")) : nil;
+    if (run.length) BPPDebugLog(@"skills", @"run=init");
     NSDictionary *input = kind == BPPInitialized ? nil : Project(kind,message);
     if (NSThread.isMainThread) Accept(run,input);
     else dispatch_async(dispatch_get_main_queue(), ^{ Accept(run,input); });
 }
 
-void BPPRunSkillTick(GameFrameSnapshot *snapshot) {
+void BPPInstallRunSkills(void) {
     if (!pending) {
         pending = [NSMutableArray array];
         BPPSubscribeRunMessages(Observe);
@@ -293,6 +294,30 @@ void BPPRunSkillTick(GameFrameSnapshot *snapshot) {
             queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { ResetBridge(); }];
     }
     BPPInstallRunMessageHooks();
+}
+
+static NSString *CachedRunID(void) {
+    ClassInfo *app = FindClass("TheBazaar","AppState");
+    ClassInfo *expected = FindClass("BazaarGameShared.Infra.Messages","NetMessageRunInitialized");
+    if (!app || !unity.class_is_inited(app) || !expected || unity.class_is_valuetype(expected)) return nil;
+    FieldInfo *field = unity.class_get_field_from_name(app,"_cachedRunInitialized");
+    if (!field || !(unity.field_get_flags(field) & 0x10)) return nil;
+    const Type *type = unity.field_get_type(field);
+    if (!type || unity.class_from_type(type) != expected) return nil;
+    Object *cached = NULL;
+    unity.field_static_get_value(field,&cached);
+    if (!cached || unity.object_get_class(cached) != expected) return nil;
+    NSString *run = UnityManagedString(UnityFieldObject(cached,"<RunId>k__BackingField"));
+
+    // A stale initialization can survive a return to the lobby. Reject a known mismatch.
+    ClassInfo *manager = FindClass("Networking","NetworkManager");
+    Object *network = manager && unity.class_is_inited(manager) ? UnityStaticGetter(manager,"GetInstance") : NULL;
+    Object *identifier = UnityIsKind(network,manager) ? UnityFieldObject(network,"_runId") : NULL;
+    NSString *current = UnityManagedString(UnityFieldObject(identifier,"_value"));
+    return BPPSkillResumeID(run,current);
+}
+
+void BPPRunSkillTick(GameFrameSnapshot *snapshot) {
     if (NativeReplayPlaybackActive()) return;
     if (snapshot.endOfRun && !snapshot.isReplay) {
         if (path) {
@@ -307,7 +332,16 @@ void BPPRunSkillTick(GameFrameSnapshot *snapshot) {
         return;
     }
     if (unsaved && snapshot.isLowFreq && BPPSaveSkills(path,unsaved)) unsaved = nil;
-    if (snapshot.inGameScene && (snapshot.role || snapshot.clockInRun)) Pump();
+    if (snapshot.inGameScene && (snapshot.role || snapshot.clockInRun)) {
+        if (!path && snapshot.run && !snapshot.isReplay && !snapshot.changing && snapshot.isLowFreq) {
+            NSString *run = CachedRunID();
+            if (run) {
+                BPPDebugLog(@"skills", @"run=resume");
+                Accept(run,nil); // No previous path, so early messages stay in FIFO order.
+            }
+        }
+        Pump();
+    }
 }
 
 NSString *BPPRunSkillLine(NSString *instance) {

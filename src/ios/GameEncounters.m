@@ -624,6 +624,128 @@ static void PresentSkill(GameFrameSnapshot *frame, Object *controller, Object *c
     }
 }
 
+// Overlay rows are pooled. Retain only edited labels and compare their live text
+// before restoring, including when a row leaves the active list.
+static BOOL UpdateSkillLabel(NSMutableDictionary *edits, NSValue *key, Object *label,
+                             int32_t version, NSString *instance, NSString *line) {
+    NSMutableDictionary *edit = edits[key];
+    GCHandle handle = BPPHandleFromNumber(edit[@"label"]);
+    Object *old = handle ? unity.gchandle_get_target(handle) : NULL;
+    BOOL changed = NO;
+    if (edit && (!old || old != label)) {
+        if (old && Get(old, "get_gameObject")) {
+            NSDictionary *prior = edit[@"binding"];
+            if ([ManagedString(Get(old,"get_text")) isEqual:prior[@"written"]]) {
+                SetProperty(old,"set_text",unity.string_new([prior[@"base"] UTF8String]));
+                changed = YES;
+            }
+            if (edit[@"auto"]) {
+                bool off = false;
+                SetProperty(old,"set_enableAutoSizing",&off);
+            }
+        }
+        unity.gchandle_free(handle);
+        [edits removeObjectForKey:key];
+        edit = nil;
+    }
+    if (!label || (!line.length && !edit)) return changed;
+    NSString *current = ManagedString(Get(label, "get_text"));
+    if (!current && !edit) return changed;
+    NSMutableDictionary *binding = edit[@"binding"] ?: [NSMutableDictionary dictionary];
+    NSString *next = BPPSkillOverlayText(binding, version, instance, current, line);
+    if (binding.count && !edit) {
+        handle = unity.gchandle_new(label, false);
+        if (!handle) return changed;
+        edit = [@{@"label":@(handle), @"binding":binding} mutableCopy];
+        edits[key] = edit;
+    }
+    if (!binding.count && edit) {
+        if (edit[@"auto"]) {
+            bool off = false;
+            SetProperty(label, "set_enableAutoSizing", &off);
+        }
+        unity.gchandle_free(handle);
+        [edits removeObjectForKey:key];
+    }
+    if (!next || [current isEqual:next]) return changed;
+    SetProperty(label, "set_text", unity.string_new(next.UTF8String));
+    bool no = false;
+    const MethodInfo *mesh = Method(unity.object_get_class(label), "ForceMeshUpdate", 2);
+    Call(mesh, label, (void *[]){&no,&no}, NULL);
+    if (binding.count && BoxedTrue(Get(label, "get_isTextOverflowing")) &&
+        !BoxedTrue(Get(label, "get_enableAutoSizing"))) {
+        bool on = true;
+        SetProperty(label, "set_enableAutoSizing", &on);
+        edit[@"auto"] = @YES;
+        Call(mesh, label, (void *[]){&no,&no}, NULL);
+    }
+    return YES;
+}
+
+static void PresentSkillOverlay(GameFrameSnapshot *frame) {
+    if (!frame.isLowFreq) return;
+    static NSMutableDictionary *edits;
+    Object *overlay = frame.mobileSkillOverlay;
+    Object *builder = NULL;
+    NSArray<NSValue *> *rows = nil;
+    float alpha = 0;
+    if (UnityIsActiveInHierarchy(overlay) &&
+        UnityUnboxFloat(Get(Field(overlay,"_canvasGroup"),"get_alpha"),&alpha) && alpha > .01f) {
+        builder = Field(overlay,"_listBuilder");
+        rows = CardsIn(Field(builder,"_activeRows"),FindClass("","MobileSkillOverlayRowView"));
+    }
+
+    BOOL enabled = rows.count && BPPRunSkillPreference(NSUserDefaults.standardUserDefaults);
+    BOOL live = frame.inGameScene && !frame.endOfRun && (frame.clockInRun || frame.role);
+    BOOL replay = frame.isReplay || NativeReplayPlaybackActive();
+    BOOL changed = NO;
+    NSMutableSet *stale = edits.count ? [NSMutableSet setWithArray:edits.allKeys] : nil;
+    if (enabled && live && !replay && frame.player) {
+        if (!edits) edits = [NSMutableDictionary dictionary];
+        NSMutableSet *equipped = [NSMutableSet set];
+        ClassInfo *skill = FindClass("BazaarGameClient.Domain.Models.Cards","SkillCard");
+        for (NSValue *item in CardsIn(Get(frame.player,"get_Skills"),skill)) {
+            NSString *identifier = BPPHistoryInstance(Get(item.pointerValue,"get_InstanceId"));
+            if (identifier.length) [equipped addObject:identifier];
+        }
+        for (NSValue *row in rows) {
+            if (!UnityIsActiveInHierarchy(row.pointerValue)) continue;
+            for (NSString *side in @[@"_leftEntry",@"_rightEntry"]) {
+                Object *entry = Field(row.pointerValue,side.UTF8String);
+                if (!UnityIsActiveInHierarchy(entry)) continue;
+                Object *label = Field(entry,"_descriptionText");
+                if (!UnityIsActiveInHierarchy(label)) continue;
+                Object *proxy = Field(entry,"_skillProxy");
+                Object *card = Get(proxy,"get_Card");
+                NSString *identifier = BPPHistoryInstance(Get(card,"get_InstanceId")) ?:
+                                       BPPHistoryInstance(Get(proxy,"get_InstanceId"));
+                NSNumber *version = UnityBoxedInt(Field(entry,"_bindVersion"));
+                if (!version || !identifier.length ||
+                    !BPPSkillVisible(enabled, live, replay, [equipped containsObject:identifier])) continue;
+                NSValue *key = [NSValue valueWithPointer:entry];
+                [stale removeObject:key];
+                changed |= UpdateSkillLabel(edits,key,label,version.intValue,identifier,BPPRunSkillLine(identifier));
+            }
+        }
+    }
+    for (NSValue *key in stale) changed |= UpdateSkillLabel(edits,key,NULL,0,nil,nil);
+    if (changed && builder) {
+        Object *content = Field(builder,"_scrollContent");
+        const MethodInfo *layout = Method(FindClass("UnityEngine.UI","LayoutRebuilder"),"ForceRebuildLayoutImmediate",1);
+        if (content) Call(layout,NULL,(void *[]){content},NULL);
+        Get(builder,"RefreshEntryDescriptionMargins");
+        Get(builder,"ApplyScrollContentMinHeight");
+        if (content) Call(layout,NULL,(void *[]){content},NULL);
+    }
+    static NSUInteger lastRows, lastLines;
+    if (BPPDebugLogIsEnabled() && (lastRows != rows.count || lastLines != edits.count)) {
+        lastRows = rows.count;
+        lastLines = edits.count;
+        BPPDebugLog(@"skills",[NSString stringWithFormat:@"overlay=%@ rows=%lu lines=%lu",
+            lastRows ? @"shown" : @"hidden",(unsigned long)lastRows,(unsigned long)lastLines]);
+    }
+}
+
 static ClassInfo *ItemAttributeType(void) {
     return FindClass("BazaarGameShared.Domain.Core.Types", "ECardAttributeType");
 }
@@ -3948,6 +4070,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     BOOL combat = snapshot.combat;
     NSTimeInterval now = snapshot.now;
     BPPRunSkillTick(snapshot);
+    PresentSkillOverlay(snapshot);
     [self.previewSettings pollExtras];
     BOOL background = snapshot.isLowFreq;
     if (background) {

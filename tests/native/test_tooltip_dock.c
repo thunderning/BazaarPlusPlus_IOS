@@ -92,7 +92,30 @@ static void board(void) {
     assert(s.homeX == 20 && s.appliedX == 50);
 }
 
+static void fade(void) {
+    BPPTooltipFade f = {.closing = true};
+    assert(BPPTooltipFadeStep(&f,true,true,true,true,false,.9f,1) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,true,true,false,false,true,.2f,1.2) == BPPDockFreeze);
+    f.complete = true;
+    assert(BPPTooltipFadeStep(&f,true,true,false,false,false,.02f,1.3) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,true,true,false,false,false,.01f,1.4) == BPPDockClear);
+    assert(BPPTooltipFadeStep(&f,true,false,true,true,false,.5f,1.4) == BPPDockClear);
+    assert(BPPTooltipFadeStep(&f,true,true,false,false,false,NAN,1.4) == BPPDockClear);
+    // Rebinding while the old animation completes must win in this frame.
+    assert(BPPTooltipFadeStep(&f,true,true,true,true,true,.6f,1.4) == BPPDockApply);
+    assert(!f.closing && !f.complete && !f.deadline);
+    // Losing the bound data while the old card is still visible must not reopen it.
+    assert(BPPTooltipFadeStep(&f,true,true,true,false,true,NAN,2) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,true,true,true,true,false,.8f,2.1) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,true,true,false,true,false,.4f,2.59) == BPPDockFreeze);
+    assert(BPPTooltipFadeStep(&f,true,true,false,true,false,.4f,2.61) == BPPDockClear);
+    f.shown = true;
+    assert(BPPTooltipFadeStep(&f,true,true,true,true,false,0,3) == BPPDockApply);
+    assert(BPPTooltipFadeStep(&f,false,true,false,true,false,.9f,4) == BPPDockClear);
+}
+
 int main(void) {
+    fade();
     selection();
     geometry();
     board();

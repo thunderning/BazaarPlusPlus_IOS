@@ -26,6 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) BOOL clockInRun;
 @property(nonatomic) BOOL isReplay;
 @property(nonatomic) BOOL hasPopupManager;
+@property(nonatomic, nullable) Object *mobileSkillOverlay;
 @property(nonatomic) BOOL hasPopup;
 @property(nonatomic) BOOL isSettingsOpen;
 @property(nonatomic) BOOL inspecting;

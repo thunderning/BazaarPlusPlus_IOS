@@ -1,6 +1,20 @@
 #include "TooltipDockMath.h"
 #include <math.h>
 
+// Logical visibility can end before the animator has finished drawing the column.
+BPPDockAction BPPTooltipFadeStep(BPPTooltipFade *fade, bool moved, bool active, bool visible,
+                                 bool bound, bool changed, float alpha, double now) {
+    if (!active) return BPPDockClear;
+    if (visible && bound && (fade->shown || changed || !fade->closing)) {
+        *fade = (BPPTooltipFade){0};
+        return BPPDockApply;
+    }
+    if (!moved || alpha <= .01f || (fade->complete && !isfinite(alpha))) return BPPDockClear;
+    if (!fade->closing || !fade->deadline) fade->deadline = now + .6;
+    fade->closing = true;
+    return now < fade->deadline ? BPPDockFreeze : BPPDockClear;
+}
+
 BPPTooltipPositionPreset BPPTooltipNextPreset(BPPTooltipPositionPreset p) {
     return p == BPPTooltipAuto ? BPPTooltipRight : p == BPPTooltipRight ? BPPTooltipLeft : BPPTooltipAuto;
 }

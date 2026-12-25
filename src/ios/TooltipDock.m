@@ -12,7 +12,8 @@ typedef struct {
     GCHandle controller, data, node, layout, gate;
     double opening;
     Vec3 home, applied;
-    bool moved, closing, fresh, failed;
+    BPPTooltipFade fade;
+    bool moved, failed, hadTooltip;
 } Dock;
 
 static Dock docks[2];
@@ -439,12 +440,12 @@ static void Notify(Object *controller, enum Hook event) {
                 Object *parent = UnityStaticProperty(FindClass("TheBazaar", "Data"), "TooltipParentComponent");
                 if (UnityUnboxBool(Get(parent, "get_IsCardToCardTransitionActive"))) continue;
             }
-            d->closing = true;
-        } else if (event == Show || (event == Complete && d->closing)) {
-            d->fresh = true;
-            d->closing = false;
-        } else if (event == Position) {
-            d->closing = false;
+            d->fade.closing = true;
+            d->fade.shown = false;
+        } else if (event == Show) {
+            d->fade = (BPPTooltipFade){.shown = true};
+        } else if (event == Complete && d->fade.closing) {
+            d->fade.complete = true;
         }
     }
 }
@@ -591,21 +592,52 @@ static double Opening(Object *controller, Object *card, Object *board, double no
 }
 
 static double Apply(Dock *d, Object *controller, Object *host, Object *board,
-                    BPPTooltipPositionPreset preset, double now) {
+                    BPPTooltipPositionPreset preset, double now, bool visible) {
+    if (!visible && !d->moved) { Clear(d); return 0; }
+    if (!visible) controller = Target(d->controller);
     Object *card = Get(controller, "get_CurrentCard");
-    Object *data = Get(controller, "get_CurrentTooltipData") ?: card;
-    if (!UnityIsActiveInHierarchy(controller) || (!data && !Board(controller))) {
+    Object *tooltip = Get(controller, "get_CurrentTooltipData");
+    Object *data = tooltip ?: card;
+    bool same = Target(d->controller) == controller;
+    bool changed = !same || Target(d->data) != data;
+    bool fresh = d->fade.shown;
+    // During unbind CurrentCard may outlive CurrentTooltipData for a frame.
+    // Falling back to that old card is not a new presentation.
+    bool lostTooltip = same && d->hadTooltip && !tooltip && !fresh;
+    bool bound = !lostTooltip && (data || Board(controller));
+    bool active = UnityIsActiveInHierarchy(controller);
+    float alpha = NAN;
+    if (d->moved && same && (d->fade.closing || !visible || !bound)) {
+        Object *group = Member(controller, "tooltipCanvasGroup", "get_PositioningCanvasGroup");
+        UnityUnboxFloat(Get(group, "get_alpha"), &alpha);
+        active = active && UnityIsActiveInHierarchy(Target(d->node));
+    }
+    BPPDockAction action = BPPTooltipFadeStep(&d->fade, d->moved, active, visible, bound,
+                                             changed && data, alpha, now);
+    if (action == BPPDockFreeze) {
+        // Native late positioning may have moved the column back during the fade.
+        Vec3 current;
+        Object *node = Target(d->node);
+        if (Local(node, &current) && fabs(current.x - d->applied.x) >= .01) {
+            current.x = d->applied.x;
+            Place(node, current);
+        }
+        return 0;
+    }
+    if (action == BPPDockClear) {
         Clear(d);
         return 0;
     }
-    if (Target(d->controller) != controller || Target(d->data) != data || d->fresh) {
+    if (changed || fresh) {
+        if (d->moved || docks[1].moved) Sample(now);
         Clear(d);
         Hold(&d->controller, controller);
         Hold(&d->data, data);
+        d->hadTooltip = tooltip != NULL;
         d->opening = Opening(controller, card, board, now);
         BPPTooltipArm(&pace);
     }
-    if (d->closing || !BPPTooltipDocksLeft(preset, d->opening, width)) {
+    if (!BPPTooltipDocksLeft(preset, d->opening, width)) {
         Restore(d);
         return 0;
     }
@@ -659,8 +691,9 @@ void BPPTooltipDockTick(Object *parent, Object *primary, BOOL visible, double no
     if (width != pixels || visible != wasVisible) BPPTooltipArm(&pace);
     width = pixels;
     wasVisible = visible;
-    Sample(now);
-    if (!BPPTooltipAdvance(&pace, installed && intercepted) && !content && !docks[0].gate && !docks[1].gate)
+    if (!docks[0].moved && !docks[1].moved) Sample(now);
+    if (!BPPTooltipAdvance(&pace, installed && intercepted) && !content && !docks[0].gate && !docks[1].gate &&
+        !docks[0].fade.closing && !docks[1].fade.closing)
         goto done;
     DockRect safe;
     safeLeft = safeRight = 0;
@@ -673,13 +706,10 @@ void BPPTooltipDockTick(Object *parent, Object *primary, BOOL visible, double no
     Object *secondary = Get(parent, "get_SecondaryCardTooltipController");
     Object *board = Board(primary);
     Object *owner = board ? primary : secondary;
-    double right = 0;
-    if (visible) right = Apply(&docks[0], primary, host, NULL, preset, now);
-    else Clear(&docks[0]);
+    double right = Apply(&docks[0], primary, host, NULL, preset, now, visible);
     Object *hider = Get(secondary, "get_CanvasHiderComponent");
-    if (secondary && secondary != primary && (!hider || UnityUnboxBool(Get(hider, "IsVisible"))))
-        right = fmax(right, Apply(&docks[1], secondary, host, board, preset, now));
-    else Clear(&docks[1]);
+    bool shown = secondary && secondary != primary && (!hider || UnityUnboxBool(Get(hider, "IsVisible")));
+    right = fmax(right, Apply(&docks[1], secondary, host, board, preset, now, shown));
     if (right || content) MoveBoard(owner, board ?: Board(secondary), right, now);
 done:
     Hold(&pendingAnchor, NULL);

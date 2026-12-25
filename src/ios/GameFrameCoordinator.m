@@ -1,6 +1,7 @@
 #import "DisplayTuning.h"
 #import "TooltipDock.h"
 #import "GameFrameCoordinator.h"
+#import "RunSkillImpact.h"
 #import "CombatStatus.h"
 #import "History.h"
 #import "NativeReplay.h"
@@ -726,6 +727,8 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
 - (void)tickFromCanvas:(BOOL)fromCanvas {
     if (self.inFrame || UIApplication.sharedApplication.applicationState != UIApplicationStateActive || !BindUnity()) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    // Subscribe before the lobby can dispatch initialization or the first sync.
+    BPPInstallRunSkills();
     GameFrameTickPlan plan = GameFrameScheduleTick(&_scheduler, now, fromCanvas, self.hasCanvasCallback);
     if (!plan.shouldRun) return;
 
@@ -840,6 +843,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     snap.clockInRun = clockInRun;
     snap.isReplay = isReplay;
     snap.hasPopupManager = hasPopupManager;
+    if (plan.isLowFreq && inGameScene) snap.mobileSkillOverlay = UnityFieldObject(popup, "_mobileSkillOverlay");
     snap.hasPopup = hasPopup;
     snap.isSettingsOpen = settingsOpen;
     snap.inspecting = inspecting;

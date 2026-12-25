@@ -53,3 +53,33 @@ NSString *BPPSkillText(NSString *native, NSString *line) {
     if (!line.length || ![line hasPrefix:@"本局累计："] || [native hasSuffix:line]) return native;
     return native.length ? [NSString stringWithFormat:@"%@\n%@",native,line] : line;
 }
+
+
+NSString *BPPSkillResumeID(NSString *cached, NSString *network) {
+    if (!cached.length || cached.length > 128 ||
+        [cached rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound)
+        return nil;
+    return !network.length || [cached isEqual:network] ? cached : nil;
+}
+
+// Pooled entries can be rebound before their asynchronous description arrives.
+// Only the exact text we wrote is ours to replace or undo.
+NSString *BPPSkillOverlayText(NSMutableDictionary *binding, int32_t version, NSString *instance,
+                              NSString *current, NSString *line) {
+    BOOL owns = [current isEqual:[binding objectForKey:@"written"]];
+    BOOL same = [[binding objectForKey:@"version"] isEqual:@(version)] &&
+                [[binding objectForKey:@"instance"] isEqual:instance];
+    NSString *base = owns ? [binding objectForKey:@"base"] : current;
+    if (!instance.length || !line.length || !base.length || (owns && !same)) {
+        [binding removeAllObjects];
+        return base;
+    }
+    NSString *text = BPPSkillText(base,line);
+    if ([text isEqual:base]) {
+        [binding removeAllObjects];
+        return base;
+    }
+    if (!owns || ![text isEqual:current])
+        [binding setDictionary:@{@"base":base, @"written":text, @"instance":instance, @"version":@(version)}];
+    return text;
+}
