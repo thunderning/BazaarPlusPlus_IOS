@@ -32,6 +32,7 @@ int main(void) {
         assert(BPPDropdownRowHeight(80, 92, 52, YES) == 92);
         assert(BPPDropdownRowHeight(80, 50, 52, YES) >= 160);
         assert(BPPDropdownRowHeight(80, 92, 52, NO) >= 160);
+        assert(BPPDropdownRowHeight(80, 40, 0, YES) >= 160);
         assert(BPPDropdownRowHeight(80, 40, 24, YES) == 40);
         assert(BPPDropdownRowHeight(80, 39, 24, YES) >= 160);
         assert(BPPDropdownRowHeight(56, 86, 56, YES) == 86);

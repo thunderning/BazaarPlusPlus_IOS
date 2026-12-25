@@ -30,7 +30,7 @@ static inline float BPPDropdownWidth(float nativeControl, float sectionWidth) {
 }
 
 static inline float BPPDropdownRowHeight(float toggle, float nativeRow, float controlHeight, BOOL stacked) {
-    if (stacked && nativeRow > 0 && nativeRow >= fmaxf(controlHeight * 1.25f, 40.f)) return nativeRow;
+    if (stacked && controlHeight > 0 && nativeRow >= fmaxf(controlHeight * 1.25f, 40.f)) return nativeRow;
     if (nativeRow >= toggle * 2.f) return nativeRow;
     return toggle * 2.1f;
 }

@@ -1434,7 +1434,7 @@ typedef struct {
     BOOL stacked;
 } ChoiceGeometry;
 
-static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceSection,
+static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceDonor, Object *choiceSection,
                             Object *section, Object **rows, size_t count, ChoiceGeometry geometry) {
     Object *source = SettingsComponent(Get(donor, "get_parent"), "VerticalLayoutGroup", NO) ?:
         SettingsComponent(donorSection, "VerticalLayoutGroup", NO);
@@ -1453,7 +1453,9 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceS
             if (value) SetProperty(group, properties[i][1], unity.object_unbox(value));
         }
     }
-    Object *choiceGroup = choiceSection ? SettingsComponent(choiceSection, "VerticalLayoutGroup", NO) : NULL;
+    Object *choiceGroup =
+        (choiceDonor ? SettingsComponent(Get(choiceDonor, "get_parent"), "VerticalLayoutGroup", NO) : NULL) ?:
+        (choiceSection ? SettingsComponent(choiceSection, "VerticalLayoutGroup", NO) : NULL);
     if (group && choiceGroup) {
         float choiceSpacing = SettingsFloat(choiceGroup, "get_spacing");
         float currentSpacing = SettingsFloat(group, "get_spacing");
@@ -1468,7 +1470,7 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceS
     float minimum = fmaxf(height, SettingsFloat(element, "get_minHeight"));
     float preferred = fmaxf(minimum, SettingsFloat(element, "get_preferredHeight"));
     float choiceHeight = BPPDropdownRowHeight(height, geometry.row, geometry.control, geometry.stacked);
-    if (!geometry.stacked || geometry.row < fmaxf(geometry.control * 1.25f, 40.f)) {
+    if (!geometry.stacked || geometry.control <= 0 || geometry.row < fmaxf(geometry.control * 1.25f, 40.f)) {
         choiceHeight = fmaxf(choiceHeight, geometry.control + geometry.title + 14.f);
         choiceHeight = fmaxf(choiceHeight, geometry.control / BPPDropdownLayout().choiceMaxY);
     }
@@ -1973,7 +1975,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     _dockRow = unity.gchandle_new(extraRows[3], false);
     _scaleRow = unity.gchandle_new(extraRows[2], false);
     Object *choiceSection = choiceDonor ? SettingsChildOf(content, choiceDonor) : NULL;
-    _donorHeight = SettingsLayout(donorRoot, donorSection, choiceSection, section, rows,
+    _donorHeight = SettingsLayout(donorRoot, donorSection, choiceDonor, choiceSection, section, rows,
                                   sizeof(rows) / sizeof(rows[0]), geometry);
     _replayRecordingSetting = unity.gchandle_new(replayToggle, false);
     _section = unity.gchandle_new(section, false);
