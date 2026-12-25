@@ -5,6 +5,8 @@
 BOOL BPPRunSkillPreference(NSUserDefaults *defaults);
 #define BPPNames @"BPPBilingualNames"
 #define BPPFrames @"BPPFramePriority"
+#define BPPRankDisplayMode @"BPPRankDisplayMode"
+int BPPRankPreference(NSUserDefaults *defaults);
 #define BPPScale @"BPPRenderScale"
 
 // GCHandle is uintptr_t. Keep the full pointer width across NSNumber storage.
@@ -46,20 +48,28 @@ static inline float BPPDropdownRowHeight(float toggle, float nativeRow, float co
 static inline int BPPChoiceValue(int row, int index) {
     static const int scales[] = {100, 80, 67, 50};
     if (row == 2 && index >= 0 && index < 4) return scales[index];
+    if (row == 4 && index >= 0 && index < 6) return index;
     if (row == 3 && index >= 0 && index < 3) return index;
     return -1;
 }
 
 static inline int BPPChoiceIndex(int row, NSInteger value) {
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 6; ++i)
         if (value >= 0 && BPPChoiceValue(row, i) == value) return i;
     return 0;
 }
 
 static inline NSArray<NSString *> *BPPChoiceOptions(int row, NSString *language) {
     if (row == 2) return @[@"100%", @"80%", @"67%", @"50%"];
-    if (row != 3) return @[];
     NSString *lang = language.lowercaseString;
+    if (row == 4) {
+        if ([lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"])
+            return @[@"預設", @"雙徽章", @"總榜雙顯", @"英雄分", @"無人知曉", @"戰力爆表"];
+        if (!lang.length || [lang hasPrefix:@"zh"])
+            return @[@"默认", @"双徽章", @"总榜双显", @"英雄分", @"无人知晓", @"战力爆表"];
+        return @[@"Default", @"Dual emblems", @"Overall + rating", @"Hero rating", @"Hidden", @"999999"];
+    }
+    if (row != 3) return @[];
     if ([lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"])
         return @[@"智能（擋住就換左側）", @"右側（原版）", @"始終左側"];
     if (!lang.length || [lang hasPrefix:@"zh"])

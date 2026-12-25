@@ -28,6 +28,8 @@ run_objc() {
     printf '%s passed\n' "$name"
 }
 
+run_c rank_display src/ios/RankDisplayMath.c
+run_c collection_filter src/ios/CollectionFilterMath.c -lm
 run_objc qol src/ios/QoL.m
 run_objc run_skill src/ios/RunSkillStore.m
 run_c runtime_and_frame src/ios/UnityRuntimeCache.c src/ios/GameFrameSchedule.c

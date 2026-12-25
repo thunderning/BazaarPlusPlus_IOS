@@ -1,6 +1,8 @@
 #import "DisplayTuning.h"
 #import "TooltipDock.h"
 #import "GameFrameCoordinator.h"
+#import "RankDisplay.h"
+#import "CollectionFilter.h"
 #import "RunSkillImpact.h"
 #import "CombatStatus.h"
 #import "History.h"
@@ -750,6 +752,8 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     // No stale Unity references from the lobby. Only the replay driver and clock
     // consume this sample. The full path resumes as soon as return starts.
     if (NativeReplayReducedFrame()) {
+        BPPRankDisplayTick(false, false, false, now, NULL);
+        BPPCollectionFilterTick(false, false, now);
         if (!_replayFrame) {
             _replayFrame = [GameFrameSnapshot new];
             [self updateShortcutHudWithSnapshot:_replayFrame anchor:NULL];
@@ -874,6 +878,12 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         [self updateHistoryMenu:snap];
         if (self.onFrame) self.onFrame(snap);
     }
+    bool outsideRun = !replayGuard && !changing && !isReplay && !combat && !clockInRun && !role && !endOfRun;
+    bool collections = outsideRun && UnityUnboxBool(UnityStaticGetter(
+        FindClass("TheBazaar.UI", "CollectionUIController"), "InCollectionsScene"));
+    BPPCollectionFilterTick(collections, plan.isLowFreq, now);
+    BPPRankDisplayTick(outsideRun && !collections && ![activeScene isEqual:@"GameScene"],
+                       !replayGuard && endOfRun && !changing, plan.isLowFreq, now, player);
     BOOL dockEnabled = inGameScene && !endOfRun && !replayGuard && !isReplay && (role || clockInRun || run);
     BPPTooltipDockTick(dockEnabled ? parent : NULL, primaryCtrl, primaryVisible, now);
     self.inFrame = NO;

@@ -1,4 +1,9 @@
 #import "QoL.h"
+
+int BPPRankPreference(NSUserDefaults *defaults) {
+    id value = [defaults objectForKey:BPPRankDisplayMode];
+    return [value isKindOfClass:NSNumber.class] ? BPPChoiceIndex(4, [value integerValue]) : 0;
+}
 #include <math.h>
 
 BOOL BPPRunSkillPreference(NSUserDefaults *defaults) {

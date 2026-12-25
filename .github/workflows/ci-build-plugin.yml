@@ -76,7 +76,7 @@ jobs:
           TMPDIR="$python_tmp" python -B -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Run Node catalog tests
-        run: node --test tests/catalog-data.test.mjs
+        run: node --test tests/catalog-data.test.mjs tests/history-rank.test.mjs
 
       - name: Run native C11 tests
         run: |
@@ -84,6 +84,11 @@ jobs:
             tests/native/test_runtime_and_frame.c src/ios/UnityRuntimeCache.c \
             src/ios/GameFrameSchedule.c -o "$RUNNER_TEMP/test_native"
           "$RUNNER_TEMP/test_native"
+          for pair in rank_display:RankDisplay collection_filter:CollectionFilter; do
+            xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
+              "tests/native/test_${pair%:*}.c" "src/ios/${pair#*:}Math.c" -o "$RUNNER_TEMP/test_${pair%:*}"
+            "$RUNNER_TEMP/test_${pair%:*}"
+          done
           xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_qol.m src/ios/QoL.m -framework Foundation -o "$RUNNER_TEMP/test_qol"
           "$RUNNER_TEMP/test_qol"
           xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_run_skill.m src/ios/RunSkillStore.m -framework Foundation -o "$RUNNER_TEMP/test_run_skill"

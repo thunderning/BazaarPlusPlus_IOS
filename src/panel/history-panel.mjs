@@ -34,6 +34,20 @@ const bounded = (number, min, max) => Number.isInteger(number) && number >= min 
 const tiers = new Map(Object.entries({
   Bronze: "青铜", Silver: "白银", Gold: "黄金", Diamond: "钻石", Legendary: "传说",
 }));
+export function rankText(value, source) {
+  if (!value || !source || !tiers.has(value.rank) || !bounded(value.division, 0, 5)) return "";
+  const rated = source === "rankResponse" && value.source === "sdk"
+    ? bounded(value.rating, 1, Number.MAX_SAFE_INTEGER)
+    : bounded(value.rating, 1, 9999);
+  if (source === "rankResponse") {
+    const legacy = value.source === "rankResponse" && bounded(value.season, 1, 9999) && rated;
+    const sdk = value.source === "sdk";
+    if (!legacy && !sdk) return "";
+  } else if (source !== "simOpponent" || value.rankSource !== source) return "";
+  return tiers.get(value.rank) + (value.division ? " " + value.division : "") +
+    (rated ? " · 评分 " + value.rating : "");
+}
+
 function stamp(value) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "—";
@@ -741,20 +755,6 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     }
   }
 
-  function rankText(value, source) {
-    if (!value || !source || !tiers.has(value.rank) || !bounded(value.division, 0, 5)) return "";
-    const rated = source === "rankResponse" && value.source === "sdk"
-      ? value.rank === "Legendary" && bounded(value.rating, 0, 99999)
-      : bounded(value.rating, 1, 9999);
-    if (source === "rankResponse") {
-      const legacy = value.source === "rankResponse" && bounded(value.season, 1, 9999) && rated;
-      const sdk = value.source === "sdk" && (value.rank !== "Legendary" || rated);
-      if (!legacy && !sdk) return "";
-    } else if (source !== "simOpponent" || value.rankSource !== source) return "";
-    return tiers.get(value.rank) + (value.division ? " " + value.division : "") +
-      (rated ? " · 评分 " + value.rating : "");
-  }
-
   function rankBadge(value, source) {
     const badge = el("span", "history-rank " + value.rank);
     badge.title = rankText(value, source);
@@ -1113,7 +1113,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
           const mode = el("span",row.mode === "Tournament" ? "mode tournament" : "mode",
             ({Ranked:"排位对局",Unranked:"普通对局",Tournament:"锦标赛"}[row.mode] ?? "对局")+" · "+row.day+"天");
           const rank = row.endRank ?? row.firstRank;
-          if (row.mode === "Ranked" && rank?.source === "sdk" && rank.rank === "Legendary" && bounded(rank.rating, 0, 99999)) {
+          if (row.mode === "Ranked" && rank?.source === "sdk" && rankText(rank, "rankResponse") && bounded(rank.rating, 1, Number.MAX_SAFE_INTEGER)) {
             mode.append(" · " + rank.rating);
             const delta = row.ratingDelta;
             if (row.endRank && Number.isSafeInteger(delta) && delta) {
@@ -1121,7 +1121,7 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
               if (delta > 0 && row.isNewPeak === true) mode.append(el("b","record"," ★"));
             }
             const peak = rank.peakRating ?? row.firstRank?.peakRating;
-            if (bounded(peak, 0, 99999)) mode.append(" · 赛季最高 " + peak);
+            if (bounded(peak, 1, Number.MAX_SAFE_INTEGER)) mode.append(" · 赛季最高 " + peak);
           }
           item.append(mode);
         }
