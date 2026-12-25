@@ -34,6 +34,12 @@ const bounded = (number, min, max) => Number.isInteger(number) && number >= min 
 const tiers = new Map(Object.entries({
   Bronze: "青铜", Silver: "白银", Gold: "黄金", Diamond: "钻石", Legendary: "传说",
 }));
+export function runStateClass(row) {
+  if (!row.finished) return "history-hourglass";
+  if (row.outcome === "victory" || (!row.outcome && Number(row.wins) >= 10)) return "history-victory";
+  return "history-complete";
+}
+
 export function rankText(value, source) {
   if (!value || !source || !tiers.has(value.rank) || !bounded(value.division, 0, 5)) return "";
   const rated = source === "rankResponse" && value.source === "sdk"
@@ -782,9 +788,25 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const status = el("span", "history-status-icons");
     const rank = row.finished && rankText(row.endRank, "rankResponse") ? row.endRank : row.firstRank;
     if (row.mode === "Ranked" && rankText(rank, "rankResponse")) status.append(rankBadge(rank, "rankResponse"));
-    const state = el("span", row.finished ? "history-complete" : "history-hourglass");
+    const kind = runStateClass(row);
+    const state = el("span", kind);
+    state.title = kind === "history-victory" ? "胜利" : kind === "history-complete" ? "失败" : "进行中";
     state.setAttribute("role", "img");
-    state.setAttribute("aria-label", row.finished ? "已结算" : row.current ? "记录中" : "未结算记录");
+    state.setAttribute("aria-label", state.title);
+    if (kind === "history-victory") {
+      state.innerHTML = `<svg viewBox="0 0 64 64" aria-hidden="true">
+        <g stroke="#4c270e" stroke-width="2" stroke-linejoin="round" fill="currentColor">
+          <path fill-rule="evenodd" d="M18 10H2Q3 35 24 35L22 29Q10 29 9 16H18ZM46 10H62Q61 35 40 35L42 29Q54 29 55 16H46Z"/>
+          <path d="M28 35H36L37 46L45 51V55H19V51L27 46Z"/>
+          <path d="M14 8H50L47 26Q45 36 32 40Q19 36 17 26Z"/>
+          <path d="M12 5H52L50 11H14ZM17 53H47L50 60H14Z"/>
+        </g>
+        <path fill="#a45516" d="M43 12H48L45 26Q43 33 32 38Q42 30 43 12M33 41H35L36 47L42 51H33ZM16 57H48V59H16Z"/>
+        <path fill="#fff1a3" d="M14 6H50L49 8H15ZM18 12H24L25 29L21 25ZM19 54H44L37 56H18ZM4 12H12L6 14L7 21Z"/>
+        <path fill="#843413" d="M32 13L39 23L32 33L25 23Z"/>
+        <path fill="#fff4bb" d="M32 16L34 21L37 23L34 25L32 30L30 25L27 23L30 21Z"/>
+      </svg>`;
+    }
     status.append(state);
     return status;
   }

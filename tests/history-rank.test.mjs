@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {rankText} from "../src/panel/history-panel.mjs";
+import {rankText, runStateClass} from "../src/panel/history-panel.mjs";
+
+test("run badges prefer explicit results and infer only finished legacy victories", () => {
+  assert.equal(runStateClass({finished:true, outcome:"victory", wins:9}), "history-victory");
+  assert.equal(runStateClass({finished:true, outcome:"defeat", wins:10}), "history-complete");
+  assert.equal(runStateClass({finished:true, wins:"10"}), "history-victory");
+  assert.equal(runStateClass({finished:true, wins:4}), "history-complete");
+  assert.equal(runStateClass({finished:false, outcome:"victory", wins:10}), "history-hourglass");
+});
 
 test("SDK ratings are independent of tier", () => {
   for (const [rank, division, label] of [["Gold", 3, "黄金 3"], ["Legendary", 0, "传说"]]) {
