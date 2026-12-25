@@ -29,6 +29,12 @@ int main(void) {
         assert(BPPDropdownWidth(0, 950) == 950 * layout.choiceMaxX);
         assert(BPPDropdownWidth(280, 0) == 280);
         assert(BPPDropdownWidth(0, 0) == 0);
+        assert(BPPDropdownGroupHeight(92, 0, 2) == 184);
+        assert(BPPDropdownGroupHeight(92, 12, 2) == 196);
+        assert(BPPDropdownGroupHeight(92, -5, 2) == 184);
+        assert(BPPDropdownGroupHeight(92, 12, 1) == 92);
+        assert(BPPDropdownGroupHeight(92, 12, 0) == 0);
+        assert(BPPDropdownGroupHeight(0, 12, 2) == 0);
         assert(BPPDropdownRowHeight(80, 92, 52, YES) == 92);
         assert(BPPDropdownRowHeight(80, 50, 52, YES) >= 160);
         assert(BPPDropdownRowHeight(80, 92, 52, NO) >= 160);

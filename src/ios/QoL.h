@@ -29,6 +29,12 @@ static inline float BPPDropdownWidth(float nativeControl, float sectionWidth) {
     return nativeControl > 0 ? nativeControl : 0;
 }
 
+static inline float BPPDropdownGroupHeight(float rowHeight, float spacing, NSUInteger count) {
+    if (count == 0 || rowHeight <= 0) return 0;
+    float gap = spacing > 0 ? spacing : 0;
+    return rowHeight * (float)count + gap * (float)(count - 1);
+}
+
 static inline float BPPDropdownRowHeight(float toggle, float nativeRow, float controlHeight, BOOL stacked) {
     if (stacked && controlHeight > 0 && nativeRow >= fmaxf(controlHeight * 1.25f, 40.f)) return nativeRow;
     if (nativeRow >= toggle * 2.f) return nativeRow;

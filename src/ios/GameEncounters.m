@@ -1434,34 +1434,88 @@ typedef struct {
     BOOL stacked;
 } ChoiceGeometry;
 
+static BOOL SetLayoutValue(Object *target, const char *setter, void *value) {
+    BOOL ok = NO;
+    Call(Method(unity.object_get_class(target), setter, 1), target, (void *[]){value}, &ok);
+    return ok;
+}
+
+static BOOL CopyVerticalLayout(Object *source, Object *target) {
+    if (!source || !target) return NO;
+    static const char *const properties[][2] = {
+        {"get_spacing", "set_spacing"},
+        {"get_childControlHeight", "set_childControlHeight"},
+        {"get_childForceExpandHeight", "set_childForceExpandHeight"},
+        {"get_childScaleHeight", "set_childScaleHeight"},
+        {"get_childControlWidth", "set_childControlWidth"},
+        {"get_childForceExpandWidth", "set_childForceExpandWidth"}
+    };
+    BOOL copied = YES;
+    for (size_t i = 0; i < sizeof(properties) / sizeof(properties[0]); i++) {
+        Object *value = Get(source, properties[i][0]);
+        if (!value || !SetLayoutValue(target, properties[i][1], unity.object_unbox(value))) copied = NO;
+    }
+    return copied;
+}
+
+static BOOL SetSettingsParent(Object *rect, Object *parent) {
+    bool keepWorld = false;
+    Call(Method(FindClass("UnityEngine", "Transform"), "SetParent", 2), rect,
+        (void *[]){parent, &keepWorld}, NULL);
+    return Get(rect, "get_parent") == parent;
+}
+
+static void GroupDropdownRows(Object *section, Object *choiceGroup, Object **rows, size_t count, float height) {
+    ClassInfo *type = FindClass("UnityEngine", "GameObject");
+    ClassInfo *rectType = FindClass("UnityEngine", "RectTransform");
+    if (!type || !rectType || height <= 0) return;
+    const MethodInfo *ctor = Overload(type, ".ctor", 1, 0, FindClass("System", "String"));
+    const MethodInfo *add = Overload(type, "AddComponent", 1, 0, FindClass("System", "Type"));
+    Object *key = unity.type_get_object(unity.class_get_type(rectType));
+    if (!ctor || !add || !key) return;
+    Object *go = unity.object_new(type);
+    if (!go) return;
+    BOOL ok = NO;
+    Call(ctor, go, (void *[]){unity.string_new("BPPDropdownGroup")}, &ok);
+    Object *container = ok ? Call(add, go, (void *[]){key}, NULL) : NULL;
+    if (!container || Get(go, "get_transform") != container || !SetSettingsParent(container, section))
+        goto failed;
+
+    Object *group = SettingsComponent(container, "VerticalLayoutGroup", YES);
+    Object *layout = SettingsComponent(container, "LayoutElement", YES);
+    if (!layout || !CopyVerticalLayout(choiceGroup, group) ||
+        !SetLayoutValue(container, "set_anchorMin", (float[]){0, 1}) ||
+        !SetLayoutValue(container, "set_anchorMax", (float[]){1, 1}) ||
+        !SetLayoutValue(container, "set_pivot", (float[]){.5f, 1}) ||
+        !SetLayoutValue(container, "set_localScale", (float[]){1, 1, 1}) ||
+        !SetLayoutValue(container, "set_sizeDelta", (float[]){0, height}) ||
+        !SetLayoutValue(layout, "set_minHeight", &height) ||
+        !SetLayoutValue(layout, "set_preferredHeight", &height)) goto failed;
+
+    for (size_t i = 0; i < count; i++) {
+        if (SetSettingsParent(rows[i], container)) continue;
+        BOOL restored = YES;
+        for (size_t j = 0; j < i; j++) {
+            if (!SetSettingsParent(rows[j], section)) restored = NO;
+        }
+        if (!restored) return; // Never destroy a row still inside the container.
+        goto failed;
+    }
+    return;
+
+failed:
+    UnityDestroyImmediate(go);
+}
+
 static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceDonor, Object *choiceSection,
                             Object *section, Object **rows, size_t count, ChoiceGeometry geometry) {
     Object *source = SettingsComponent(Get(donor, "get_parent"), "VerticalLayoutGroup", NO) ?:
         SettingsComponent(donorSection, "VerticalLayoutGroup", NO);
     Object *group = SettingsComponent(section, "VerticalLayoutGroup", NO);
-    if (source && group) {
-        static const char *const properties[][2] = {
-            {"get_spacing", "set_spacing"},
-            {"get_childControlHeight", "set_childControlHeight"},
-            {"get_childForceExpandHeight", "set_childForceExpandHeight"},
-            {"get_childScaleHeight", "set_childScaleHeight"},
-            {"get_childControlWidth", "set_childControlWidth"},
-            {"get_childForceExpandWidth", "set_childForceExpandWidth"}
-        };
-        for (size_t i = 0; i < sizeof(properties) / sizeof(properties[0]); i++) {
-            Object *value = Get(source, properties[i][0]);
-            if (value) SetProperty(group, properties[i][1], unity.object_unbox(value));
-        }
-    }
+    CopyVerticalLayout(source, group);
     Object *choiceGroup =
         (choiceDonor ? SettingsComponent(Get(choiceDonor, "get_parent"), "VerticalLayoutGroup", NO) : NULL) ?:
         (choiceSection ? SettingsComponent(choiceSection, "VerticalLayoutGroup", NO) : NULL);
-    if (group && choiceGroup) {
-        float choiceSpacing = SettingsFloat(choiceGroup, "get_spacing");
-        float currentSpacing = SettingsFloat(group, "get_spacing");
-        if (choiceSpacing >= 0 && (currentSpacing <= 0 || choiceSpacing < currentSpacing))
-            SetProperty(group, "set_spacing", &choiceSpacing);
-    }
     Object *delta = Get(donor, "get_sizeDelta");
     float donorH = SettingsHeight(donor);
     float height = fmaxf(donorH, delta ? ((const float *)unity.object_unbox(delta))[1] : 0);
@@ -1474,9 +1528,12 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceD
         choiceHeight = fmaxf(choiceHeight, geometry.control + geometry.title + 14.f);
         choiceHeight = fmaxf(choiceHeight, geometry.control / BPPDropdownLayout().choiceMaxY);
     }
+    Object *dropdownRows[count];
+    size_t dropdownCount = 0;
     BOOL controlsHeight = BoxedTrue(Get(group, "get_childControlHeight"));
     for (size_t i = 0; i < count; i++) {
         BOOL dropdown = UnityComponentsInChildren(rows[i], FindClass("TMPro", "TMP_Dropdown")).count > 0;
+        if (dropdown) dropdownRows[dropdownCount++] = rows[i];
         float rowMin = dropdown ? choiceHeight : minimum;
         float rowPreferred = dropdown ? choiceHeight : preferred;
         Object *size = Get(rows[i], "get_sizeDelta");
@@ -1488,6 +1545,14 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceD
         if (!layout && controlsHeight) layout = SettingsComponent(rows[i], "LayoutElement", YES);
         SetProperty(layout, "set_minHeight", &rowMin);
         SetProperty(layout, "set_preferredHeight", &rowPreferred);
+    }
+    if (dropdownCount >= 2 && group && choiceGroup) {
+        float choiceSpacing = SettingsFloat(choiceGroup, "get_spacing");
+        float currentSpacing = SettingsFloat(group, "get_spacing");
+        if (choiceSpacing >= 0 && choiceSpacing < currentSpacing) {
+            float groupHeight = BPPDropdownGroupHeight(choiceHeight, choiceSpacing, dropdownCount);
+            GroupDropdownRows(section, choiceGroup, dropdownRows, dropdownCount, groupHeight);
+        }
     }
     return donorH;
 }
@@ -2008,10 +2073,11 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     for (int i = 2; i < 4; ++i) {
         if (!_dropdown[i]) continue;
         Object *rect = Get(extraControls[i], "get_transform");
-        BPPDebugLog(@"settings", [NSString stringWithFormat:@"dropdown=ready row=%d donorH=%.1f rowH=%.1f choiceH=%.1f donorW=%.1f sectionW=%.1f choiceW=%.1f spacing=%.1f",
+        BPPDebugLog(@"settings", [NSString stringWithFormat:@"dropdown=ready row=%d donorH=%.1f rowH=%.1f choiceH=%.1f donorW=%.1f sectionW=%.1f choiceW=%.1f spacing=%.1f groupSpacing=%.1f",
             i, geometry.row, SettingsHeight(extraRows[i]), SettingsHeight(rect),
             geometry.controlWidth, geometry.sectionWidth, SettingsWidth(rect),
-            SettingsFloat(SettingsComponent(section, "VerticalLayoutGroup", NO), "get_spacing")]);
+            SettingsFloat(SettingsComponent(section, "VerticalLayoutGroup", NO), "get_spacing"),
+            SettingsFloat(SettingsComponent(Get(extraRows[i], "get_parent"), "VerticalLayoutGroup", NO), "get_spacing")]);
     }
 }
 
