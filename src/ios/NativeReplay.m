@@ -469,6 +469,12 @@ static NSArray *ReadParts(NSString *run,NSString *bid,NSDictionary **expected) {
     return parts;
 }
 
+NSArray<NSData *> *NRBundleParts(NSString *run, NSString *battle) {
+    if (!UUID(run) || !UUID(battle)) return nil;
+    NSDictionary *metadata = nil;
+    return ReadParts(run,battle,&metadata);
+}
+
 static void ReplyDenied(NRDenial gate, NSString *reason, double begin, void (^reply)(id,NSString *)) {
     unsigned ms=(unsigned)((Now()-begin)*1000);
     dispatch_async(BPPHistoryQueue(),^{
