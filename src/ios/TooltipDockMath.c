@@ -43,6 +43,7 @@ bool BPPTooltipDocksLeft(BPPTooltipPositionPreset p, double x, double w) {
 BPPDockReveal BPPDockBeginReveal(bool previous, bool wasLeft, bool left, double now) {
     bool switching = previous && wasLeft != left;
     return (BPPDockReveal){.deadline = now + .12, .switching = switching,
+                           .fromRight = switching && left,
                            .pending = switching || (!previous && left)};
 }
 
@@ -61,6 +62,39 @@ double BPPDockSwitchSlide(BPPDockReveal r, double distance, double now) {
     if (r.pending || !r.switching || !(distance > 0)) return 0;
     double remaining = fmax(0, 1 - fmax(0, now - r.start) / .1);
     return distance * remaining * remaining;
+}
+
+bool BPPDockIncomingCard(const BPPDockReveal *r, bool visible, bool bound, double now) {
+    // The mobile card-to-card transition reuses the controller for 0.25 s.
+    return r->fromRight && visible && bound && (!r->exposed || now - r->start < .25);
+}
+
+double BPPDockLeftTravel(BPPDockReveal *r, double now, double distance, double nativeSlide,
+                         double managedSlide, bool hidden, bool closing) {
+    if (closing) return nativeSlide;
+    // No switch timer while GameEncounters is still preparing the masked item.
+    // NAN denotes no staged entrance, distinct from a staged zero at rest.
+    bool managed = isfinite(managedSlide);
+    if (hidden && !r->exposed) return managed ? managedSlide : (r->fromRight ? 0 : nativeSlide);
+    BPPDockConcealed(r,true,now);
+    double travel = managed ? managedSlide : nativeSlide;
+    if (r->fromRight) {
+        // Never mirror the departing right card's tween. Choose one owner
+        // on the first exposed frame, even if a late staged offset follows.
+        if (!r->exposed) {
+            r->start = now;
+            if (managed && managedSlide > 0) r->switching = false;
+        }
+        if (r->switching) {
+            travel = BPPDockSwitchSlide(*r,distance,now);
+            if (travel <= .01) r->switching = false;
+        } else if (!managed) {
+            travel = 0;
+        }
+    }
+    if (r->exposed) travel = fmin(r->travel,travel);
+    r->exposed = true;
+    return r->travel = travel;
 }
 
 double BPPDockNativeSlide(double anchoredX, double showX) {

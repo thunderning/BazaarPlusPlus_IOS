@@ -3322,6 +3322,15 @@ static BOOL FinishItemTooltipFadeIn(Object *controller) {
 
 static EncounterTooltip *encounterTooltip;
 
+// Read the presentation's requested alpha, independent of dockHidden. Otherwise
+// each mask could end up waiting for the other one to release first.
+BOOL BPPTooltipWaitingForReveal(Object *controller) {
+    NSNumber *key = @((uintptr_t)controller);
+    TooltipCanvasGate *gate = encounterTooltip.canvasGates[key];
+    return gate.masks.count && !gate.dismissing &&
+        (encounterTooltip.presentations[key].waiting || gate.alpha <= .01f);
+}
+
 void BPPConcealDockTransition(Object *controller, BOOL hidden) {
     TooltipCanvasGate *gate = encounterTooltip.canvasGates[@((uintptr_t)controller)];
     gate.dockHidden = hidden;

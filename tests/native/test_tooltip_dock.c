@@ -161,7 +161,58 @@ static void motion(void) {
     }
 }
 
+static void incomingLeft(void) {
+    // The departing right panel moves 0 -> 320 -> 0 while the new one opens.
+    BPPDockReveal r = BPPDockBeginReveal(true,false,true,1);
+    const double old[] = {0,80,160,240,320,320,240,160,80,0};
+    double prior = 320;
+    for (unsigned i = 0; i < sizeof(old)/sizeof(*old); i++) {
+        double t = 1 + .02*i;
+        double travel = BPPDockLeftTravel(&r,t,320,old[i],NAN,false,false);
+        assert(travel >= 0 && travel <= prior);
+        if (i == 0) assert(travel == 320);
+        if (i >= 5) assert(travel < .001);
+        prior = travel;
+    }
+    // Start/Fade on the reused, still-bound controller must not close the new card.
+    assert(BPPDockIncomingCard(&r,true,true,1.2));
+    assert(!BPPDockIncomingCard(&r,true,true,1.26));
+    assert(!BPPDockIncomingCard(&r,false,true,1.05));
+    assert(!BPPDockIncomingCard(&r,true,false,1.05));
+    assert(BPPDockLeftTravel(&r,1.3,320,160,NAN,false,true) == 160);
+
+    // A masked controller has no running switch timer. Once ready the cubic
+    // trajectory is the only source, including its first nonzero alpha frame.
+    r = BPPDockBeginReveal(true,false,true,2);
+    assert(BPPDockLeftTravel(&r,2,320,100,NAN,true,false) == 0);
+    assert(BPPDockLeftTravel(&r,2.02,320,200,0,true,false) == 0);
+    assert(BPPDockLeftTravel(&r,2.04,320,320,320,true,false) == 320);
+    assert(!r.exposed && r.pending && r.start == 0);
+    assert(BPPDockLeftTravel(&r,2.06,320,300,275,false,false) == 275);
+    assert(!r.switching && r.exposed);
+    assert(BPPDockLeftTravel(&r,2.08,320,320,190,false,false) == 190);
+    assert(BPPDockLeftTravel(&r,2.10,320,320,320,false,false) == 190);
+    assert(BPPDockLeftTravel(&r,2.3,320,0,0,false,false) == 0);
+
+    // A late managed entrance cannot replace an already visible OutQuad.
+    r = BPPDockBeginReveal(true,false,true,3);
+    assert(BPPDockLeftTravel(&r,3,320,0,0,false,false) == 320);
+    assert(fabs(BPPDockLeftTravel(&r,3.05,320,200,320,false,false)-80) < .001);
+    assert(BPPDockLeftTravel(&r,3.11,320,320,280,false,false) == 0);
+    assert(BPPDockLeftTravel(&r,3.12,320,320,250,false,false) == 0);
+
+    // Ordinary native opens retain their original displacement, then stay put.
+    r = BPPDockBeginReveal(false,false,true,4);
+    assert(BPPDockLeftTravel(&r,4,320,240,NAN,false,false) == 240);
+    assert(BPPDockLeftTravel(&r,4.03,320,60,NAN,false,false) == 60);
+    assert(BPPDockLeftTravel(&r,4.04,320,180,NAN,false,false) == 60);
+    assert(BPPDockLeftTravel(&r,4.1,320,0,NAN,false,false) == 0);
+    assert(BPPDockLeftTravel(&r,4.2,320,0,320,false,false) == 0);
+    assert(BPPDockLeftTravel(&r,4.3,320,120,NAN,false,true) == 120);
+}
+
 int main(void) {
+    incomingLeft();
     motion();
     fade();
     selection();

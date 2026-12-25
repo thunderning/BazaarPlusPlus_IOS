@@ -18,10 +18,16 @@ double BPPTooltipSelectionX(double tap, double projected, double width);
 double BPPTooltipResolve(double opening, double anchor);
 double BPPTooltipBoardSelection(double locked, double opening, bool left, double width);
 bool BPPTooltipDocksLeft(BPPTooltipPositionPreset preset, double x, double width);
-typedef struct { double deadline, start; bool switching, pending; } BPPDockReveal;
+typedef struct {
+    double deadline, start, travel;
+    bool switching, pending, fromRight, exposed;
+} BPPDockReveal;
 BPPDockReveal BPPDockBeginReveal(bool previous, bool wasLeft, bool left, double now);
 bool BPPDockConcealed(BPPDockReveal *reveal, bool positioned, double now);
 double BPPDockSwitchSlide(BPPDockReveal reveal, double distance, double now);
+bool BPPDockIncomingCard(const BPPDockReveal *r, bool visible, bool bound, double now);
+double BPPDockLeftTravel(BPPDockReveal *r, double now, double distance, double nativeSlide,
+                         double managedSlide, bool hidden, bool closing);
 double BPPDockNativeSlide(double anchoredX, double showX);
 double BPPDockReadSlide(double x, double showX, double lastWritten, double previous);
 double BPPDockSlideX(double restX, double slide, bool left);

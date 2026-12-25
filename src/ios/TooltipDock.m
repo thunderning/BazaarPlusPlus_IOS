@@ -653,14 +653,15 @@ static Object *Scroll(Dock *d, Object *controller, Object *node, Object *root, E
 
 // Never infer the animation from our own mirrored position. For an ancestor
 // column, leave it at rest and replace the child's +slide with -slide.
-static void PositionSlide(Dock *d, bool sampleNative) {
+static void PositionSlide(Dock *d, double now, bool managed, bool hidden) {
     Object *node = Target(d->node);
     Object *scroll = Target(d->scroll);
     float point[2];
     bool anchored = scroll && Anchored(scroll,point);
-    if (sampleNative && anchored)
+    if (d->left && !d->reveal.fromRight && !managed && anchored)
         d->nativeSlide = BPPDockReadSlide(point[0],d->showX,d->wroteScroll ? d->lastScrollX : NAN,d->nativeSlide);
-    float travel = fmaxf(d->slide, sampleNative ? d->nativeSlide : 0);
+    float travel = d->left ? BPPDockLeftTravel(&d->reveal,now,d->distance,d->nativeSlide,
+        managed ? d->slide : NAN,hidden,d->fade.closing) : d->slide;
     if (d->moved) {
         Vec3 pos;
         if (!Local(node,&pos)) return;
@@ -716,6 +717,13 @@ static double Apply(Dock *d, Object *controller, Object *host, Object *board,
     // Falling back to that old card is not a new presentation.
     bool lostTooltip = same && !newCard && d->hadTooltip && !tooltip && !fresh;
     bool bound = !lostTooltip && (data || Board(controller));
+    // Start/Fade are reported before native code, Show afterwards. A late
+    // callback on the reused controller must not close or restart the new card.
+    if (same && !newCard && !d->fade.deadline &&
+        BPPDockIncomingCard(&d->reveal,visible,bound,now)) {
+        d->fade = (BPPTooltipFade){0};
+        fresh = false;
+    }
     bool active = UnityIsActiveInHierarchy(controller);
     float alpha = NAN;
     if (d->moved && same && (d->fade.closing || !visible || !bound)) {
@@ -732,7 +740,7 @@ static double Apply(Dock *d, Object *controller, Object *host, Object *board,
             if (staged[i].controller == controller) staged[i].consumed = true;
         d->slide = 0;
         d->reveal = (BPPDockReveal){0};
-        PositionSlide(d,true);
+        PositionSlide(d,now,false,false);
         return 0;
     }
     if (action == BPPDockClear) {
@@ -795,7 +803,7 @@ static double Apply(Dock *d, Object *controller, Object *host, Object *board,
         float point[2];
         bool anchored = scroll && Anchored(scroll,point);
         if (anchored) {
-            d->nativeSlide = entrance ? 0 : BPPDockNativeSlide(point[0],d->showX);
+            d->nativeSlide = (entrance || d->reveal.fromRight) ? 0 : BPPDockNativeSlide(point[0],d->showX);
             AnchorX(scroll,d->showX);
         }
         // Only the settled show pose participates in probing, inset and board avoidance.
@@ -816,17 +824,24 @@ static double Apply(Dock *d, Object *controller, Object *host, Object *board,
         Gate(d,NULL,false);
     }
 
-    BPPDockConcealed(&d->reveal,true,now);
+    bool hidden = false;
+    if (left && !d->reveal.exposed) {
+        Object *group = Member(controller,"tooltipCanvasGroup","get_PositioningCanvasGroup");
+        UnityUnboxFloat(Get(group,"get_alpha"),&alpha);
+        hidden = alpha <= .01f || BPPTooltipWaitingForReveal(controller);
+    }
+    if (!left) BPPDockConcealed(&d->reveal,true,now);
     d->recheckRight = !left && (d->reveal.switching || d->slide > 0 || (entrance && entrance->offset > 0));
     if (entrance && entrance->rect == scroll) entrance->consumed = true;
     d->slide = entrance && !d->sameSide ? entrance->offset : 0;
-    if (d->slide > 0) d->reveal.switching = false; // Managed cubic-out owns the whole reveal.
-    if (d->reveal.switching) {
-        float extra = BPPDockSwitchSlide(d->reveal,d->distance,now);
-        d->slide = fmaxf(d->slide,extra);
-        if (extra <= .01f) d->reveal.switching = false;
+    if (!left && d->reveal.switching) {
+        if (d->slide > 0) d->reveal.switching = false;
+        else {
+            d->slide = BPPDockSwitchSlide(d->reveal,d->distance,now);
+            if (d->slide <= .01f) d->reveal.switching = false;
+        }
     }
-    PositionSlide(d,left && !entrance);
+    PositionSlide(d,now,entrance != NULL,hidden);
     Conceal(d,false);
     Bounds b = d->restingBounds;
     return left && BPPMonsterBoardIsLeftColumn(width,b.min,b.max) ? b.max : 0;
