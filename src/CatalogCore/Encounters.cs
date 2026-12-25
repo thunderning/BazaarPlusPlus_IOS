@@ -74,6 +74,7 @@ public static partial class Program
             ["Get {ability.0} Feather (reduces Cooldown)"] = "获得 {ability.0} 根羽毛（缩短冷却）",
             ["Get {ability.0} Economic items or skills"] = "获得{ability.0}件经济物品或同等数量的技能",
         };
+        public GameDataRunSkillTemplateProvider SkillTemplates { get; }
         private readonly Dictionary<Guid, JObject> cards;
         private readonly Dictionary<Guid, JToken> modes;
         private readonly Dictionary<int, LevelUpPreviewPlan> levels = new();
@@ -97,6 +98,7 @@ public static partial class Program
                         translations[prop.Name] = text;
                 }
             }
+            SkillTemplates = new(cards, translations, Index(data["modes"]));
             foreach (var row in (data["levelUps"] as JArray ?? []).OfType<JObject>())
                 if (row["Level"]?.Value<int>() is { } level && Choices.TryParseLevelUp(level, row, ParseHero) is { } plan)
                     levels[level] = plan;

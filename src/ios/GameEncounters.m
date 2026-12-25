@@ -1,6 +1,8 @@
 #import "TooltipDock.h"
 #import "TooltipExtras.h"
 #import "QoL.h"
+#import "RunSkillImpact.h"
+#import "RunSkillStore.h"
 #import "GameEncounters.h"
 #import "HistoryArchive.h"
 #import "NativeReplay.h"
@@ -564,6 +566,62 @@ static BOOL WriteText(Object *controller, Object *effect, NSString *text) {
         Call(Method(unity.object_get_class(controller), "KeepTooltipWithinBounds", 0), controller, NULL, NULL);
     }
     return success;
+}
+
+// The primary tooltip is recycled. Only undo text that is still ours.
+static void PresentSkill(GameFrameSnapshot *frame, Object *controller, Object *card) {
+    static GCHandle previous, slot;
+    static NSString *original, *rendered;
+    static BOOL passive, divider;
+    static bool visible;
+    NSString *line = nil;
+    BOOL live = frame.inGameScene && !frame.endOfRun && (frame.clockInRun || frame.role);
+    if (card && frame.player && [EnumName(Get(card, "get_Type")) isEqual:@"Skill"] &&
+        BPPSkillVisible(BPPRunSkillPreference(NSUserDefaults.standardUserDefaults), live,
+            frame.isReplay || NativeReplayPlaybackActive(), Get(card, "get_Owner") == frame.player)) {
+        NSString *identifier = BPPHistoryInstance(Get(card, "get_InstanceId"));
+        if (BPPRunSkillLine(identifier).length) {
+            ClassInfo *skill = FindClass("BazaarGameClient.Domain.Models.Cards", "SkillCard");
+            for (NSValue *entry in CardsIn(Get(frame.player, "get_Skills"), skill)) {
+                if (entry.pointerValue == card) {
+                    line = BPPRunSkillLine(identifier);
+                    break;
+                }
+            }
+        }
+    }
+    Object *effect = line.length ? SelectPassiveEffect(controller, NULL) : NULL;
+    if (previous) {
+        Object *old = unity.gchandle_get_target(previous);
+        Object *label = unity.gchandle_get_target(slot);
+        if (old && label && [ManagedString(Get(PassiveText(label), "get_text")) isEqual:rendered]) {
+            if (old == controller && label == effect && [rendered isEqual:BPPSkillText(original,line)]) return;
+            WriteText(old,label,original);
+            SetLevelVisibility(old,passive,divider);
+            SetProperty(label,"SetVisible",&visible);
+        }
+        unity.gchandle_free(previous);
+        unity.gchandle_free(slot);
+        previous = slot = 0;
+        rendered = original = nil;
+    }
+    if (!effect) return;
+    original = ManagedString(Get(PassiveText(effect), "get_text")) ?: @"";
+    rendered = BPPSkillText(original,line);
+    if ([original isEqual:rendered]) return;
+    passive = BoxedTrue(Get(Field(controller, "passiveEffectParentVisibilityControl"), "IsVisible"));
+    divider = BoxedTrue(Get(Field(controller, "dividerParent"), "get_activeSelf"));
+    visible = BoxedTrue(Get(PassiveText(effect), "get_isActiveAndEnabled"));
+    bool show = true;
+    SetLevelVisibility(controller, YES, YES);
+    SetProperty(effect,"SetVisible",&show);
+    if (WriteText(controller,effect,rendered)) {
+        previous = unity.gchandle_new(controller,false);
+        slot = unity.gchandle_new(effect,false);
+    } else {
+        SetLevelVisibility(controller,passive,divider);
+        SetProperty(effect,"SetVisible",&visible);
+    }
 }
 
 static ClassInfo *ItemAttributeType(void) {
@@ -1862,6 +1920,8 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     GCHandle _extra[4], _dockRow, _scaleRow;
     BOOL _extraState[4], _dropdown[4];
     int _choiceIndex[4];
+    GCHandle _skillSetting;
+    BOOL _previousSkillSetting;
     GCHandle _debugSetting;
     BOOL _previousDebugSetting;
     BOOL _sectionVisible;
@@ -1890,7 +1950,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_extra[0], &_extra[1], &_extra[2], &_extra[3], &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_extra[0], &_extra[1], &_extra[2], &_extra[3], &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_skillSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -1989,6 +2049,9 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     Object *replayToggle = [UnityComponentsInChildren(replayRow, toggleType) firstObject].pointerValue;
     Object *debugRow = replayRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
     Object *debugToggle = [UnityComponentsInChildren(debugRow, toggleType) firstObject].pointerValue;
+    Object *skillRow = debugRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
+    Object *skillToggle = [UnityComponentsInChildren(skillRow, toggleType) firstObject].pointerValue;
+    _previousSkillSetting = BPPRunSkillPreference(NSUserDefaults.standardUserDefaults);
     _previousDebugSetting = BPPDebugLogIsEnabled();
     _previousReplayRecordingSetting = NRIsRecordingEnabled();
     _previousSetting = EnchantAlways();
@@ -2000,6 +2063,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     NSString *perfHudFailure = SettingsResetToggle(perfHudToggle, _previousPerfHudSetting);
     NSString *replayFailure = SettingsResetToggle(replayToggle, _previousReplayRecordingSetting);
     NSString *debugFailure = SettingsResetToggle(debugToggle, _previousDebugSetting);
+    if (!settingFailure) settingFailure = SettingsResetToggle(skillToggle, _previousSkillSetting);
     Object *extraRows[4] = {}, *extraControls[4] = {};
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     _extraState[3] = BPPTooltipPreset() != BPPTooltipAuto;
@@ -2047,8 +2111,11 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         !language.length || [language hasPrefix:@"zh"] ? @"自动保存 PvP 战斗回放" : @"Record combat replays");
     SettingsLabels(debugRow, [language hasPrefix:@"zh-t"] ? @"診斷除錯日誌" :
         !language.length || [language hasPrefix:@"zh"] ? @"诊断调试日志" : @"Diagnostic debug log");
+    SettingsLabels(skillRow, [language hasPrefix:@"zh-t"] ? @"技能本局收益" :
+        !language.length || [language hasPrefix:@"zh"] ? @"技能本局收益" : @"Skill gains this run");
+    _skillSetting = unity.gchandle_new(skillToggle, false);
     _debugSetting = unity.gchandle_new(debugToggle, false);
-    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3]};
+    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, skillRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3]};
     for (int i = 0; i < 4; i++) _extra[i] = unity.gchandle_new(extraControls[i], false);
     _dockRow = unity.gchandle_new(extraRows[3], false);
     _scaleRow = unity.gchandle_new(extraRows[2], false);
@@ -2222,6 +2289,14 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         if (perfHudOn != _previousPerfHudSetting) {
             _previousPerfHudSetting = perfHudOn;
             BPPDebugPerfHUDSetEnabled(perfHudOn);
+        }
+    }
+    Object *skillToggle = _skillSetting ? unity.gchandle_get_target(_skillSetting) : NULL;
+    if (skillToggle) {
+        BOOL enabled = BoxedTrue(Get(skillToggle, "get_isOn"));
+        if (enabled != _previousSkillSetting) {
+            _previousSkillSetting = enabled;
+            [NSUserDefaults.standardUserDefaults setBool:enabled forKey:EnableRunSkillImpact];
         }
     }
     Object *debugToggle = _debugSetting ? unity.gchandle_get_target(_debugSetting) : NULL;
@@ -3872,6 +3947,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *player = snapshot.player;
     BOOL combat = snapshot.combat;
     NSTimeInterval now = snapshot.now;
+    BPPRunSkillTick(snapshot);
     [self.previewSettings pollExtras];
     BOOL background = snapshot.isLowFreq;
     if (background) {
@@ -3991,6 +4067,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         Object *enchant = model ? EnumDictionaryValue(Get(model, "get_Enchantments"), Get(visibleCard, "get_Enchantment")) : NULL;
         BPPTooltipExtras(primary, visibleCard, primaryData, model, enchant, player,
             visibleCard ? PassiveEffect(primary) : NULL, PreviewLanguage().lowercaseString, TagNames);
+        PresentSkill(snapshot, primary, visibleCard);
     }
     self.presenting = NO;
 }

@@ -67,6 +67,12 @@ export function createEncounterClient(getCore) {
   }
 
   function installGlobals(target = globalThis) {
+    target.beginRunSkillImpact = async state =>
+      JSON.parse((await currentCore()).BeginRunSkillImpact(state || ""));
+    target.observeRunSkillImpact = async input =>
+      JSON.parse((await currentCore()).ObserveRunSkillImpact(JSON.stringify(input)));
+    target.endRunSkillImpact = async () => (await getCore()).EndRunSkillImpact();
+
     target.itemPreviewScene = async scene =>
       JSON.parse((await getCore()).ItemPreviewScene(JSON.stringify(scene)));
 

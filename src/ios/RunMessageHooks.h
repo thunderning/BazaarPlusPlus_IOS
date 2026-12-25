@@ -1,0 +1,8 @@
+#pragma once
+#import "UnityRuntime.h"
+
+typedef enum { BPPInitialized, BPPStateSync, BPPGameSim, BPPCombatSim } BPPRunMessage;
+typedef void (*BPPRunObserver)(BPPRunMessage kind, Object *message);
+// Borrowed message. Subscribers must copy values synchronously.
+BOOL BPPSubscribeRunMessages(BPPRunObserver observer);
+void BPPInstallRunMessageHooks(void);

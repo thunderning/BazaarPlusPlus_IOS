@@ -1,6 +1,8 @@
 #include <math.h>
 #import <Foundation/Foundation.h>
 
+#define EnableRunSkillImpact @"EnableRunSkillImpact"
+BOOL BPPRunSkillPreference(NSUserDefaults *defaults);
 #define BPPNames @"BPPBilingualNames"
 #define BPPFrames @"BPPFramePriority"
 #define BPPScale @"BPPRenderScale"

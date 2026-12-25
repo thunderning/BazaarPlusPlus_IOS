@@ -1,6 +1,10 @@
 #import "QoL.h"
 #include <math.h>
 
+BOOL BPPRunSkillPreference(NSUserDefaults *defaults) {
+    return ![defaults objectForKey:EnableRunSkillImpact] || [defaults boolForKey:EnableRunSkillImpact];
+}
+
 BOOL BPPFramesPreference(NSUserDefaults *defaults) {
     NSString *marker = @"BPPFramesHandleFixV1";
     if (![defaults boolForKey:marker]) {

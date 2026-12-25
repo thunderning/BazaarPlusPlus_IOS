@@ -7,6 +7,7 @@ namespace BazaarCatalog;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     PropertyNameCaseInsensitive = true,
     NumberHandling = JsonNumberHandling.AllowReadingFromString)]
+[JsonSerializable(typeof(RunSkillResult))]
 [JsonSerializable(typeof(CatalogInput))]
 [JsonSerializable(typeof(CatalogModelOutput))]
 [JsonSerializable(typeof(DetailInput))]
