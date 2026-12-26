@@ -15,6 +15,7 @@ static void CompileSensitiveFields(void) {
 }
 
 static NSString *Sanitize(NSString *value) {
+    if (!value.length) return @"";
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, CompileSensitiveFields);
     if (!sensitiveFields) return @"<redacted>";

@@ -64,6 +64,15 @@ int main(void) {
             @"Bearer <redacted> accountId=<redacted> account_id=<redacted> playerName=<redacted> player_name=<redacted>\n"
             @"42.000 [webhost] https://host/path?<redacted> HTTP://host/?<redacted> https://host/plain stage=loading\n"
             @"43.000 [display] fps=60 read=60 build=bpp-ios-test reason=start interval=2 tokenCount=3\n"]);
+        NSString *missingBuilds[] = {nil, @""};
+        for (int i = 0; i < 2; ++i) {
+            assert(BPPDebugWrite(YES, dir, missingBuilds[i], recent, 44, nil, @"start"));
+            assert([ReadLog(path) hasSuffix:@"44.000 [session] build= reason=start\n"]);
+            assert([full writeToFile:path atomically:NO]);
+            assert(BPPDebugWrite(YES, dir, missingBuilds[i], recent, 45, nil, @"toggle"));
+            assert([ReadLog(path) isEqual:@"45.000 [session] build= reason=rotate\n"
+                @"45.000 [session] build= reason=toggle\n"]);
+        }
         assert([fm removeItemAtPath:dir error:NULL]);
     }
     return 0;
