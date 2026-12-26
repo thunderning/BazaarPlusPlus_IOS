@@ -1,24 +1,54 @@
 #import "DebugLog.h"
+#include <pthread.h>
 #include <stdio.h>
 
-static NSString *SingleLine(NSString *value) {
-    return [[value componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
-        componentsJoinedByString:@" "];
+static NSRegularExpression *sensitiveFields;
+
+static void CompileSensitiveFields(void) {
+    // Consume the entire Authorization: Bearer value, including the credential after the space.
+    sensitiveFields = [[NSRegularExpression alloc] initWithPattern:
+        @"(https?://[^?\\s]+\\?)\\S*"
+        @"|\\b(token|access_token|authorization|bearer|account_?id|player_?name)\\s*[:=]\\s*"
+        @"(?:bearer\\s+)?(?:\"[^\"]*\"|'[^']*'|\\S+)"
+        @"|\\bbearer\\s+\\S+"
+        options:NSRegularExpressionCaseInsensitive error:NULL];
+}
+
+static NSString *Sanitize(NSString *value) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, CompileSensitiveFields);
+    if (!sensitiveFields) return @"<redacted>";
+    NSCharacterSet *newlines = NSCharacterSet.newlineCharacterSet;
+    if ([value rangeOfCharacterFromSet:newlines].location != NSNotFound)
+        value = [[value componentsSeparatedByCharactersInSet:newlines] componentsJoinedByString:@" "];
+    NSArray *matches = [sensitiveFields matchesInString:value options:0 range:NSMakeRange(0, value.length)];
+    if (!matches.count) return value;
+    NSMutableString *result = [NSMutableString stringWithString:value];
+    for (NSTextCheckingResult *match in matches.reverseObjectEnumerator) {
+        NSRange url = [match rangeAtIndex:1], key = [match rangeAtIndex:2];
+        NSString *replacement = @"Bearer <redacted>";
+        if (url.location != NSNotFound)
+            replacement = [[value substringWithRange:url] stringByAppendingString:@"<redacted>"];
+        else if (key.location != NSNotFound)
+            replacement = [[value substringWithRange:key] stringByAppendingString:@"=<redacted>"];
+        [result replaceCharactersInRange:match.range withString:replacement];
+    }
+    return result;
 }
 
 static NSString *SessionLine(NSTimeInterval now, NSString *build, NSString *reason) {
-    return [NSString stringWithFormat:@"%.3f [session] build=%@ reason=%@\n", now, SingleLine(build), reason];
+    return [NSString stringWithFormat:@"%.3f [session] build=%@ reason=%@\n", now, Sanitize(build), Sanitize(reason)];
 }
 
 BOOL BPPDebugWrite(BOOL enabled, NSString *directory, NSString *build, NSMutableDictionary *recent,
                    NSTimeInterval now, NSString *tag, NSString *message) {
     if (!enabled || !directory.length || !message.length) return NO;
-    NSString *body = tag ? [NSString stringWithFormat:@"[%@] %@", SingleLine(tag), SingleLine(message)] : nil;
+    NSString *body = tag ? [NSString stringWithFormat:@"[%@] %@", Sanitize(tag), Sanitize(message)] : nil;
     NSNumber *last = body ? [recent objectForKey:body] : nil;
     if (last && now >= last.doubleValue && now - last.doubleValue < 30) return NO;
 
     NSString *line = body ? [NSString stringWithFormat:@"%.3f %@\n", now, body]
-                          : SessionLine(now, build, SingleLine(message));
+                          : SessionLine(now, build, message);
     const size_t limit = 256 * 1024;
     size_t bytes = [line lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     if (bytes > limit) return NO;

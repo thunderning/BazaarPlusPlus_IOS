@@ -45,6 +45,25 @@ int main(void) {
         assert(BPPDebugWrite(YES, dir, build, recent, 38, @"hud", @"ok"));
         assert([[NSData dataWithContentsOfFile:prev] isEqual:full]);
         assert([ReadLog(path) isEqual:@"38.000 [session] build=bpp-ios-test reason=rotate\n38.000 [hud] ok\n"]);
+
+        assert(BPPDebugWrite(YES, dir, @"bpp-ios-test token=buildSecret", recent, 39, nil, @"start"));
+        assert(BPPDebugWrite(YES, dir, build, recent, 40, @"token=tagSecret",
+            @"token=first ACCESS_TOKEN:second authorization: Bearer third bEaReR fourth "
+            @"accountId=123 account_id:456 playerName=Alice player_name: Bob"));
+        // Distinct secrets must collapse to the same sanitized key before throttling.
+        assert(!BPPDebugWrite(YES, dir, build, recent, 41, @"token=otherTag",
+            @"token=other ACCESS_TOKEN=value authorization=replaced Bearer another "
+            @"accountId=789 account_id=012 playerName=Carol player_name=Dan"));
+        assert(BPPDebugWrite(YES, dir, build, recent, 42, @"webhost",
+            @"https://host/path?a=1&b=2 HTTP://host/?token=secret https://host/plain stage=loading"));
+        assert(BPPDebugWrite(YES, dir, build, recent, 43, @"display",
+            @"fps=60 read=60 build=bpp-ios-test reason=start interval=2 tokenCount=3"));
+        assert([ReadLog(path) hasSuffix:
+            @"39.000 [session] build=bpp-ios-test token=<redacted> reason=start\n"
+            @"40.000 [token=<redacted>] token=<redacted> ACCESS_TOKEN=<redacted> authorization=<redacted> "
+            @"Bearer <redacted> accountId=<redacted> account_id=<redacted> playerName=<redacted> player_name=<redacted>\n"
+            @"42.000 [webhost] https://host/path?<redacted> HTTP://host/?<redacted> https://host/plain stage=loading\n"
+            @"43.000 [display] fps=60 read=60 build=bpp-ios-test reason=start interval=2 tokenCount=3\n"]);
         assert([fm removeItemAtPath:dir error:NULL]);
     }
     return 0;
