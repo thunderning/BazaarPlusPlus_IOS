@@ -171,7 +171,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 - (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     ItemTooltipTouchBegan();
-    BPPDisplayTouch(YES);
+    if (![CoreWebHost sharedHost].isAnyPanelVisible) BPPDisplayTouch(YES);
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (self.numberOfTouches <= touches.count) self.state = UIGestureRecognizerStateFailed;
@@ -181,7 +181,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 }
 - (void)reset {
     [super reset];
-    BPPDisplayTouch(NO);
+    if ([CoreWebHost sharedHost].isAnyPanelVisible) BPPDisplayCancelTouch();
+    else BPPDisplayTouch(NO);
 }
 @end
 
@@ -473,7 +474,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     [self.combatClock removeFromSuperview];
     [self.debugPerfHUD removeFromSuperview];
     [self.touchObserver.view removeGestureRecognizer:self.touchObserver];
-    BPPDisplayTouch(NO);
+    BPPDisplayCancelTouch();
     self.touchObserver = [BPPActivityObserver new];
     self.touchObserver.cancelsTouchesInView = NO;
     self.touchObserver.delaysTouchesBegan = NO;

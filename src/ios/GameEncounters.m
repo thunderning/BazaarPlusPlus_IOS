@@ -2091,8 +2091,6 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     BOOL _sectionVisible;
     BPPToggleHitCache _hitRows[6 + BPPExtraCount];
     float _donorHeight;
-    NSString *_mountStatus;
-    NSString *_metrics;
     GCHandle _replayRecordingSetting;
     GCHandle _scroll;
     GCHandle _navigationBackground;
@@ -2102,16 +2100,13 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     BOOL _previousCombatSetting;
     BOOL _previousPerfHudSetting;
     BOOL _previousReplayRecordingSetting;
-    NSString *_lastStatus;
+    BOOL _reportedStatus;
 }
 
 - (void)record:(NSString *)status {
-    if ([_lastStatus isEqual:status]) return;
-    _lastStatus = status;
-    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-    NSString *message = [NSString stringWithFormat:@"%s\n%@\n", BPP_BUILD_MARKER, status];
-    [message writeToURL:[caches URLByAppendingPathComponent:@"BPPPreviewSettings.txt"]
-        atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    if (!BPPDebugLogIsEnabled()) return;
+    _reportedStatus = YES;
+    BPPDebugLog(@"settings", status);
 }
 
 - (void)clearHandles {
@@ -2168,13 +2163,11 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     Call(rebuild, NULL, (void *[]){section}, NULL);
     if (content) Call(rebuild, NULL, (void *[]){content}, NULL);
     [self syncToggleHitAreas:section force:YES];
+    if (!BPPDebugLogIsEnabled()) return;
     Object *group = SettingsComponent(section, "VerticalLayoutGroup", NO);
     Object *row = SettingsChildOf(section, Get(unity.gchandle_get_target(_setting), "get_transform"));
-    _metrics = [NSString stringWithFormat:@"rows=5 group=%d spacing=%.1f ctrlH=%d donorH=%.1f rowH=%.1f sectionH=%.1f",
-        group != NULL, SettingsFloat(group, "get_spacing"), BoxedTrue(Get(group, "get_childControlHeight")),
-        _donorHeight, SettingsHeight(row), SettingsHeight(section)];
-    [self record:[NSString stringWithFormat:@"%@ %@", _mountStatus, _metrics]];
-    BPPDebugLog(@"settings", _metrics);
+    [self record:[NSString stringWithFormat:@"mounted=1 native=%d spacing=%.1f donorH=%.1f rowH=%.1f sectionH=%.1f",
+        _nativeNavigation, SettingsFloat(group, "get_spacing"), _donorHeight, SettingsHeight(row), SettingsHeight(section)]];
 }
 
 - (void)installInDialog:(Object *)dialog {
@@ -2203,7 +2196,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     if (!donorRoot) donorRoot = SettingsFindTransform(content, "Sec_Gameplay/Checkbox_SocketEffectLegend");
     Object *donorSection = SettingsChildOf(content, donorRoot);
     if (!supportSection || !navigation || !donorSection || donorSection == donorRoot) {
-        [self record:[NSString stringWithFormat:@"settings-donor-missing section=%d nav=%d row=%d",
+        if (BPPDebugLogIsEnabled()) [self record:[NSString stringWithFormat:@"settings-donor-missing section=%d nav=%d row=%d",
             supportSection != NULL, navigation != NULL, donorSection != NULL && donorSection != donorRoot]];
         return;
     }
@@ -2272,7 +2265,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
                 continue;
             }
             if (clone) UnityDestroyImmediate(Get(clone, "get_gameObject"));
-            BPPDebugLog(@"settings", choiceDonor ? @"dropdown=setup-fallback" : @"dropdown=no-donor");
+            if (BPPDebugLogIsEnabled()) BPPDebugLog(@"settings", choiceDonor ? @"dropdown=setup-fallback" : @"dropdown=no-donor");
         }
         extraRows[i] = UnityCloneInactiveTransform(donorRoot, section);
         extraControls[i] = [UnityComponentsInChildren(extraRows[i], toggleType) firstObject].pointerValue;
@@ -2280,8 +2273,9 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         if (!settingFailure) SettingsLabels(extraRows[i], ExtraLabel(i, NO));
     }
     if (navigationFailure || settingFailure || combatFailure || perfHudFailure || replayFailure || debugFailure) {
-        [self record:[NSString stringWithFormat:@"settings-toggle-initialization-failed nav=%@ row=%@ combat=%@ perf=%@ replay=%@ debug=%@",
-            navigationFailure ?: @"ready", settingFailure ?: @"ready", combatFailure ?: @"ready", perfHudFailure ?: @"ready", replayFailure ?: @"ready", debugFailure ?: @"ready"]];
+        if (BPPDebugLogIsEnabled()) [self record:[NSString stringWithFormat:
+            @"toggle-failure nav=%d row=%d combat=%d perf=%d replay=%d debug=%d", navigationFailure != nil,
+            settingFailure != nil, combatFailure != nil, perfHudFailure != nil, replayFailure != nil, debugFailure != nil]];
         UnityDestroyImmediate(Get(nav, "get_gameObject"));
         UnityDestroyImmediate(Get(section, "get_gameObject"));
         return;
@@ -2339,9 +2333,8 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     NSString *navigationIssue = SettingsInsertSection(spy, nav, section, mobileSection);
     _nativeNavigation = !navigationIssue;
     if (navigationIssue) [self prepareManualNavigation:nav toggle:navToggle];
-    _mountStatus = _nativeNavigation ? @"settings-mounted-native-scroll-spy" :
-        [@"settings-mounted-manual-scroll " stringByAppendingString:navigationIssue];
     [self rebuildSection:section content:content];
+    if (!BPPDebugLogIsEnabled()) return;
     for (int i = 2; i < BPPExtraCount; ++i) {
         if (!_dropdown[i]) continue;
         Object *rect = Get(extraControls[i], "get_transform");
@@ -2402,7 +2395,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
             _extraState[i] = BoxedTrue(value);
             [defaults setBool:_extraState[i] forKey:i ? BPPFrames : BPPNames];
         }
-        BPPDebugLog(@"settings", [NSString stringWithFormat:@"extra=%d enabled=%d", i, _extraState[i]]);
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"settings", [NSString stringWithFormat:@"extra=%d enabled=%d", i, _extraState[i]]);
     }
 }
 
@@ -2416,7 +2409,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
                                         isSettingsOpen:snapshot.isSettingsOpen]) {
             return;
         }
-        if (!_lastStatus) [self record:@"waiting-for-native-settings"];
+        if (!_reportedStatus && BPPDebugLogIsEnabled()) [self record:@"waiting-for-native-settings"];
         ClassInfo *dialogType = FindClassIn3("", "TheBazaar", "TheBazaar.UIScripts", "OptionsDialogController");
         if (!dialogType) return;
         void *args[] = {unity.type_get_object(unity.class_get_type(dialogType))};
@@ -2511,7 +2504,6 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         if (enabled != _previousDebugSetting) {
             _previousDebugSetting = enabled;
             BPPDebugLogSetEnabled(enabled);
-            if (enabled) BPPDebugLog(@"settings", _metrics);
         }
     }
     Object *replayToggle = _replayRecordingSetting ? unity.gchandle_get_target(_replayRecordingSetting) : NULL;
@@ -3404,7 +3396,6 @@ static BOOL FinishItemTooltipFadeIn(Object *controller) {
 @property(nonatomic) NSCache<NSArray *, NSString *> *descriptions;
 @property(nonatomic) NSMutableSet<NSDictionary *> *inFlight;
 @property(nonatomic) NSDictionary *warmQuery;
-@property(nonatomic) NSMutableArray<NSDictionary *> *samples;
 - (void)onFrame:(GameFrameSnapshot *)snapshot;
 - (BOOL)deferFade:(Object *)controller method:(const MethodInfo *)method start:(NativeTooltipFade)start;
 @end
@@ -3577,20 +3568,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     [gate showWithAlpha:alpha];
     gate.retryMasksAt = now + .18;
     if (initial || gate.masks.count) {
-        [self record:gate.masks.count ? @"tooltip-mask-primed" : @"tooltip-mask-prime-unavailable" query:nil preview:nil];
+        [self record:gate.masks.count ? @"tooltip-mask-primed" : @"tooltip-mask-prime-unavailable"];
     }
     return gate;
 }
 
-- (void)record:(NSString *)action query:(NSDictionary *)query preview:(NSString *)preview {
-    if (!self.samples) self.samples = [NSMutableArray array];
-    if (self.samples.count >= 96) [self.samples removeObjectAtIndex:0];
-    [self.samples addObject:@{@"action": action, @"query": query ?: @{}, @"preview": preview ?: @"",
-        @"unixTime": @(NSDate.date.timeIntervalSince1970)}];
-    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-    NSData *record = [NSJSONSerialization dataWithJSONObject:@{@"build": @BPP_BUILD_MARKER, @"samples": self.samples}
-        options:NSJSONWritingPrettyPrinted error:nil];
-    [record writeToURL:[caches URLByAppendingPathComponent:@"BPPEncounterTooltips.json"] atomically:YES];
+- (void)record:(NSString *)action {
+    if (BPPDebugLogIsEnabled()) BPPDebugLog(@"encounter", action);
 }
 
 - (void)request:(NSDictionary *)query warm:(BOOL)warm {
@@ -3627,7 +3611,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                         [[CoreWebHost sharedHost] reportEncounterBridgeErrorForWebView:worker];
                     } else {
                         self.retryAt = NSProcessInfo.processInfo.systemUptime + .8;
-                        [self record:@"data-unavailable" query:query preview:nil];
+                        [self record:@"data-unavailable"];
                     }
                 }];
         }];
@@ -3740,16 +3724,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         state.keepUntil = now + fminf(duration, .8f) + .04;
         if (state.revealAt && !state.usesMobilePosition) [state setEntranceDisplacement:0];
         state.revealAt = 0;
-        NSDictionary *exitState = state.subjectIdentity ? @{
-            @"touch": @(itemTouchNumber), @"item": state.subjectIdentity,
-            @"locked": @(BoxedTrue(Get(controller, "get_IsLocked"))),
-            @"hasCurrentCard": @(Get(controller, "get_CurrentCard") != NULL),
-            @"hasCurrentTooltip": @(Get(controller, "get_CurrentTooltipData") != NULL),
-            @"selection": state.itemIdentity
-                ? (ItemSelectionState(state.selectionSource ? unity.gchandle_get_target(state.selectionSource) : NULL) ?: NSNull.null)
-                : NSNull.null
-        } : nil;
-        [self record:@"tooltip-keeping-content-through-exit" query:exitState preview:nil];
+        [self record:@"tooltip-keeping-content-through-exit"];
     }
     // Once the game has hidden the tooltip, or the player starts another press,
     // the old preview must relinquish the shared panel before its next layout.
@@ -3833,7 +3808,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     if (!ready) {
         if (!state.waitDeadline) {
             [self record:deferred ? @"tooltip-native-fade-deferred" :
-                state.gate.masks.count ? @"tooltip-waiting-behind-primed-mask" : @"tooltip-mask-unavailable" query:nil preview:nil];
+                state.gate.masks.count ? @"tooltip-waiting-behind-primed-mask" : @"tooltip-mask-unavailable"];
             state.waitDeadline = BPPTooltipWaitDeadline(deferred.deadline, NSProcessInfo.processInfo.systemUptime);
         }
         [state.gate showWithAlpha:0];
@@ -3843,8 +3818,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     BOOL concealed = state.gate.masks.count && state.gate.alpha == 0;
     if (deferred) [self startDeferredFade:controller];
     if (state.subjectIdentity && state.gate.masks.count && FinishItemTooltipFadeIn(controller)) {
-        [self record:@"tooltip-native-fade-completed-before-reveal"
-            query:@{@"touch": @(itemTouchNumber), @"subject": state.subjectIdentity} preview:nil];
+        [self record:@"tooltip-native-fade-completed-before-reveal"];
     }
     if (concealed && !state.sharesPrimaryItem) {
         Object *scroll = Get(controller, "get_MobileSecondaryTooltipScrollRect") ?:
@@ -3879,8 +3853,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         }
         [self record:state.usesMobilePosition ? @"tooltip-fixed-right-entrance-after-layout" :
             state.entranceRect ? @"tooltip-right-entrance-after-layout" :
-            deferred ? @"tooltip-native-entrance-after-layout" : @"tooltip-fade-after-layout"
-            query:state.subjectIdentity ? @{@"touch": @(itemTouchNumber), @"subject": state.subjectIdentity} : nil preview:nil];
+            deferred ? @"tooltip-native-entrance-after-layout" : @"tooltip-fade-after-layout"];
     } else {
         [state.gate showWithAlpha:1];
     }
@@ -4079,8 +4052,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             [self.deferredFades removeObjectForKey:key];
             if (!gate.reportedDismissalReplay) {
                 gate.reportedDismissalReplay = YES;
-                [self record:@"tooltip-reopen-from-dismissal-touch"
-                    query:@{@"touch": @(itemTouchNumber), @"subject": subjectIdentity ?: @""} preview:nil];
+                [self record:@"tooltip-reopen-from-dismissal-touch"];
             }
             [gate showWithAlpha:0];
             continue;
@@ -4112,11 +4084,11 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             if (sameSubject && state.request != (uintptr_t)tooltip) {
                 state.request = (uintptr_t)tooltip;
                 state.subject = (uintptr_t)((state.level || IsEventCard(card)) && tooltip ? tooltip : card);
-                [self record:@"tooltip-refresh-kept-entrance" query:nil preview:nil];
+                [self record:@"tooltip-refresh-kept-entrance"];
             }
             state.openingMark = openingMark;
             if (!state.nativeOnly && subjectIdentity && state.gate.masks.count && FinishItemTooltipFadeIn(controller)) {
-                [self record:@"tooltip-native-fade-completed-after-reveal" query:nil preview:nil];
+                [self record:@"tooltip-native-fade-completed-after-reveal"];
             }
             [self keepRenderedText:state on:controller];
             if (state.usesMobilePosition && !state.revealAt) {
@@ -4205,7 +4177,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         NSString *preview = [self.previews objectForKey:query];
         if (!preview) [self request:query warm:NO];
         BOOL ready = preview && [self composePreview:preview on:controller state:state text:native level:level != nil event:event];
-        if (ready && preview.length) [self record:@"ready-before-fade" query:nil preview:nil];
+        if (ready && preview.length) [self record:@"ready-before-fade"];
         [self presentController:controller state:state ready:ready];
     }
     for (NSNumber *key in self.presentations.allKeys) {
@@ -4243,13 +4215,9 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         !IsClass(dragging, "Boolean") || BoxedTrue(dragging), touches ? touches.intValue : -1);
     if (action == BPPDismissWait) return;
     state.deselectUntil = 0;
-    BOOL cleared = NO;
     if (action == BPPDismissSend)
-        Call(Method(base, "ChangeStateAndDeselect", 0), source, NULL, &cleared);
-    [self record:state.itemIdentity ? @"tooltip-item-dismissed" : @"tooltip-subject-dismissed"
-        query:@{@"selectionBefore": selection ?: NSNull.null, @"deselected": @(cleared),
-            @"selectionAfter": ItemSelectionState(source) ?: NSNull.null,
-            @"dragging": dragging ? @(BoxedTrue(dragging)) : NSNull.null} preview:nil];
+        Call(Method(base, "ChangeStateAndDeselect", 0), source, NULL, NULL);
+    [self record:state.itemIdentity ? @"tooltip-item-dismissed" : @"tooltip-subject-dismissed"];
     unity.gchandle_free(state.selectionSource);
     state.selectionSource = 0;
 }
@@ -4283,7 +4251,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             }
             if (attempted && !self.reportedNativeFadeHook) {
                 self.reportedNativeFadeHook = YES;
-                [self record:installed ? @"tooltip-native-fade-hook-ready" : @"tooltip-native-fade-hook-unavailable" query:nil preview:nil];
+                [self record:installed ? @"tooltip-native-fade-hook-ready" : @"tooltip-native-fade-hook-unavailable"];
             }
         }
     }
@@ -4331,7 +4299,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             primaryState.observedNativeDismissal = YES;
             keepsItem = NO;
             if (!primaryState.selectionSource) {
-                [self record:@"tooltip-subject-dismissed" query:@{@"subject": primaryState.subjectIdentity} preview:nil];
+                [self record:@"tooltip-subject-dismissed"];
             }
         }
         if (primaryState.deselectUntil) {
@@ -4392,7 +4360,7 @@ void InstallEncounterTooltips(void) {
     };
     coordinator.onCanvasCallbackStatus = ^(BOOL ready) {
         encounterTooltip.hasCanvas = ready;
-        [encounterTooltip record:ready ? @"canvas-callback-ready" : @"canvas-callback-unavailable" query:nil preview:nil];
+        [encounterTooltip record:ready ? @"canvas-callback-ready" : @"canvas-callback-unavailable"];
     };
     coordinator.onFrame = ^(GameFrameSnapshot *snapshot) {
         [encounterTooltip onFrame:snapshot];

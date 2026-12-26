@@ -26,7 +26,7 @@ static void TuneScale(int percent) {
         original = current;
     }
     UnitySetArg(asset, "set_renderScale", &wanted);
-    BPPDebugLog(@"display", [NSString stringWithFormat:@"scale=%d", percent]);
+    if (BPPDebugLogIsEnabled()) BPPDebugLog(@"display", [NSString stringWithFormat:@"scale=%d", percent]);
 }
 
 // Only write instance fields after validating the managed primitive type.
@@ -245,6 +245,10 @@ static void TuneSamples(BOOL limited) {
 static double lastTouch;
 static BOOL touching;
 
+void BPPDisplayCancelTouch(void) {
+    touching = NO;
+}
+
 void BPPDisplayTouch(BOOL active) {
     lastTouch = NSProcessInfo.processInfo.systemUptime;
     touching = active;
@@ -263,7 +267,7 @@ static void TuneInterval(BPPIdleState *idle, BOOL due) {
     int next = BPPIntervalRequest(idle, due, fps, current);
     if (next && UnityStaticSetter1(render, "set_renderFrameInterval", &next)) {
         idle->ownsInterval = next == 2;
-        BPPDebugLog(@"display", next == 2 ? @"interval=2" : @"interval=1");
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"display", [NSString stringWithFormat:@"interval=%d", next]);
     }
 }
 
@@ -273,7 +277,9 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *), double now,
     static BOOL limited, priority;
     static int mode, previousRequest = -1;
     static BPPIdleState idle;
-    if (!lastTouch || touching) lastTouch = now;
+    if (context == BPPPanel) BPPDisplayCancelTouch();
+    // Give the newly uncovered game a fresh activity window even after a long panel visit.
+    if (!lastTouch || touching || (idle.context == BPPPanel && context != BPPPanel)) lastTouch = now;
     BOOL powerChanged = NO;
     if (now >= nextPower) {
         nextPower = now + 5;

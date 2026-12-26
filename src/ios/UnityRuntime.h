@@ -67,6 +67,7 @@ typedef struct { UNITY_API(MEMBER) } UnityApi;
 extern UnityApi unity;
 #undef MEMBER
 
+// Atomic after the initial preferences read. Guard message construction on hot paths.
 BOOL BPPDebugLogIsEnabled(void);
 void BPPDebugLogSetEnabled(BOOL enabled);
 // Only fixed labels, validated enums, counts and status flags. No user or network content.

@@ -3,7 +3,7 @@
 #import "History.h"
 #import "GameEncounters.h"
 #import "PluginBundle.h"
-#import <os/log.h>
+#import "UnityRuntime.h"
 
 NSNotificationName const BPPWebHostDidResetNotification = @"BPPWebHostDidResetNotification";
 
@@ -139,7 +139,6 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 @property(nonatomic) NSUInteger historyTooltipGeneration;
 @property(nonatomic) BOOL tenWinOpening;
 @property(nonatomic) NSDictionary *tenWinRun;
-@property(nonatomic) NSMutableArray<NSDictionary *> *tenWinQueries;
 
 @property(nonatomic) BPPLoadingCoverView *loadingCover;
 @property(nonatomic) UIButton *errorBack;
@@ -151,7 +150,6 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 
 @property(nonatomic) BOOL inRun;
 @property(nonatomic) NSTimeInterval lobbyTransitionAt;
-@property(nonatomic) dispatch_queue_t logQueue;
 @end
 
 @implementation CoreWebHost
@@ -169,8 +167,6 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
         _server = [[CatalogServer alloc] initWithDirectory:directory];
         _hostURL = [NSURL URLWithString:@"host.html" relativeToURL:_server.pageURL].absoluteURL;
         _dataStore = WKWebsiteDataStore.nonPersistentDataStore;
-        _logQueue = dispatch_queue_create("com.bazaar.bpp.host-logs",
-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
         [NSNotificationCenter.defaultCenter addObserver:self
                                                selector:@selector(memoryWarning:)
                                                    name:UIApplicationDidReceiveMemoryWarningNotification
@@ -196,61 +192,16 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     self.loadingStatus.text = message;
     [self.loadingCover setNeedsLayout];
     [self.loadingCover layoutIfNeeded];
-    os_log_error(OS_LOG_DEFAULT, "BPP catalog load: %{public}@", message);
 }
 
 - (void)recordLoadError:(NSString *)stage panel:(NSString *)panel error:(NSError *)error {
-    NSString *domain = error.domain ?: @"Unknown";
-    NSInteger code = error.code;
-    NSString *desc = error.localizedDescription ?: @"";
-    id rawJsMessage = error.userInfo[@"WKJavaScriptExceptionMessage"];
-    NSString *jsException = [rawJsMessage isKindOfClass:NSString.class]
-        ? rawJsMessage
-        : ([rawJsMessage respondsToSelector:@selector(description)] ? [rawJsMessage description] : @"");
-    id rawJsLine = error.userInfo[@"WKJavaScriptExceptionLineNumber"];
-    NSNumber *jsLine = [rawJsLine isKindOfClass:NSNumber.class] ? rawJsLine : nil;
-
-    os_log_error(OS_LOG_DEFAULT,
-        "BPP web host error stage=%{public}@ panel=%{public}@ domain=%{public}@ code=%ld desc=%{public}@ js=%{public}@",
-        stage ?: @"", panel ?: @"", domain, (long)code, desc, jsException ?: @"");
-
-    NSMutableDictionary *entry = [@{
-        @"build": @BPP_BUILD_MARKER,
-        @"stage": stage ?: @"",
-        @"panel": panel ?: @"",
-        @"domain": domain,
-        @"code": @(code),
-        @"description": desc,
-        @"jsException": jsException ?: @"",
-        @"hostLoaded": @(self.hostLoaded),
-        @"hostScriptReady": @(self.hostScriptReady),
-        @"catalogReady": @(self.catalogReady),
-        @"tenWinReady": @(self.tenWinReady),
-        @"inRun": @(self.inRun),
-        @"openCount": @(self.openCount),
-        @"retryCount": @(self.panelRetryCount),
-        @"unixTime": @(NSDate.date.timeIntervalSince1970),
-    } mutableCopy];
-    if (jsLine) entry[@"jsLine"] = jsLine;
-
-    dispatch_async(self.logQueue, ^{
-        NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
-            inDomains:NSUserDomainMask].firstObject;
-        if (!caches) return;
-        NSURL *path = [caches URLByAppendingPathComponent:@"BPPCatalogLoadError.json"];
-        NSDictionary *existing = [NSJSONSerialization JSONObjectWithData:
-            [NSData dataWithContentsOfURL:path] ?: [NSData data] options:0 error:nil];
-        NSMutableArray *errors = [[existing isKindOfClass:NSDictionary.class] &&
-            [existing[@"errors"] isKindOfClass:NSArray.class] ? existing[@"errors"] : @[] mutableCopy];
-        if (errors.count >= 16) [errors removeObjectsInRange:NSMakeRange(0, errors.count - 15)];
-        [errors addObject:entry];
-        NSData *data = [NSJSONSerialization dataWithJSONObject:@{
-            @"build": @BPP_BUILD_MARKER,
-            @"latest": entry,
-            @"errors": errors,
-        } options:NSJSONWritingPrettyPrinted error:nil];
-        [data writeToURL:path atomically:YES];
-    });
+    if (!BPPDebugLogIsEnabled()) return;
+    NSString *domain = [error.domain isEqual:NSURLErrorDomain] ? @"url" :
+        [error.domain isEqual:WKErrorDomain] ? @"webkit" : @"other";
+    BPPDebugLog(@"webhost", [NSString stringWithFormat:
+        @"stage=%@ panel=%@ domain=%@ code=%ld loaded=%d ready=%d retry=%lu",
+        stage, panel, domain, (long)error.code, self.hostLoaded, self.hostScriptReady,
+        (unsigned long)self.panelRetryCount]);
 }
 
 - (UIButton *)fallbackButton:(NSString *)title action:(SEL)action {
@@ -424,7 +375,6 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"history"
         contentWorld:WKContentWorld.pageWorld];
     self.tenWinRun = nil;
-    self.tenWinQueries = nil;
     [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"catalog"];
     [self.webView stopLoading];
     [self.webView endEditing:YES];
@@ -769,7 +719,6 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 - (void)openTenWinWithRun:(NSDictionary *)run retryCount:(NSUInteger)retryCount {
     if (!self.window || self.catalogOpening || self.tenWinOpening || self.isAnyPanelVisible) return;
     self.tenWinRun = run ?: @{};
-    self.tenWinQueries = [NSMutableArray array];
     self.panelRetryCount = retryCount;
     self.hasLoadError = NO;
     self.activePanel = BPPHostPanelTenWin;
@@ -879,44 +828,18 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 }
 
 - (void)recordTenWin:(NSDictionary *)query {
-    if (!self.tenWinQueries) self.tenWinQueries = [NSMutableArray array];
-    if (self.tenWinQueries.count == 32) [self.tenWinQueries removeObjectAtIndex:0];
-    [self.tenWinQueries addObject:query];
-    NSDictionary *runSnapshot = [self.tenWinRun copy] ?: @{};
-    NSArray *queriesSnapshot = [self.tenWinQueries copy];
-    dispatch_async(self.logQueue, ^{
-        NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
-            inDomains:NSUserDomainMask].firstObject;
-        NSURL *directory = [support URLByAppendingPathComponent:@"BazaarRecommendation" isDirectory:YES];
-        [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
-        NSURL *path = [directory URLByAppendingPathComponent:@"BPPTenWin.json"];
-        NSData *data = [NSJSONSerialization dataWithJSONObject:@{
-            @"build": @BPP_BUILD_MARKER, @"run": runSnapshot, @"queries": queriesSnapshot
-        } options:NSJSONWritingPrettyPrinted error:nil];
-        [data writeToURL:path atomically:YES];
-    });
+    if (!BPPDebugLogIsEnabled()) return;
+    NSArray *selected = [query[@"selected"] isKindOfClass:NSArray.class] ? query[@"selected"] : nil;
+    NSArray *matches = [query[@"matches"] isKindOfClass:NSArray.class] ? query[@"matches"] : nil;
+    BPPDebugLog(@"ten-win", [NSString stringWithFormat:@"selected=%lu matches=%lu",
+        (unsigned long)selected.count, (unsigned long)matches.count]);
 }
 
-- (void)saveTiming:(NSDictionary *)timing {
-    NSMutableDictionary *sample = [NSMutableDictionary dictionaryWithDictionary:timing];
-    sample[@"build"] = @BPP_BUILD_MARKER;
-    sample[@"open"] = @(self.openCount);
-    if (self.documentMs) sample[@"webKitDocumentMs"] = self.documentMs;
-    sample[@"firstFrameMs"] = @((NSProcessInfo.processInfo.systemUptime - self.openedAt) * 1000);
-    dispatch_async(self.logQueue, ^{
-        NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-        NSURL *path = [caches URLByAppendingPathComponent:@"BPPCatalogTimings.json"];
-        NSDictionary *existing = [NSJSONSerialization JSONObjectWithData:
-            [NSData dataWithContentsOfURL:path] ?: [NSData data] options:0 error:nil];
-        NSMutableArray *opens = [[existing isKindOfClass:NSDictionary.class] &&
-            [existing[@"opens"] isKindOfClass:NSArray.class] ? existing[@"opens"] : @[] mutableCopy];
-        if (opens.count >= 16) [opens removeObjectsInRange:NSMakeRange(0, opens.count - 15)];
-        [opens addObject:sample];
-        NSData *data = [NSJSONSerialization dataWithJSONObject:@{
-            @"build": @BPP_BUILD_MARKER, @"latest": sample, @"opens": opens
-        } options:NSJSONWritingPrettyPrinted error:nil];
-        [data writeToURL:path atomically:YES];
-    });
+- (void)saveTiming {
+    if (!BPPDebugLogIsEnabled() || !self.openedAt) return;
+    BPPDebugLog(@"webhost", [NSString stringWithFormat:@"open=%lu documentMs=%.0f firstFrameMs=%.0f",
+        (unsigned long)self.openCount, self.documentMs.doubleValue,
+        (NSProcessInfo.processInfo.systemUptime - self.openedAt) * 1000]);
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -1018,11 +941,11 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     NSDictionary *payload = message.body;
     NSString *action = payload[@"action"];
     if ([action isEqual:@"document"]) {
-        self.documentMs = @((NSProcessInfo.processInfo.systemUptime - self.openedAt) * 1000);
+        if (BPPDebugLogIsEnabled()) self.documentMs = @((NSProcessInfo.processInfo.systemUptime - self.openedAt) * 1000);
     } else if ([action isEqual:@"hostReady"]) {
         [self markHostScriptReadyForWebView:message.webView];
     } else if ([action isEqual:@"timing"] && [payload[@"timing"] isKindOfClass:NSDictionary.class]) {
-        [self saveTiming:payload[@"timing"]];
+        [self saveTiming];
     } else if ([action isEqual:@"ready"]) {
         NSString *panel = payload[@"panel"];
         BOOL isTenWin = [panel isEqual:@"tenWin"] || (!panel && self.activePanel == BPPHostPanelTenWin);
@@ -1036,14 +959,9 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
                 [self clearCovers];
             }];
             [self revealPanelWebView];
-            if (!isTenWin) {
-                os_log_info(OS_LOG_DEFAULT, "BPP catalog shared Core active, build %{public}@", @BPP_BUILD_MARKER);
-            }
         }
     } else if ([action isEqual:@"snapshot"]) {
-        id revision = payload[@"revision"];
-        if ([revision isKindOfClass:NSString.class] && [[NSUUID alloc] initWithUUIDString:revision])
-            os_log_info(OS_LOG_DEFAULT, "BPP catalog using game cache, revision %{public}@", revision);
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"webhost", @"snapshot=1");
     } else if ([action isEqual:@"cacheTenWin"] && [payload[@"corpus"] isKindOfClass:NSString.class]) {
         [self.server saveTenWinCorpus:payload[@"corpus"]];
     } else if ([action isEqual:@"tenWinQuery"] && [payload[@"query"] isKindOfClass:NSDictionary.class]) {

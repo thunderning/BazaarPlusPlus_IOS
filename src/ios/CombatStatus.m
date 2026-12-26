@@ -74,12 +74,9 @@ static NSString *FormatElapsedMs(double ms) {
 @property(nonatomic) int32_t processedFrames;
 @property(nonatomic) int32_t speedOverrides;
 @property(nonatomic) BOOL hasFrameEvents;
-@property(nonatomic) uintptr_t lastFrameArg;
 @property(nonatomic) NSTimeInterval combatStartedAt;
 @property(nonatomic) BOOL pendingSpeedBroadcast;
 @property(nonatomic) BOOL inSpeedBroadcast;
-@property(nonatomic) NSString *eventHookDiag;
-@property(nonatomic) NSString *lastDiagWritten;
 
 @property(nonatomic) GCHandle gsmHandle;
 @property(nonatomic) NSTimeInterval nextGsmSearch;
@@ -103,7 +100,6 @@ static NSString *FormatElapsedMs(double ms) {
 @property(nonatomic) NSString *lastUiTime;
 @property(nonatomic) NSString *lastUiSpeed;
 @property(nonatomic) CGRect lastUiVault;
-@property(nonatomic) NSString *lastUiDiag;
 
 @property(nonatomic) BOOL lastEligible;
 @property(nonatomic) BOOL lastHiddenByHud;
@@ -161,23 +157,12 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
 }
 
 - (void)writeDiagnostics:(NSString *)reason {
-    NSString *diag = [NSString stringWithFormat:
-        @"%s\nreason=%@ enabled=%d active=%d paused=%d completed=%d elapsedMs=%.0f speed=%.2f "
-        @"frames=%d hasFrames=%d frameSub=%d speedSub=%d overrides=%d lastArg=%llu\n"
-        @"events=%@ vault=%@ ui=%@\n",
-        BPP_BUILD_MARKER, reason ?: @"-", _enabled, _isCombatPlaybackActive, _isPaused,
-        _hasCompletedCombat, _isCombatPlaybackActive ? _logicalElapsedMs : _lastCombatElapsedMs,
-        _speedMultiplier, _processedFrames, _hasFrameEvents, _frameEventSubscribed,
-        _speedEventSubscribed, _speedOverrides,
-        (unsigned long long)_lastFrameArg, _eventHookDiag ?: @"pending",
-        _hasVaultRect ? NSStringFromCGRect(_vaultNormRect) : @"none",
-        _lastUiDiag ?: @"-"];
-    if ([diag isEqual:_lastDiagWritten]) return;
-    _lastDiagWritten = diag;
-    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
-        inDomains:NSUserDomainMask].firstObject;
-    [diag writeToURL:[caches URLByAppendingPathComponent:@"BPPCombatClock.txt"]
-        atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    if (!BPPDebugLogIsEnabled()) return;
+    BPPDebugLog(@"combat-clock", [NSString stringWithFormat:
+        @"reason=%@ enabled=%d active=%d paused=%d completed=%d elapsedMs=%.0f speed=%.2f frames=%d frameSub=%d speedSub=%d",
+        reason, _enabled, _isCombatPlaybackActive, _isPaused, _hasCompletedCombat,
+        _isCombatPlaybackActive ? _logicalElapsedMs : _lastCombatElapsedMs, _speedMultiplier,
+        _processedFrames, _frameEventSubscribed, _speedEventSubscribed]);
 }
 
 - (Object *)resolveGameServiceManager:(NSTimeInterval)now {
@@ -239,7 +224,6 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     _isPaused = NO;
     _processedFrames = 0;
     _hasFrameEvents = NO;
-    _lastFrameArg = 0;
     _combatStartedAt = now;
     ClassInfo *timeClass = FindClass("UnityEngine", "Time");
     NSNumber *fc = timeClass ? UnityBoxedInt(UnityStaticGetter(timeClass, "get_frameCount")) : nil;
@@ -255,7 +239,6 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     if (!_isCombatPlaybackActive) return;
     _hasFrameEvents = YES;
     _processedFrames++;
-    _lastFrameArg = arg;
     _logicalElapsedMs = (double)MAX(_processedFrames - 1, 0) * 50.0;
 }
 
@@ -275,7 +258,6 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     _hasCompletedCombat = NO;
     _processedFrames = 0;
     _hasFrameEvents = NO;
-    _lastFrameArg = 0;
     _logicalElapsedMs = 0.0;
     _lastCombatElapsedMs = 0.0;
 }
@@ -293,7 +275,6 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     const MethodInfo *addStart = Method(unity.object_get_class(startedEvent), "AddListener", 2);
     const MethodInfo *addEnd = Method(unity.object_get_class(endedEvent), "AddListener", 2);
     if (!addStart || !addEnd) {
-        _eventHookDiag = @"add_listener_missing";
         [self writeDiagnostics:@"events_missing"];
         return;
     }
@@ -303,7 +284,6 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     Object *startDel = UnityCreateInvokeDelegate(startDelType, 0, zeroArgExpected, (void *)OnCombatStartedNative);
     Object *endDel = UnityCreateInvokeDelegate(endDelType, 0, zeroArgExpected, (void *)OnCombatEndedNative);
     if (!startDel || !endDel) {
-        _eventHookDiag = @"delegate_abi_mismatch";
         [self writeDiagnostics:@"events_abi_mismatch"];
         return;
     }
@@ -319,7 +299,6 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
         [self subscribeSpeedEvent:events];
         [self writeDiagnostics:@"events_subscribed"];
     } else {
-        _eventHookDiag = @"add_listener_failed";
         [self writeDiagnostics:@"events_subscribe_failed"];
     }
 }
@@ -335,17 +314,6 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
         BOOL okFrame = NO;
         Call(addFrame, frameEv, (void *[]){frameDel, NULL}, &okFrame);
         _frameEventSubscribed = okFrame;
-        _eventHookDiag = [NSString stringWithFormat:@"ready|frame_sub=%d", okFrame];
-        return;
-    }
-    const MethodInfo *invoke = delType ? Method(delType, "Invoke", 1) : NULL;
-    const uint32_t *insns = NULL;
-    if (invoke) memcpy(&insns, invoke, sizeof(insns));
-    if (insns) {
-        _eventHookDiag = [NSString stringWithFormat:@"ready|frame_sub=0|frame_invoke=%08x %08x %08x %08x %08x",
-            insns[0], insns[1], insns[2], insns[3], insns[4]];
-    } else {
-        _eventHookDiag = @"ready|frame_sub=0";
     }
 }
 
@@ -359,19 +327,15 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     static const uint32_t expectedAt25[6] = {
         0xf9400c09, 0xf9402008, 0xf9401401, 0xaa0803e0, 0x1e204100, 0xd63f0120
     };
-    NSString *err = nil;
     Object *speedDel = UnityCreateTriggerDelegate(delType, triggerSpeed, 25, expectedAt25,
                                                   sizeof(expectedAt25) / sizeof(expectedAt25[0]),
-                                                  (void *)OnCombatSpeedChangedNative, &err);
+                                                  (void *)OnCombatSpeedChangedNative, NULL);
     if (speedDel) {
         _speedChangedDelegate = unity.gchandle_new(speedDel, false);
         BOOL okSpeed = NO;
         Call(addSpeed, speedEv, (void *[]){speedDel, NULL}, &okSpeed);
         _speedEventSubscribed = okSpeed;
-        _eventHookDiag = [NSString stringWithFormat:@"%@|speed_sub=%d", _eventHookDiag ?: @"ready", okSpeed];
-        return;
     }
-    _eventHookDiag = [NSString stringWithFormat:@"%@|speed_sub=0|%@", _eventHookDiag ?: @"ready", err ?: @"unknown"];
 }
 
 - (void)broadcastSpeed:(float)speed now:(NSTimeInterval)now {
@@ -774,8 +738,6 @@ static void OnCombatSpeedChangedNative(void *target, const MethodInfo *method, f
     _lastUiTime = timeText;
     _lastUiSpeed = speedText;
     _lastUiVault = vault;
-    _lastUiDiag = [NSString stringWithFormat:@"vis=%d t=%@ s=%@ p=%d can=%d",
-        visible, timeText, speedText, paused, canToggle];
 
     NSDictionary *info = @{
         @"visible": @(visible),
