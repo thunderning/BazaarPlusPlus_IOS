@@ -1647,11 +1647,79 @@ static BOOL SetSettingsParent(Object *rect, Object *parent) {
     return Get(rect, "get_parent") == parent;
 }
 
-static void GroupDropdownRows(Object *section, Object *choiceGroup, Object **rows, size_t count,
-                              float width, float height) {
+static Object *NewSettingsRect(const char *name) {
     ClassInfo *type = FindClass("UnityEngine", "GameObject");
     ClassInfo *rectType = FindClass("UnityEngine", "RectTransform");
-    if (!type || !rectType || count < 2 || height <= 0) return;
+    if (!type || !rectType) return NULL;
+    const MethodInfo *ctor = Overload(type, ".ctor", 1, 0, FindClass("System", "String"));
+    const MethodInfo *add = Overload(type, "AddComponent", 1, 0, FindClass("System", "Type"));
+    Object *key = unity.type_get_object(unity.class_get_type(rectType));
+    if (!ctor || !add || !key) return NULL;
+    Object *go = unity.object_new(type);
+    if (!go) return NULL;
+    BOOL ok = NO;
+    Call(ctor, go, (void *[]){unity.string_new(name)}, &ok);
+    Object *rect = ok ? Call(add, go, (void *[]){key}, NULL) : NULL;
+    if (rect && Get(go, "get_transform") == rect) return rect;
+    UnityDestroyImmediate(go);
+    return NULL;
+}
+
+static BPPToggleHitCache SettingsToggleGeometry(Object *row, Object *control) {
+    Object *rect = Get(row, "get_rect");
+    Object *rowScale = Get(row, "get_lossyScale"), *controlScale = Get(control, "get_lossyScale");
+    if (!rect || !rowScale || !controlScale) return (BPPToggleHitCache){0};
+    const float *bounds = unity.object_unbox(rect);
+    const float *rs = unity.object_unbox(rowScale), *cs = unity.object_unbox(controlScale);
+    return (BPPToggleHitCache){bounds[0], bounds[1], bounds[2], bounds[3],
+        BPPToggleHitSize(bounds[2], bounds[3], rs[0], rs[1], cs[0], cs[1])};
+}
+
+static BOOL SettingsToggleHitArea(Object *row, Object *control, BPPToggleHitCache geometry) {
+    const char *name = "BPP_HitArea";
+    Object *area = SettingsFindTransform(control, name);
+    BPPSettingsSize size = geometry.hit;
+    if (!size.width || !isfinite(geometry.x) || !isfinite(geometry.y)) goto failed;
+    float center[] = {geometry.x + geometry.width * .5f, geometry.y + geometry.height * .5f, 0};
+    Object *world = Call(Overload(FindClass("UnityEngine", "Transform"), "TransformPoint", 1, 0,
+                                 FindClass("UnityEngine", "Vector3")), row, (void *[]){center}, NULL);
+    if (!world) goto failed;
+    float *position = unity.object_unbox(world);
+    if (!isfinite(position[0]) || !isfinite(position[1]) || !isfinite(position[2])) goto failed;
+
+    if (!area) area = NewSettingsRect(name);
+    if (!area) return NO;
+    // Exclude the transparent child from the Toggle's own layout group.
+    Object *layout = SettingsComponent(area, "LayoutElement", NO) ?: SettingsComponent(area, "LayoutElement", YES);
+    Object *image = SettingsComponent(area, "Image", NO) ?: SettingsComponent(area, "Image", YES);
+    bool on = true, off = false;
+    int32_t first = 0;
+    float mid[] = {.5f, .5f};
+    if (!image || !layout || !SetLayoutValue(layout, "set_ignoreLayout", &on) ||
+        !SetLayoutValue(image, "set_color", (float[]){0, 0, 0, 0}) ||
+        !SetLayoutValue(image, "set_raycastTarget", &on) ||
+        (Get(area, "get_parent") != control && !SetSettingsParent(area, control)) ||
+        !SetLayoutValue(area, "SetSiblingIndex", &first) ||
+        !SetLayoutValue(area, "set_anchorMin", mid) || !SetLayoutValue(area, "set_anchorMax", mid) ||
+        !SetLayoutValue(area, "set_pivot", mid) ||
+        !SetLayoutValue(area, "set_sizeDelta", (float[]){size.width, size.height}) ||
+        !SetLayoutValue(area, "set_position", position)) goto failed;
+
+    for (NSValue *entry in UnityComponentsInChildren(row, FindClass("TMPro", "TMP_Text"))) {
+        Object *label = entry.pointerValue, *transform = Get(label, "get_transform");
+        if (!transform || transform == control || SettingsChildOf(control, transform)) continue;
+        SetProperty(label, "set_raycastTarget", &off);
+    }
+    return YES;
+
+failed:
+    if (area) UnityDestroyImmediate(Get(area, "get_gameObject"));
+    return NO;
+}
+
+static void GroupDropdownRows(Object *section, Object *choiceGroup, Object **rows, size_t count,
+                              float width, float height) {
+    if (count < 2 || height <= 0) return;
     int indices[count];
     for (size_t i = 0; i < count; i++) {
         NSNumber *index = BoxedInteger(Get(rows[i], "GetSiblingIndex"));
@@ -1659,16 +1727,9 @@ static void GroupDropdownRows(Object *section, Object *choiceGroup, Object **row
         indices[i] = index.intValue;
     }
     int firstIndex = indices[0];
-    const MethodInfo *ctor = Overload(type, ".ctor", 1, 0, FindClass("System", "String"));
-    const MethodInfo *add = Overload(type, "AddComponent", 1, 0, FindClass("System", "Type"));
-    Object *key = unity.type_get_object(unity.class_get_type(rectType));
-    if (!ctor || !add || !key) return;
-    Object *go = unity.object_new(type);
-    if (!go) return;
-    BOOL ok = NO;
-    Call(ctor, go, (void *[]){unity.string_new("BPPDropdownGroup")}, &ok);
-    Object *container = ok ? Call(add, go, (void *[]){key}, NULL) : NULL;
-    if (!container || Get(go, "get_transform") != container) goto failed;
+    Object *container = NewSettingsRect("BPPDropdownGroup");
+    if (!container) return;
+    Object *go = Get(container, "get_gameObject");
 
     Object *group = SettingsComponent(container, "VerticalLayoutGroup", YES);
     Object *layout = SettingsComponent(container, "LayoutElement", YES);
@@ -2028,6 +2089,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     GCHandle _debugSetting;
     BOOL _previousDebugSetting;
     BOOL _sectionVisible;
+    BPPToggleHitCache _hitRows[6 + BPPExtraCount];
     float _donorHeight;
     NSString *_mountStatus;
     NSString *_metrics;
@@ -2058,6 +2120,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
     }
+    memset(_hitRows, 0, sizeof(_hitRows));
     _selected = NO;
     _sectionVisible = NO;
     _nativeNavigation = NO;
@@ -2082,10 +2145,29 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     SetProperty(toggle, "set_colors", block);
 }
 
+- (void)syncToggleHitAreas:(Object *)section force:(BOOL)force {
+    GCHandle toggles[] = {_setting, _combatSetting, _perfHudSetting, _replayRecordingSetting,
+                          _debugSetting, _skillSetting};
+    _Static_assert(sizeof(_hitRows) / sizeof(_hitRows[0]) == sizeof(toggles) / sizeof(toggles[0]) + BPPExtraCount,
+                   "Each settings row needs a geometry cache slot");
+    const size_t fixed = sizeof(toggles) / sizeof(toggles[0]);
+    for (size_t i = 0; i < fixed + BPPExtraCount; i++) {
+        if (i >= fixed && _dropdown[i - fixed]) continue;
+        GCHandle handle = i < fixed ? toggles[i] : _extra[i - fixed];
+        Object *control = handle ? Get(unity.gchandle_get_target(handle), "get_transform") : NULL;
+        Object *row = SettingsChildOf(section, control);
+        if (!row) continue;
+        BPPToggleHitCache current = SettingsToggleGeometry(row, control);
+        if (!force && BPPToggleHitMatches(_hitRows[i], current)) continue;
+        _hitRows[i] = SettingsToggleHitArea(row, control, current) ? current : (BPPToggleHitCache){0};
+    }
+}
+
 - (void)rebuildSection:(Object *)section content:(Object *)content {
     const MethodInfo *rebuild = Method(FindClass("UnityEngine.UI", "LayoutRebuilder"), "ForceRebuildLayoutImmediate", 1);
     Call(rebuild, NULL, (void *[]){section}, NULL);
     if (content) Call(rebuild, NULL, (void *[]){content}, NULL);
+    [self syncToggleHitAreas:section force:YES];
     Object *group = SettingsComponent(section, "VerticalLayoutGroup", NO);
     Object *row = SettingsChildOf(section, Get(unity.gchandle_get_target(_setting), "get_transform"));
     _metrics = [NSString stringWithFormat:@"rows=5 group=%d spacing=%.1f ctrlH=%d donorH=%.1f rowH=%.1f sectionH=%.1f",
@@ -2362,6 +2444,8 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     if (!_sectionVisible) {
         _sectionVisible = YES;
         [self rebuildSection:section content:Get(section, "get_parent")];
+    } else {
+        [self syncToggleHitAreas:section force:NO];
     }
     Object *nav = unity.gchandle_get_target(_navigation);
     Object *toggle = unity.gchandle_get_target(_setting);
