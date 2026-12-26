@@ -84,6 +84,9 @@ jobs:
             tests/native/test_runtime_and_frame.c src/ios/UnityRuntimeCache.c \
             src/ios/GameFrameSchedule.c -o "$RUNNER_TEMP/test_native"
           "$RUNNER_TEMP/test_native"
+          xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
+            tests/native/test_tooltip_presentation.c -o "$RUNNER_TEMP/test_tooltip_presentation"
+          "$RUNNER_TEMP/test_tooltip_presentation"
           for pair in rank_display:RankDisplay collection_filter:CollectionFilter; do
             xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
               "tests/native/test_${pair%:*}.c" "src/ios/${pair#*:}Math.c" -o "$RUNNER_TEMP/test_${pair%:*}"

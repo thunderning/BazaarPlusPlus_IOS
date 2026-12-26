@@ -1,4 +1,5 @@
 #import "TooltipDock.h"
+#include "TooltipPresentationRules.h"
 #import "TooltipExtras.h"
 #import "QoL.h"
 #import "RankDisplay.h"
@@ -1340,7 +1341,7 @@ static NSDictionary *ItemPedestalInput(ClassInfo *data, NSString *role, Object *
     return @{@"current": current ?: NSNull.null, @"offers": ids.array};
 }
 
-static Object *ItemCardController(ClassInfo *data, Object *card) {
+static Object *LookupCardController(ClassInfo *data, Object *card) {
     Object *lookup = StaticProperty(data, "CardAndSkillLookup");
     const MethodInfo *find = lookup ? Method(unity.object_get_class(lookup), "GetCardController", 1) : NULL;
     void *args[] = {card};
@@ -2705,7 +2706,7 @@ static NSArray *ItemPreviewInventoryState(Object *player) {
     if (self.previewCardController || !self.tooltipController || self.upgradeText) return;
     Object *tooltip = unity.gchandle_get_target(self.tooltipController);
     Object *card = unity.gchandle_get_target(self.item);
-    Object *cardController = ItemCardController(data, card);
+    Object *cardController = LookupCardController(data, card);
     BOOL active = NO;
     if (!cardController || !UnityFieldBool(cardController, "_isInUpgradePreview", &active)) {
         self.upgradeText = @"暂时无法显示升级效果";
@@ -3087,6 +3088,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 
 @interface TooltipDeferredFade : NSObject
 @property(nonatomic) GCHandle controller;
+@property(nonatomic) NSTimeInterval deadline;
 @property(nonatomic) uintptr_t tooltip;
 @property(nonatomic) const MethodInfo *method;
 @property(nonatomic) NativeTooltipFade start;
@@ -3164,7 +3166,8 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) NSString *subjectIdentity;
 @property(nonatomic) NSString *itemIdentity;
 @property(nonatomic) BOOL sharesPrimaryItem;
-@property(nonatomic) BOOL waiting;
+@property(nonatomic) NSTimeInterval waitDeadline;
+@property(nonatomic) BOOL nativeOnly;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL level;
 @property(nonatomic) uintptr_t passiveSlot;
@@ -3182,6 +3185,8 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @property(nonatomic) float lastEntranceX;
 @property(nonatomic) BOOL usesMobilePosition;
 @property(nonatomic) BOOL observedNativeDismissal;
+@property(nonatomic) NSTimeInterval deselectUntil;
+@property(nonatomic) uintptr_t selectionAppState;
 @property(nonatomic) GCHandle selectionSource;
 @property(nonatomic) NSString *original;
 @property(nonatomic) NSString *rendered;
@@ -3316,7 +3321,7 @@ BOOL BPPTooltipWaitingForReveal(Object *controller) {
     NSNumber *key = @((uintptr_t)controller);
     TooltipCanvasGate *gate = encounterTooltip.canvasGates[key];
     return gate.masks.count && !gate.dismissing &&
-        (encounterTooltip.presentations[key].waiting || gate.alpha <= .01f);
+        (encounterTooltip.presentations[key].waitDeadline || gate.alpha <= .01f);
 }
 
 void BPPConcealDockTransition(Object *controller, BOOL hidden) {
@@ -3700,26 +3705,37 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     return YES;
 }
 
+- (void)startDeferredFade:(Object *)controller {
+    NSNumber *key = @((uintptr_t)controller);
+    TooltipDeferredFade *deferred = self.deferredFades[key];
+    if (!deferred) return;
+    [self.deferredFades removeObjectForKey:key];
+    deferred.start(controller, deferred.method);
+}
+
+- (void)showNativeTooltip:(Object *)controller state:(TooltipPresentation *)state {
+    state.waitDeadline = 0;
+    state.ready = YES;
+    state.nativeOnly = YES;
+    [state.gate showWithAlpha:1];
+    [self startDeferredFade:controller];
+}
+
 - (void)presentController:(Object *)controller state:(TooltipPresentation *)state ready:(BOOL)ready {
     NSNumber *key = @((uintptr_t)controller);
     TooltipDeferredFade *deferred = self.deferredFades[key];
     if (!ready) {
-        if (!state.waiting) {
+        if (!state.waitDeadline) {
             [self record:deferred ? @"tooltip-native-fade-deferred" :
                 state.gate.masks.count ? @"tooltip-waiting-behind-primed-mask" : @"tooltip-mask-unavailable" query:nil preview:nil];
+            state.waitDeadline = BPPTooltipWaitDeadline(deferred.deadline, NSProcessInfo.processInfo.systemUptime);
         }
         [state.gate showWithAlpha:0];
-        state.waiting = YES;
         return;
     }
     state.ready = YES;
     BOOL concealed = state.gate.masks.count && state.gate.alpha == 0;
-    BOOL startedNativeFade = NO;
-    if (deferred) {
-        [self.deferredFades removeObjectForKey:key];
-        deferred.start(controller, deferred.method);
-        startedNativeFade = YES;
-    }
+    if (deferred) [self startDeferredFade:controller];
     if (state.subjectIdentity && state.gate.masks.count && FinishItemTooltipFadeIn(controller)) {
         [self record:@"tooltip-native-fade-completed-before-reveal"
             query:@{@"touch": @(itemTouchNumber), @"subject": state.subjectIdentity} preview:nil];
@@ -3757,12 +3773,12 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         }
         [self record:state.usesMobilePosition ? @"tooltip-fixed-right-entrance-after-layout" :
             state.entranceRect ? @"tooltip-right-entrance-after-layout" :
-            startedNativeFade ? @"tooltip-native-entrance-after-layout" : @"tooltip-fade-after-layout"
+            deferred ? @"tooltip-native-entrance-after-layout" : @"tooltip-fade-after-layout"
             query:state.subjectIdentity ? @{@"touch": @(itemTouchNumber), @"subject": state.subjectIdentity} : nil preview:nil];
     } else {
         [state.gate showWithAlpha:1];
     }
-    state.waiting = NO;
+    state.waitDeadline = 0;
 }
 
 - (void)advanceReveal:(TooltipPresentation *)state {
@@ -3807,7 +3823,8 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     NSString *itemIdentity = TooltipItemIdentity(card, item);
     NSString *subjectIdentity = TooltipSubjectIdentity(card, tooltip, item, hero);
     BOOL level = tooltip && hero && unity.class_is_assignable_from(hero, unity.object_get_class(tooltip));
-    BOOL eligible = level || IsEventCard(card);
+    BOOL event = IsEventCard(card);
+    BOOL eligible = level || event;
     if (!eligible && itemIdentity) {
         Object *owner = Get(card, "get_Owner");
         Object *player = Get(StaticProperty(data, "Run"), "get_Player");
@@ -3819,13 +3836,22 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     NSNumber *key = @((uintptr_t)controller);
     TooltipPresentation *state = self.presentations[key];
     if ([self.canvasGates[key] rejectsItem:subjectIdentity]) return NO;
+    if (event && BPPTooltipNeedsNative(event, level,
+            ManagedString(Get(PassiveText(PassiveEffect(controller)), "get_text")).length > 0)) {
+        // The mask is primed even before the first layout. Let Unity animate Active effects.
+        [self.deferredFades removeObjectForKey:key];
+        [self.canvasGates[key] showWithAlpha:1];
+        return NO;
+    }
     if (state.ready && !state.keepUntil) {
-        if (subjectIdentity && [state.subjectIdentity isEqual:subjectIdentity]) return YES;
+        if (subjectIdentity && [state.subjectIdentity isEqual:subjectIdentity]) return !state.nativeOnly;
         if (state.subject == (uintptr_t)tooltip || state.subject == (uintptr_t)card) return NO;
     }
     TooltipDeferredFade *pending = self.deferredFades[key];
     if (pending && pending.tooltip == (uintptr_t)tooltip) return YES;
+    NSTimeInterval deadline = [state.subjectIdentity isEqual:subjectIdentity] ? state.waitDeadline : 0;
     pending = [TooltipDeferredFade new];
+    pending.deadline = BPPTooltipWaitDeadline(deadline, NSProcessInfo.processInfo.systemUptime);
     pending.controller = unity.gchandle_new(controller, false);
     if (!pending.controller) return NO;
     pending.tooltip = (uintptr_t)tooltip;
@@ -3918,7 +3944,8 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                 continue;
             }
             [gate showWithAlpha:0];
-            if (state.subjectIdentity && state.keepUntil && (nativeTooltip || nativeCard)) {
+            // Keep the original source handle through finger-up even after Unity clears both fields.
+            if (state.subjectIdentity && state.keepUntil && (nativeTooltip || nativeCard || state.deselectUntil)) {
                 [self restoreText:state];
                 state.rendered = nil;
                 [seen addObject:key];
@@ -3967,7 +3994,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             }
             continue;
         }
-        if (state.ready && (sameRequest || sameSubject) && !state.keepUntil) {
+        if (state.ready && (sameRequest || sameSubject) && !state.keepUntil && !deferred) {
             [seen addObject:key];
             if (sameSubject && state.request != (uintptr_t)tooltip) {
                 state.request = (uintptr_t)tooltip;
@@ -3975,7 +4002,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                 [self record:@"tooltip-refresh-kept-entrance" query:nil preview:nil];
             }
             state.openingMark = openingMark;
-            if (subjectIdentity && state.gate.masks.count && FinishItemTooltipFadeIn(controller)) {
+            if (!state.nativeOnly && subjectIdentity && state.gate.masks.count && FinishItemTooltipFadeIn(controller)) {
                 [self record:@"tooltip-native-fade-completed-after-reveal" query:nil preview:nil];
             }
             [self keepRenderedText:state on:controller];
@@ -3996,17 +4023,19 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         BOOL itemInScope = item && (index == 0 || [itemIdentity isEqual:primaryIdentity]);
         BOOL itemWaiting = itemInScope && [self.itemPreviews waitingOnController:primaryController];
         if (!(level.intValue > 0 || event || package || itemInScope)) {
-            if (combat || tooltip || card) {
+            if (combat || tooltip || card || deferred) {
                 gate.dismissing = NO;
                 gate.dismissedItem = nil;
                 [gate showWithAlpha:1];
+                if (deferred) [self startDeferredFade:controller];
             }
             continue;
         }
         uintptr_t subject = (uintptr_t)((levelPlayer || event) && tooltip ? tooltip : card);
         if (!subject) continue;
         [seen addObject:key];
-        if (!state || (!sameSubject && (state.subject != subject || state.request != (uintptr_t)tooltip)) ||
+        if (!state || (state.ready && deferred) ||
+            (!sameSubject && (state.subject != subject || state.request != (uintptr_t)tooltip)) ||
             (state.keepUntil && (deferred || reopenedAfterDismissal || state.openingMark != openingMark))) {
             gate.dismissing = NO;
             gate.dismissedItem = nil;
@@ -4018,9 +4047,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             state.openingMark = openingMark;
             state.subjectIdentity = subjectIdentity;
             state.itemIdentity = itemIdentity;
-            if (itemIdentity && index == 0 && !combat) {
-                Object *source = ItemCardController(FindClass("TheBazaar", "Data"), card);
-                if (source) state.selectionSource = unity.gchandle_new(source, false);
+            if ((itemIdentity || event) && index == 0 && !combat) {
+                // 13629: GetCardController(Card) also returns EncounterController : CardController.
+                Object *source = LookupCardController(snapshot.dataClass, card);
+                if (UnityIsKind(source, FindClass("", "CardController"))) {
+                    state.selectionAppState = (uintptr_t)snapshot.appState;
+                    state.selectionSource = unity.gchandle_new(source, false);
+                }
             }
             state.sharesPrimaryItem = (itemInScope || (event && [subjectIdentity isEqual:primarySubject])) && index != 0;
             state.controller = unity.gchandle_new(controller, false);
@@ -4028,8 +4061,17 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             self.presentations[key] = state;
         }
         if (state.ready) continue;
+        if (BPPTooltipWaitExpired(state.waitDeadline ?: deferred.deadline, snapshot.now)) {
+            [self showNativeTooltip:controller state:state];
+            continue;
+        }
         if (itemWaiting) {
             [self presentController:controller state:state ready:NO];
+            continue;
+        }
+        NSString *native = !level && (event || package) ? ManagedString(Get(label, "get_text")) : @"";
+        if (BPPTooltipNeedsNative(event, level != nil, native.length > 0)) {
+            [self showNativeTooltip:controller state:state];
             continue;
         }
         if (!label || (!level && !event && !package)) {
@@ -4037,7 +4079,6 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
             continue;
         }
         NSString *identifier = level ? nil : TemplateID(Get(card, "get_TemplateId"));
-        NSString *native = level ? @"" : ManagedString(Get(label, "get_text"));
         if ((!level && (!identifier || !native.length || (!labelActive && !deferred))) ||
             (level && !stripActive && !deferred)) {
             [self presentController:controller state:state ready:NO];
@@ -4066,6 +4107,38 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     for (NSNumber *key in self.canvasGates.allKeys) {
         if (![controllers containsObject:key]) [self.canvasGates removeObjectForKey:key];
     }
+}
+
+- (void)retryDismissal:(TooltipPresentation *)state snapshot:(GameFrameSnapshot *)snapshot
+             sameTarget:(BOOL)sameTarget itemType:(ClassInfo *)itemType {
+    Object *source = unity.gchandle_get_target(state.selectionSource);
+    Object *card = Get(source, "get_CardData");
+    sameTarget = sameTarget && source && card && Get(source, "get_gameObject") &&
+        state.selectionAppState == (uintptr_t)snapshot.appState &&
+        [state.subjectIdentity isEqual:TooltipSubjectIdentity(card, NULL, itemType, NULL)] &&
+        LookupCardController(snapshot.dataClass, card) == source;
+    ClassInfo *base = FindClass("", "CardController");
+    Object *dragging = Call(Method(base, "get_IsAnyCardDragging", 0), NULL, NULL, NULL);
+    NSNumber *selection = ItemSelectionState(source);
+    Object *screen = Call(Method(FindClass("UnityEngine.InputSystem", "Touchscreen"), "get_current", 0), NULL, NULL, NULL);
+    Object *pressed = Get(Get(Get(screen, "get_primaryTouch"), "get_press"), "get_isPressed");
+    NSNumber *touches = IsClass(pressed, "Boolean") ? @(BoxedTrue(pressed)) :
+        BoxedInteger(Call(Method(FindClass("UnityEngine", "Input"), "get_touchCount", 0), NULL, NULL, NULL));
+    // Select writes 1. Unknown input or drag state cannot authorize a dismissal.
+    BPPDismissAction action = BPPTooltipDismissStep(snapshot.now, state.deselectUntil,
+        state.gate.dismissalTouch, itemTouchNumber, sameTarget, selection.intValue == 1,
+        !IsClass(dragging, "Boolean") || BoxedTrue(dragging), touches ? touches.intValue : -1);
+    if (action == BPPDismissWait) return;
+    state.deselectUntil = 0;
+    BOOL cleared = NO;
+    if (action == BPPDismissSend)
+        Call(Method(base, "ChangeStateAndDeselect", 0), source, NULL, &cleared);
+    [self record:state.itemIdentity ? @"tooltip-item-dismissed" : @"tooltip-subject-dismissed"
+        query:@{@"selectionBefore": selection ?: NSNull.null, @"deselected": @(cleared),
+            @"selectionAfter": ItemSelectionState(source) ?: NSNull.null,
+            @"dragging": dragging ? @(BoxedTrue(dragging)) : NSNull.null} preview:nil];
+    unity.gchandle_free(state.selectionSource);
+    state.selectionSource = 0;
 }
 
 - (void)onFrame:(GameFrameSnapshot *)snapshot {
@@ -4132,39 +4205,25 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         closePending = YES;
         keepsItem = NO;
     }
-    if (primaryState.subjectIdentity && primaryState.keepUntil && closePending && !currentCard && !deferred &&
-        !primaryState.observedNativeDismissal && !combat && primaryState.openingMark == TooltipOpeningMark(primary) &&
-        (!primaryData || primaryState.request == (uintptr_t)primaryData)) {
-        Object *displayed = Get(parent, "get_IsPrimaryTooltipDisplayed");
-        if (IsClass(displayed, "Boolean") && !BoxedTrue(displayed)) {
+    if (primaryState.subjectIdentity && primaryState.keepUntil &&
+        (!primaryState.observedNativeDismissal || primaryState.deselectUntil)) {
+        BOOL sameClosing = closePending && !currentCard && !deferred && !combat &&
+            primaryState.openingMark == TooltipOpeningMark(primary) &&
+            (!primaryData || primaryState.request == (uintptr_t)primaryData) && (!primaryCard || sameSubject);
+        Object *displayed = sameClosing ? Get(parent, "get_IsPrimaryTooltipDisplayed") : NULL;
+        BOOL stillHidden = IsClass(displayed, "Boolean") && !BoxedTrue(displayed);
+        if (stillHidden) {
+            if (!primaryState.observedNativeDismissal && primaryState.selectionSource)
+                primaryState.deselectUntil = now + 1.5;
             primaryState.observedNativeDismissal = YES;
             keepsItem = NO;
-            if (primaryState.itemIdentity) {
-                Object *source = primaryState.selectionSource ? unity.gchandle_get_target(primaryState.selectionSource) : NULL;
-                const MethodInfo *isDragging = source ? Method(unity.object_get_class(source), "get_IsAnyCardDragging", 0) : NULL;
-                Object *dragging = Call(isDragging, NULL, NULL, NULL);
-                NSNumber *selection = ItemSelectionState(source);
-                BOOL cleared = NO;
-                // In build 13334 Select writes 1. The native mobile dismissal resets it before Deselect.
-                if (selection.intValue == 1 && [primaryState.itemIdentity isEqual:TooltipItemIdentity(Get(source, "get_CardData"), itemType)] &&
-                    IsClass(dragging, "Boolean") && !BoxedTrue(dragging) &&
-                    Get(source, "get_gameObject")) {
-                    Object *screen = Call(Method(FindClass("UnityEngine.InputSystem", "Touchscreen"), "get_current", 0), NULL, NULL, NULL);
-                    Object *pressed = Get(Get(Get(screen, "get_primaryTouch"), "get_press"), "get_isPressed");
-                    NSNumber *touches = IsClass(pressed, "Boolean") ? @(BoxedTrue(pressed)) :
-                        BoxedInteger(Call(Method(FindClass("UnityEngine", "Input"), "get_touchCount", 0), NULL, NULL, NULL));
-                    // A new press can select this item again before its tooltip data arrives.
-                    // Never retry a dismissal across a subsequent input gesture.
-                    if (primaryState.gate.dismissalTouch == itemTouchNumber && touches && touches.integerValue == 0) {
-                        Call(Method(unity.object_get_class(source), "ChangeStateAndDeselect", 0), source, NULL, &cleared);
-                    }
-                }
-                [self record:@"tooltip-item-dismissed" query:@{@"selectionBefore": selection ?: NSNull.null,
-                    @"deselected": @(cleared), @"selectionAfter": ItemSelectionState(source) ?: NSNull.null,
-                    @"dragging": dragging ? @(BoxedTrue(dragging)) : NSNull.null} preview:nil];
-            } else {
+            if (!primaryState.selectionSource) {
                 [self record:@"tooltip-subject-dismissed" query:@{@"subject": primaryState.subjectIdentity} preview:nil];
             }
+        }
+        if (primaryState.deselectUntil) {
+            [self retryDismissal:primaryState snapshot:snapshot
+                sameTarget:stillHidden && !snapshot.changing && !snapshot.endOfRun itemType:itemType];
         }
     }
     if (keepsItem && !self.itemPreviews.keepingExitContent) [self.itemPreviews keepUpgradeValuesOnController:primary];
@@ -4180,7 +4239,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         [self.itemPreviews updateWithSnapshot:snapshot coordinator:coordinator controller:primary
                                        worker:[CoreWebHost sharedHost].encounterWebView];
     }
-    if (!snapshot.isFallbackTick || !coordinator.hasCanvasCallback) {
+    BOOL needsLayout = !snapshot.isFallbackTick || !coordinator.hasCanvasCallback || self.deferredFades.count;
+    if (!needsLayout) {
+        for (TooltipPresentation *state in self.presentations.allValues) {
+            if (state.waitDeadline) { needsLayout = YES; break; }
+        }
+    }
+    if (needsLayout) {
         [self presentDetailsWithSnapshot:snapshot];
     }
     if (background && !combat) {

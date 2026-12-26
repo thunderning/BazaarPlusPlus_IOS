@@ -55,6 +55,8 @@
 .history-status-icons > span { width:2em; height:2em; }
 .history-hourglass, .history-complete { background:url(run-state-badges.png) left center/300% 100% no-repeat; }
 .history-hourglass { background-position:right center; }
+.history-victory { color:#f5b942; filter:drop-shadow(0 1px 1px #210d07); }
+.history-victory svg { display:block; width:100%; height:100%; }
 .history-rank { display:grid; place-items:center; color:#bd7655; filter:drop-shadow(0 1px 1px #210d07); }
 .history-rank svg { width:100%; height:100%; }
 .history-rank.Silver { color:#b0c8dc; }
