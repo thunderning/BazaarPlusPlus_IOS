@@ -85,6 +85,9 @@ jobs:
             src/ios/GameFrameSchedule.c -o "$RUNNER_TEMP/test_native"
           "$RUNNER_TEMP/test_native"
           xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
+            tests/native/test_audio_bank_policy.c src/ios/AudioBankPolicy.c -o "$RUNNER_TEMP/test_audio_bank_policy"
+          "$RUNNER_TEMP/test_audio_bank_policy"
+          xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
             tests/native/test_tooltip_presentation.c -o "$RUNNER_TEMP/test_tooltip_presentation"
           "$RUNNER_TEMP/test_tooltip_presentation"
           for pair in rank_display:RankDisplay collection_filter:CollectionFilter; do

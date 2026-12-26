@@ -226,6 +226,41 @@ Object *UnityFieldObject(Object *object, const char *name) {
     return unity.field_get_value_object((FieldInfo *)info.field, object);
 }
 
+// Unlike UnityFieldObject, report missing metadata separately from a null reference.
+BOOL UnityReadReferenceField(Object *object, const char *name, Object **outValue) {
+    UnityCachedField info;
+    if (!object || !outValue || !ResolveCachedField(unity.object_get_class(object), name, &info) ||
+        info.ownerIsValue || info.isStatic || info.fieldIsValue || info.offset < 2 * sizeof(void *)) return NO;
+    const Type *type = unity.field_get_type((FieldInfo *)info.field);
+    if (!type || !unity.class_from_type(type)) return NO;
+    memcpy(outValue, (const uint8_t *)object + info.offset, sizeof(*outValue));
+    return YES;
+}
+
+BOOL UnityReadStaticBool(ClassInfo *owner, const char *name, BOOL *outValue) {
+    UnityCachedField info;
+    if (!owner || !outValue || !unity.class_is_inited(owner) || !ResolveCachedField(owner, name, &info) ||
+        !info.isStatic || info.kind != UNITY_FIELD_KIND_BOOL) return NO;
+    uint8_t value = 0xff;
+    unity.field_static_get_value((FieldInfo *)info.field, &value);
+    if (value > 1) return NO;
+    *outValue = value != 0;
+    return YES;
+}
+
+BOOL UnityReplaceInt32Field(Object *object, const char *name, int32_t expected, int32_t replacement) {
+    UnityCachedField info;
+    if (!object || !ResolveCachedField(unity.object_get_class(object), name, &info) ||
+        info.ownerIsValue || info.isStatic || info.kind != UNITY_FIELD_KIND_INT32 ||
+        info.offset < 2 * sizeof(void *) || info.offset % sizeof(int32_t)) return NO;
+    uint8_t *address = (uint8_t *)object + info.offset;
+    int32_t current;
+    memcpy(&current, address, sizeof current);
+    if (current != expected) return NO;
+    memcpy(address, &replacement, sizeof replacement);
+    return YES;
+}
+
 BOOL UnityFieldBool(Object *object, const char *name, BOOL *outValue) {
     if (!object || !name) return NO;
     UnityCachedField info;
@@ -518,9 +553,9 @@ NSArray<NSValue *> *UnityObjectsInList(Object *list, ClassInfo *elementType) {
         if (array) {
             ClassInfo *arrayType = unity.object_get_class(array);
             const MethodInfo *copy = Overload(type, "CopyTo", 1, 0, arrayType);
-            // Dictionary<TKey,TValue>.ValueCollection on 13334 only exposes
-            // CopyTo(TValue[], Int32). Never invoke a different two-arg overload.
-            if (!copy && !strcmp(unity.class_get_name(type) ?: "", "ValueCollection")) {
+            // Dictionary key/value views expose CopyTo(T[], Int32).
+            const char *view = unity.class_get_name(type) ?: "";
+            if (!copy && (!strcmp(view, "ValueCollection") || !strcmp(view, "KeyCollection"))) {
                 copy = Overload(type, "CopyTo", 2, 0, arrayType);
                 const Type *indexType = copy ? unity.method_get_param(copy, 1) : NULL;
                 ClassInfo *integer = FindClass("System", "Int32");
