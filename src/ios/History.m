@@ -1,6 +1,8 @@
 #import <UIKit/UIKit.h>
 #import "History.h"
 #import "BundleV6.h"
+#import "EndOfRunScreenshot.h"
+#include <stdatomic.h>
 #import "BundleOutbox.h"
 #import "BundleUploader.h"
 #import "NativeReplay.h"
@@ -220,6 +222,9 @@ static void RunGhostQuery(BPPHistoryServices *services, NSString *ticket, BOOL u
 }
 #endif
 
+static void StopSettlementShot(BPPShotAction reason);
+static atomic_bool sharingRevoked;
+
 void BPPHistoryRequest(NSDictionary *request, BOOL (^sourceOpen)(void), void (^reply)(id, NSString *)) {
     if (NRRequest(request,sourceOpen,reply)) return;
     NSString *action = request[@"action"];
@@ -237,9 +242,16 @@ void BPPHistoryRequest(NSDictionary *request, BOOL (^sourceOpen)(void), void (^r
             [services updateAccount:account];
             BOOL choice = [action isEqual:@"uploadChoice"];
             BPPBundleUploader *uploader = choice || [action isEqual:@"services"] ? Uploader() : nil;
+            // Close the capture gate before the service writes the opt-out file.
+            if (choice && [request[@"enabled"] isEqual:@NO]) atomic_store(&sharingRevoked, true);
             result = [services panel:request uploadQueue:choice ? nil : uploader.status];
+            if (choice && !result) atomic_store(&sharingRevoked, ![services uploadChoice]);
             if (choice && result) {
                 uploader.enabled = [services uploadChoice];
+                atomic_store(&sharingRevoked, !uploader.enabled);
+                if (!uploader.enabled) dispatch_async(dispatch_get_main_queue(), ^{
+                    StopSettlementShot(BPPShotDisabled);
+                });
                 if (uploader.enabled) [uploader armAt:(int64_t)NSDate.date.timeIntervalSince1970];
                 result = [services panel:@{@"action":@"services"} uploadQueue:uploader.status];
             }
@@ -485,53 +497,130 @@ static int StoredCounter(id value) {
 
 // Main-thread only. This sidecar is never passed to Checkpoint or the panel.
 static NSMutableDictionary *bundleFields;
-static __weak NSMutableDictionary *rankWindow;
+@interface BPPSettlement : NSObject
+@property(nonatomic, copy) NSDictionary *summary, *fields, *image;
+@property(nonatomic, copy) NSArray *battles;
+@property(nonatomic, strong) BPPEndOfRunScreenshot *shot;
+@property(nonatomic) BOOL waitingRank, waitingShot, sharing, sent;
+@end
+@implementation BPPSettlement
+@end
 
-static void QueueBundle(NSDictionary *summary, NSArray *battles, NSDictionary *fields) {
+static BPPSettlement *settlement;
+
+// Rank, frame, timeout and worker callbacks converge on main. Detach before
+// dispatching immutable snapshots, so late callbacks cannot enqueue twice.
+static void FlushSettlement(BPPSettlement *window) {
+    if (!window || window.sent || window.waitingShot) return;
+    // Keep the original fixed Ranked delay when sharing is off.
+    if (window.waitingRank && !(window.sharing && window.summary[@"endRank"])) return;
+    window.sent = YES;
+    if (settlement == window) settlement = nil;
+    NSDictionary *settled = window.summary, *fields = window.fields, *captured = window.image;
+    NSArray *battles = window.battles;
+    dispatch_async(BPPHistoryQueue(), ^{
+        @autoreleasepool {
+            NSMutableDictionary *run = [settled mutableCopy];
+            run[@"bundlerVersion"] = @BPP_PLUGIN_VERSION;
+            for (NSString *key in @[@"serverRunId",@"playerAccountId",@"playerDisplayName",@"attributes"])
+                run[key] = fields[key];
+            NSMutableArray *rows = [NSMutableArray array];
+            NSUInteger remaining = 64*1024*1024;
+            for (NSDictionary *battle in battles.reverseObjectEnumerator) {
+                NSMutableDictionary *row = [battle mutableCopy];
+                NSString *bid = row[@"id"];
+                NSDictionary *extra = fields[bid];
+                row[@"encounterId"] = extra[@"encounterId"];
+                NSMutableDictionary *other = [(row[@"opponent"] ?: row[@"duringCombat"][@"opponent"]) mutableCopy];
+                other[@"accountId"] = extra[@"accountId"];
+                row[@"opponent"] = other;
+                if (remaining && row[@"cards"][@"board"] && row[@"cards"][@"skills"] &&
+                    other[@"cards"][@"board"] && other[@"cards"][@"skills"]) {
+                    @autoreleasepool {
+                        NSArray<NSData *> *parts = NRBundleParts(run[@"id"],bid);
+                        NSUInteger size = 0;
+                        for (NSData *part in parts) size += part.length;
+                        if (size && size <= remaining) {
+                            row[@"replayParts"] = parts;
+                            remaining -= size;
+                        }
+                    }
+                }
+                [rows addObject:row];
+            }
+            NSDictionary *image = captured && [Services() uploadChoice] ? captured : nil;
+            NSData *data = BPPBundleV6Build(run,rows,image,NULL);
+            BOOL saved = data && BPPBundleOutboxPut(BPPBundleOutboxDirectory(),data,NULL);
+            if (saved) [Uploader() armAt:(int64_t)NSDate.date.timeIntervalSince1970];
+            BPPDebugLog(@"bundle", saved ? (image ? @"saved=1 shot=1" : @"saved=1 shot=0")
+                                        : data ? @"abort=store" : @"abort=encode");
+        }
+    });
+}
+
+static void StopSettlementShot(BPPShotAction reason) {
+    BPPSettlement *window = settlement;
+    if (reason == BPPShotDisabled) {
+        window.image = nil;
+        window.sharing = NO;
+    }
+    if (!window.waitingShot) return;
+    if (window.shot) {
+        [window.shot cancel:reason];
+    } else {
+        // Consent lookup is still queued. Never start a capture after leaving.
+        window.waitingShot = NO;
+        FlushSettlement(window);
+    }
+}
+
+static void QueueBundle(NSDictionary *summary, NSArray *battles, NSDictionary *fields, double entered) {
     if (!BPPBundleV6Identifier(fields[@"serverRunId"]) || !BPPBundleV6Identifier(fields[@"playerAccountId"])) {
         BPPDebugLog(@"bundle",@"skip=identity");
         return;
     }
-    NSMutableDictionary *window = [summary mutableCopy];
-    rankWindow = window;
-    BOOL wait = [summary[@"mode"] isEqual:@"Ranked"] && !summary[@"endRank"];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait ? 15*NSEC_PER_SEC : 0), dispatch_get_main_queue(), ^{
-        NSDictionary *settled = [window copy];
-        dispatch_async(BPPHistoryQueue(), ^{
-            @autoreleasepool {
-                NSMutableDictionary *run = [settled mutableCopy];
-                run[@"bundlerVersion"] = @BPP_PLUGIN_VERSION;
-                for (NSString *key in @[@"serverRunId",@"playerAccountId",@"playerDisplayName",@"attributes"])
-                    run[key] = fields[key];
-                NSMutableArray *rows = [NSMutableArray array];
-                NSUInteger remaining = 64*1024*1024;
-                for (NSDictionary *battle in battles.reverseObjectEnumerator) {
-                    NSMutableDictionary *row = [battle mutableCopy];
-                    NSString *bid = row[@"id"];
-                    NSDictionary *extra = fields[bid];
-                    row[@"encounterId"] = extra[@"encounterId"];
-                    NSMutableDictionary *other = [(row[@"opponent"] ?: row[@"duringCombat"][@"opponent"]) mutableCopy];
-                    other[@"accountId"] = extra[@"accountId"];
-                    row[@"opponent"] = other;
-                    if (remaining && row[@"cards"][@"board"] && row[@"cards"][@"skills"] &&
-                        other[@"cards"][@"board"] && other[@"cards"][@"skills"]) {
-                        @autoreleasepool {
-                            NSArray<NSData *> *parts = NRBundleParts(run[@"id"],bid);
-                            NSUInteger size = 0;
-                            for (NSData *part in parts) size += part.length;
-                            if (size && size <= remaining) {
-                                row[@"replayParts"] = parts;
-                                remaining -= size;
-                            }
-                        }
-                    }
-                    [rows addObject:row];
-                }
-                NSData *data = BPPBundleV6Build(run,rows,nil,NULL);
-                BOOL saved = data && BPPBundleOutboxPut(BPPBundleOutboxDirectory(),data,NULL);
-                if (saved) [Uploader() armAt:(int64_t)NSDate.date.timeIntervalSince1970];
-                BPPDebugLog(@"bundle", saved ? @"saved=1" : data ? @"abort=store" : @"abort=encode");
+    StopSettlementShot(BPPShotLeft);
+    BPPSettlement *window = [BPPSettlement new];
+    settlement = window;
+    window.summary = summary;
+    window.fields = fields;
+    window.battles = battles;
+    window.waitingShot = YES;
+    window.waitingRank = [summary[@"mode"] isEqual:@"Ranked"] && !summary[@"endRank"];
+    if (window.waitingRank) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            window.waitingRank = NO;
+            FlushSettlement(window);
+        });
+    }
+    __weak BPPSettlement *weakWindow = window;
+    dispatch_async(BPPHistoryQueue(), ^{
+        BOOL enabled = [Services() uploadChoice];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!window.waitingShot || settlement != window) return;
+            if (!enabled || atomic_load(&sharingRevoked)) {
+                BPPDebugLog(@"screenshot",@"skip=disabled");
+                StopSettlementShot(BPPShotDisabled);
+                return;
             }
+            window.sharing = YES;
+            double remaining = entered + BPPShotWindow - NSProcessInfo.processInfo.systemUptime;
+            if (remaining <= 0) {
+                BPPDebugLog(@"screenshot",@"skip=timeout");
+                StopSettlementShot(BPPShotTimeout);
+                return;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining*NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (settlement == weakWindow) StopSettlementShot(BPPShotTimeout);
+            });
+            window.shot = [[BPPEndOfRunScreenshot alloc] initWithEntry:entered completion:^(NSDictionary *image) {
+                BPPSettlement *owner = weakWindow;
+                owner.image = image;
+                owner.shot = nil;
+                owner.waitingShot = NO;
+                FlushSettlement(owner);
+            }];
         });
     });
 }
@@ -543,7 +632,7 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
     static BPPCheckpointWriter *writer;
     static NSDictionary *summary, *latest;
     static NSMutableArray<NSDictionary *> *battles;
-    static NSTimeInterval nextRead, rankDeadline, lastFrame;
+    static NSTimeInterval nextRead, rankDeadline, lastFrame, enteredEnd;
     if (playback) {
         // Track foreground lobby continuity without sampling the replay Run.
         if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
@@ -572,6 +661,9 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
     if (frame.isReplay) return;
     Object *run = frame.run;
     BOOL same = run && historyHandle && unity.gchandle_get_target(historyHandle) == run;
+    // Include loading/transition frames in the ten-second capture budget.
+    if (!end || !same) enteredEnd = 0;
+    else if (!enteredEnd) enteredEnd = frame.now;
     BOOL lobby = !frame.changing && frame.settingsAnchorAvailable && !frame.settingsInRun &&
                  !frame.clockInRun && !frame.role && !frame.combat && !frame.endOfRun && !end;
     BOOL transition = frame.changing || (!frame.appState && !lobby);
@@ -591,7 +683,10 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
                 NSDictionary *updated = WithRefreshedRank(summary);
                 if (updated) {
                     RefreshRank(summary, updated);
-                    if ([rankWindow[@"id"] isEqual:updated[@"id"]]) [rankWindow addEntriesFromDictionary:updated];
+                    if ([settlement.summary[@"id"] isEqual:updated[@"id"]]) {
+                        settlement.summary = updated;
+                        FlushSettlement(settlement);
+                    }
                     summary = updated;
                 }
             }
@@ -811,7 +906,7 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
     if (end) {
         if (bundleFields) {
             bundleFields[@"attributes"] = ReadHistoryPlayerAttributes(frame.player) ?: latest[@"attributes"];
-            QueueBundle(summary,[battles copy],[bundleFields copy]);
+            QueueBundle(summary,[battles copy],[bundleFields copy],enteredEnd);
             bundleFields = nil;
         }
         settledSegment = currentRunID;
@@ -1006,9 +1101,18 @@ static NSDictionary *LiveGameAuth(void) {
 }
 
 void BPPHistoryTick(GameFrameSnapshot *frame) {
+    static dispatch_once_t startup;
+    dispatch_once(&startup, ^{
+        [BPPEndOfRunScreenshot cleanOnStartup];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                StopSettlementShot(BPPShotLeft);
+            }];
+    });
     if (frame.isLowFreq && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
         BPPHistorySyncAccount();
     if (NativeReplayPlaybackActive()) {
+        StopSettlementShot(BPPShotLeft);
         RecordHistory(frame, YES);
         NRPlaybackTick(frame);
         return;
@@ -1021,9 +1125,18 @@ void BPPHistoryTick(GameFrameSnapshot *frame) {
         BPPDebugLog(@"spectate", spectating ? @"enter" : @"exit");
     }
     if (spectating) {
+        StopSettlementShot(BPPShotLeft);
         bundleFields = nil;
         NRObserve(frame, YES);
         return;
+    }
+    if (settlement.waitingShot) {
+        if (!frame.endOfRun || frame.isReplay || !historyHandle || !frame.run ||
+            unity.gchandle_get_target(historyHandle) != frame.run ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+            StopSettlementShot(BPPShotLeft);
+        else if (atomic_load(&sharingRevoked)) StopSettlementShot(BPPShotDisabled);
+        else [settlement.shot observe:frame];
     }
     RecordHistory(frame, NO);
     if (!frame.isLowFreq) return;

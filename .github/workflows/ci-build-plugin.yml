@@ -98,6 +98,10 @@ jobs:
           export BPP_BUNDLE_SAMPLE="$RUNNER_TEMP/native.bundle"
           "$RUNNER_TEMP/test_bundle_v6"
           python -B tests/test_bundle_v6_interop.py
+          xcrun --sdk macosx clang -fobjc-arc -fblocks -Isrc/ios tests/native/test_end_of_run_screenshot.m \
+            src/ios/EndOfRunScreenshot.m src/ios/BundleV6.m src/ios/BundleV6MsgPack.c \
+            -framework Foundation -framework ImageIO -framework CoreGraphics -lz -o "$RUNNER_TEMP/test_end_of_run_screenshot"
+          "$RUNNER_TEMP/test_end_of_run_screenshot"
           xcrun --sdk macosx clang -fobjc-arc -fblocks -DBPP_UPLOAD_TEST -Isrc/ios tests/native/test_bundle_uploader.m src/ios/BundleUploader.m src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -framework Foundation -lz -o "$RUNNER_TEMP/test_bundle_uploader"
           "$RUNNER_TEMP/test_bundle_uploader"
 

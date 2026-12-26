@@ -43,6 +43,7 @@ run_c native_replay_gate src/ios/NativeReplayGate.c
 run_objc history_archive src/ios/HistoryArchive.m src/ios/HistoryStore.c
 run_objc history_services src/ios/HistoryServices.m src/ios/HistoryArchive.m src/ios/HistoryStore.c
 run_objc bundle_v6 src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -lz
+run_objc end_of_run_screenshot src/ios/EndOfRunScreenshot.m src/ios/BundleV6.m src/ios/BundleV6MsgPack.c -lz
 # GNUstep includes objc/blocks_runtime.h, packaged as Block.h on Debian.
 mkdir -p "$output/objc"
 printf '#include <Block.h>\n' > "$output/objc/blocks_runtime.h"
