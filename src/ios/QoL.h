@@ -12,6 +12,9 @@ int BPPRankPreference(NSUserDefaults *defaults);
 enum { BPPModeRow = 5, BPPSizeRow, BPPExtraCount };
 int BPPFramePreference(NSUserDefaults *defaults);
 int BPPPreviewPercent(NSUserDefaults *defaults);
+static inline float BPPScaledFontSize(float base, int percent) {
+    return base * (percent / 100.0f);
+}
 #define BPPScale @"BPPRenderScale"
 
 // GCHandle is uintptr_t. Keep the full pointer width across NSNumber storage.

@@ -1,4 +1,5 @@
 #import "ItemPreviewView.h"
+#import "QoL.h"
 #include <math.h>
 
 typedef struct { float x, y; } PreviewVector;
@@ -203,6 +204,9 @@ static BOOL ToggleOn(PreviewSwitch control) {
     PreviewSwitch _upgrade;
     PreviewSwitch _enchant;
     float _fontSize;
+    float _upgradeBaseFontSize;
+    float _enchantBaseFontSize;
+    int _drawnPreviewPercent;
     float _rowHeight;
     float _trackHeight;
     float _trackWidth;
@@ -287,9 +291,11 @@ static BOOL ToggleOn(PreviewSwitch control) {
     Object *rect = Get(root, "get_transform");
     _upgrade = [self newSwitchNamed:"升级预览" at:_topPad fontSource:fontSource sprite:sprite];
     _enchant = [self newSwitchNamed:"附魔预览" at:_topPad + _rowHeight + _gap fontSource:fontSource sprite:sprite];
-    _upgradeLabel = [self retainObject:NewLabel(NewChild(rect, "Upgrade effects"), fontSource, _fontSize, "", NO)];
+    _upgradeBaseFontSize = _fontSize;
+    _enchantBaseFontSize = fminf(_fontSize, nativeSize * 1.05f);
+    _upgradeLabel = [self retainObject:NewLabel(NewChild(rect, "Upgrade effects"), fontSource, _upgradeBaseFontSize, "", NO)];
     _enchantmentLabel = [self retainObject:NewLabel(NewChild(rect, "Enchantment effects"),
-        fontSource, fminf(_fontSize, nativeSize * 1.05f), "", NO)];
+        fontSource, _enchantBaseFontSize, "", NO)];
     if (!_scroll || !_content || !_layout || !_upgrade.control || !_enchant.control || !_upgradeLabel || !_enchantmentLabel) {
         [self remove];
         return nil;
@@ -425,9 +431,18 @@ static BOOL ToggleOn(PreviewSwitch control) {
     float contentW = rect ? ((const float *)unity.object_unbox(rect))[2] : 0;
     if (!isfinite(contentW) || contentW < 40) return;
     BOOL upgradeOn = self.upgradeOn, enchantOn = self.enchantOn;
-    if (_width == contentW && _drawnExtraTop == _extraTop && _drawnUpgrade == upgradeOn && _drawnEnchant == enchantOn &&
+    int percent = BPPPreviewPercent(NSUserDefaults.standardUserDefaults);
+    if (_drawnPreviewPercent == percent && _width == contentW && _drawnExtraTop == _extraTop &&
+        _drawnUpgrade == upgradeOn && _drawnEnchant == enchantOn &&
         (_upgradeText == upgrade || [_upgradeText isEqual:upgrade]) &&
         (_enchantmentText == enchantment || [_enchantmentText isEqual:enchantment])) return;
+    if (_drawnPreviewPercent != percent) {
+        float upgradeSize = BPPScaledFontSize(_upgradeBaseFontSize, percent);
+        float enchantSize = BPPScaledFontSize(_enchantBaseFontSize, percent);
+        SetValue(Target(_upgradeLabel), "set_fontSize", &upgradeSize);
+        SetValue(Target(_enchantmentLabel), "set_fontSize", &enchantSize);
+        _drawnPreviewPercent = percent;
+    }
     if (enchantOn != _drawnEnchant) _showEnchantFromTop = enchantOn;
     _width = contentW;
     _drawnExtraTop = _extraTop;

@@ -27,6 +27,9 @@ int main(void) {
     @autoreleasepool {
         QoLTestDefaults *settings = [QoLTestDefaults new];
         assert(BPPFramePreference(settings) == 0 && BPPPreviewPercent(settings) == 75);
+        assert(BPPScaledFontSize(39.f, BPPPreviewPercent(settings)) == 29.25f);
+        assert(fabsf(BPPScaledFontSize(39.f, 90) - 35.1f) < .001f);
+        assert(BPPScaledFontSize(40.95f, 100) == 40.95f);
         for (int row = BPPModeRow; row <= BPPSizeRow; ++row) {
             int count = row == BPPModeRow ? 4 : 3;
             for (NSString *lang in @[@"en", @"zh-Hans", @"zh-Hant"])
