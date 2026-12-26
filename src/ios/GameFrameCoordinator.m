@@ -1,4 +1,6 @@
 #import "DisplayTuning.h"
+#import "AudioBankSupervisor.h"
+#import "NativeReplayGate.h"
 #import "TooltipDock.h"
 #import "GameFrameCoordinator.h"
 #import "RankDisplay.h"
@@ -746,6 +748,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     // No stale Unity references from the lobby. Only the replay driver and clock
     // consume this sample. The full path resumes as soon as return starts.
     if (NativeReplayReducedFrame()) {
+        BPPAudioBankReset();
         BPPDisplayTick(FindAllObjects, now, BPPProtected, 0);
         BPPRankDisplayTick(false, false, false, now, NULL);
         BPPCollectionFilterTick(false, false, now);
@@ -886,6 +889,11 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     bool outsideRun = !replayGuard && !changing && !isReplay && !combat && !clockInRun && !role && !endOfRun;
     bool collections = outsideRun && UnityUnboxBool(UnityStaticGetter(
         FindClass("TheBazaar.UI", "CollectionUIController"), "InCollectionsScene"));
+    // Data.Run can retain default player data on the menu. Require the live
+    // lobby anchor, a known menu scene and the same run exclusions as rank.
+    BOOL audioLobby = context == BPPLobby && outsideRun && !collections && NRLobbyName(activeScene);
+    if (!audioLobby) BPPAudioBankReset();
+    if (plan.isLowFreq) BPPAudioBankTick(now, audioLobby);
     BPPCollectionFilterTick(collections, plan.isLowFreq, now);
     BPPRankDisplayTick(outsideRun && !collections && ![activeScene isEqual:@"GameScene"],
                        !replayGuard && endOfRun && !changing, plan.isLowFreq, now, player);
