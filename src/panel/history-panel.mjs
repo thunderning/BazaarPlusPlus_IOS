@@ -937,10 +937,10 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
       health.textContent = "本地数据库已连接 · 普通对局可离线查看";
       const sharing = el("div", "history-service-line");
       const label = enabled ? "关闭" : "开启";
-      const policy = "游戏在前台且非对局时后台自动上传 · 不含结算截图";
+      const policy = "游戏在前台且非对局时后台自动上传 · 含结算截图";
       const prompt = state.uploadAvailable
         ? enabled ? "关闭 BazaarDB 上传？立即取消当前上传，待传包保留在本机。"
-          : "开启 BazaarDB 上传？将发送本机待传及后续对局包，包含玩家账号标识、昵称、对局与回放数据。" + policy + "。"
+          : "开启 BazaarDB 上传？将发送本机待传及后续对局包，包含玩家账号标识、昵称、对局、回放与结算截图数据。" + policy + "。"
         : label + "本机上传偏好？当前不发送对局包，绑定时会提交游戏账号和绑定码。";
       sharing.append(el("h3", "", "BazaarDB 数据共享"), button("上传偏好 · " + (enabled ? "开" : "关"),
         () => dialog(prompt, "确认" + label, { action:"uploadChoice", enabled:!enabled }, () => services(select))));
