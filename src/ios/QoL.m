@@ -18,6 +18,16 @@ BPPSettingsSize BPPToggleHitSize(float width, float height, float rowX, float ro
     return w > 0 && h > 0 ? (BPPSettingsSize){w, h} : (BPPSettingsSize){0};
 }
 
+BOOL BPPToggleHitMatches(BPPToggleHitCache previous, BPPToggleHitCache current) {
+    return isfinite(current.x) && isfinite(current.y) &&
+        isfinite(current.width) && current.width > 0 && isfinite(current.height) && current.height > 0 &&
+        isfinite(current.hit.width) && current.hit.width > 0 &&
+        isfinite(current.hit.height) && current.hit.height > 0 &&
+        previous.x == current.x && previous.y == current.y &&
+        previous.width == current.width && previous.height == current.height &&
+        previous.hit.width == current.hit.width && previous.hit.height == current.hit.height;
+}
+
 static int ChoicePreference(NSUserDefaults *defaults, NSString *key, int row) {
     id value = [defaults objectForKey:key];
     if ([value isKindOfClass:NSNumber.class]) {

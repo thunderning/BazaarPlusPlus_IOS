@@ -1665,15 +1665,22 @@ static Object *NewSettingsRect(const char *name) {
     return NULL;
 }
 
-static BOOL SettingsToggleHitArea(Object *row, Object *control, const float *bounds) {
+static BPPToggleHitCache SettingsToggleGeometry(Object *row, Object *control) {
+    Object *rect = Get(row, "get_rect");
+    Object *rowScale = Get(row, "get_lossyScale"), *controlScale = Get(control, "get_lossyScale");
+    if (!rect || !rowScale || !controlScale) return (BPPToggleHitCache){0};
+    const float *bounds = unity.object_unbox(rect);
+    const float *rs = unity.object_unbox(rowScale), *cs = unity.object_unbox(controlScale);
+    return (BPPToggleHitCache){bounds[0], bounds[1], bounds[2], bounds[3],
+        BPPToggleHitSize(bounds[2], bounds[3], rs[0], rs[1], cs[0], cs[1])};
+}
+
+static BOOL SettingsToggleHitArea(Object *row, Object *control, BPPToggleHitCache geometry) {
     const char *name = "BPP_HitArea";
     Object *area = SettingsFindTransform(control, name);
-    Object *rowScale = Get(row, "get_lossyScale"), *controlScale = Get(control, "get_lossyScale");
-    if (!bounds || !rowScale || !controlScale) goto failed;
-    const float *rs = unity.object_unbox(rowScale), *cs = unity.object_unbox(controlScale);
-    BPPSettingsSize size = BPPToggleHitSize(bounds[2], bounds[3], rs[0], rs[1], cs[0], cs[1]);
-    if (!size.width) goto failed;
-    float center[] = {bounds[0] + bounds[2] * .5f, bounds[1] + bounds[3] * .5f, 0};
+    BPPSettingsSize size = geometry.hit;
+    if (!size.width || !isfinite(geometry.x) || !isfinite(geometry.y)) goto failed;
+    float center[] = {geometry.x + geometry.width * .5f, geometry.y + geometry.height * .5f, 0};
     Object *world = Call(Overload(FindClass("UnityEngine", "Transform"), "TransformPoint", 1, 0,
                                  FindClass("UnityEngine", "Vector3")), row, (void *[]){center}, NULL);
     if (!world) goto failed;
@@ -2082,7 +2089,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     GCHandle _debugSetting;
     BOOL _previousDebugSetting;
     BOOL _sectionVisible;
-    BPPSettingsSize _hitRows[6 + BPPExtraCount];
+    BPPToggleHitCache _hitRows[6 + BPPExtraCount];
     float _donorHeight;
     NSString *_mountStatus;
     NSString *_metrics;
@@ -2113,6 +2120,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
     }
+    memset(_hitRows, 0, sizeof(_hitRows));
     _selected = NO;
     _sectionVisible = NO;
     _nativeNavigation = NO;
@@ -2149,13 +2157,9 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         Object *control = handle ? Get(unity.gchandle_get_target(handle), "get_transform") : NULL;
         Object *row = SettingsChildOf(section, control);
         if (!row) continue;
-        Object *rect = Get(row, "get_rect");
-        const float *bounds = rect ? unity.object_unbox(rect) : NULL;
-        BPPSettingsSize previous = _hitRows[i];
-        if (!force && bounds && previous.width > 0 &&
-            previous.width == bounds[2] && previous.height == bounds[3]) continue;
-        _hitRows[i] = SettingsToggleHitArea(row, control, bounds)
-            ? (BPPSettingsSize){bounds[2], bounds[3]} : (BPPSettingsSize){0};
+        BPPToggleHitCache current = SettingsToggleGeometry(row, control);
+        if (!force && BPPToggleHitMatches(_hitRows[i], current)) continue;
+        _hitRows[i] = SettingsToggleHitArea(row, control, current) ? current : (BPPToggleHitCache){0};
     }
 }
 

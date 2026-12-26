@@ -43,8 +43,37 @@ static void testToggleHitSize(void) {
     assert(size.width == 0 && size.height == 0);
 }
 
+static void testToggleHitCache(void) {
+    BPPToggleHitCache cached = {-160, -22, 320, 44, BPPToggleHitSize(320, 44, 1, 1, 1, 1)};
+    BPPToggleHitCache current = cached;
+    assert(BPPToggleHitMatches(cached, current));
+    current.hit = BPPToggleHitSize(320, 44, 2, 1, 1, 1);
+    assert(!BPPToggleHitMatches(cached, current));
+    current.hit = BPPToggleHitSize(320, 44, 1, 1, 1, 2);
+    assert(!BPPToggleHitMatches(cached, current));
+    current = cached;
+    current.x += 1;
+    assert(!BPPToggleHitMatches(cached, current));
+    current = cached;
+    current.y += 1;
+    assert(!BPPToggleHitMatches(cached, current));
+
+    BPPToggleHitCache empty = {0};
+    assert(!BPPToggleHitMatches(empty, empty));
+    current = cached;
+    current.width = 0;
+    assert(!BPPToggleHitMatches(current, current));
+    current = cached;
+    current.hit = BPPToggleHitSize(320, 44, 1, 1, 0, 1);
+    assert(!BPPToggleHitMatches(current, current));
+    current = cached;
+    current.y = INFINITY;
+    assert(!BPPToggleHitMatches(current, current));
+}
+
 int main(void) {
     testToggleHitSize();
+    testToggleHitCache();
     @autoreleasepool {
         QoLTestDefaults *settings = [QoLTestDefaults new];
         assert(BPPFramePreference(settings) == 0 && BPPPreviewPercent(settings) == 75);
