@@ -61,34 +61,37 @@ static int PreferenceTarget(void) {
     return FrameTarget(NO, 0, target);
 }
 
-// The explicit modes own Application.targetFrameRate only until Game is selected.
-// Restore the pre-override value only while our last write is still present.
-static void TuneTarget(int target, BOOL explicitMode) {
-    static int original, written;
-    static BOOL owned;
-    if (!target && !owned) return;
-    ClassInfo *app = FindClass("UnityEngine", "Application");
-    int current;
-    if (!UnityReadInt32(UnityStaticGetter(app, "get_targetFrameRate"), &current)) return;
-    if (owned && current != written) owned = NO;
-    if (!explicitMode && owned) {
-        if (!target && !UnityStaticSetter1(app, "set_targetFrameRate", &original)) return;
-        owned = NO;
-    }
-    if (target <= 0 || target == current) return;
-    if (UnityStaticSetter1(app, "set_targetFrameRate", &target) && explicitMode) {
-        if (!owned) original = current;
-        owned = YES;
-        written = target;
-    }
-}
-
 static void TuneFrames(NSArray<NSValue *> *(*findAll)(ClassInfo *), int request, BOOL priority) {
     static NSMutableDictionary<NSValue *, NSNumber *> *held;
     static NSMutableDictionary<NSNumber *, NSNumber *> *timings;
-    static BOOL priorityWasHeld;
-    BOOL enabled = !request && priority;
-    if (!enabled) {
+    static BOOL ownsTarget;
+    static int originalTarget, writtenTarget;
+    BOOL enabled = BPPFrameControlEnabled(request, priority);
+    if (!enabled && !ownsTarget && !held.count && !timings.count) return;
+
+    Object *controller = NULL, *quality = NULL;
+    BOOL capped = NO, adaptive = NO;
+    float baseline = 0;
+    if (enabled) {
+        for (NSValue *entry in findAll(FindClass("TheBazaar.QualityFramework", "PerformanceController"))) {
+            Object *candidate = entry.pointerValue;
+            BOOL initialized = NO;
+            if (!UnityFieldBool(candidate, "_isInitialized", &initialized) || !initialized ||
+                !Method(unity.object_get_class(candidate), "ApplySettings", 0) ||
+                !UnityFieldBool(candidate, "_adaptivePerformanceIsActive", &adaptive) || adaptive) continue;
+            quality = UnityFieldObject(candidate, "_currentQualitySetting");
+            if (!UnityFieldBool(quality, "DynamicFrameCapping", &capped) ||
+                !UnityFieldFloat(candidate, "_targetFrameTimeing", &baseline)) continue;
+            controller = candidate;
+            break;
+        }
+    }
+    // Capture the pre-hold target before ApplySettings can replace it.
+    ClassInfo *app = FindClass("UnityEngine", "Application");
+    int before;
+    if (!UnityReadInt32(UnityStaticGetter(app, "get_targetFrameRate"), &before)) return;
+    if (!controller) {
+        BOOL reapply = held.count > 0;
         bool on = true;
         for (NSValue *key in held.allKeys) {
             GCHandle handle = BPPHandleFromNumber(held[key]);
@@ -101,9 +104,6 @@ static void TuneFrames(NSArray<NSValue *> *(*findAll)(ClassInfo *), int request,
             [held removeObjectForKey:key];
         }
         if (held.count) return;
-    }
-    if (!enabled && !request) {
-        TuneTarget(0, NO);
         for (NSNumber *key in timings.allKeys) {
             GCHandle handle = BPPHandleFromNumber(key);
             if (!handle) {
@@ -113,32 +113,24 @@ static void TuneFrames(NSArray<NSValue *> *(*findAll)(ClassInfo *), int request,
             Object *controller = unity.gchandle_get_target(handle);
             float original = timings[key].floatValue;
             BOOL ready = NO;
-            if (UnityFieldBool(controller, "_isInitialized", &ready) && ready && priorityWasHeld)
+            if (reapply && UnityFieldBool(controller, "_isInitialized", &ready) && ready)
                 Get(controller, "ApplySettings");
             if (controller && !WritePrimitive(controller, "_targetFrameTimeing", "Single", &original)) continue;
             unity.gchandle_free(handle);
             [timings removeObjectForKey:key];
             BPPDebugLog(@"display", @"cap and timing restored");
         }
-        if (!timings.count) priorityWasHeld = NO;
-        return;
-    }
-    TuneTarget(request, request != 0);
-    for (NSValue *entry in findAll(FindClass("TheBazaar.QualityFramework", "PerformanceController"))) {
-        Object *controller = entry.pointerValue;
-        BOOL initialized = NO, adaptive = NO, capped = NO;
-        if (!UnityFieldBool(controller, "_isInitialized", &initialized) || !initialized ||
-            !Method(unity.object_get_class(controller), "ApplySettings", 0)) continue;
-        Object *quality = NULL;
-        if (enabled) {
-            if (!UnityFieldBool(controller, "_adaptivePerformanceIsActive", &adaptive) || adaptive) continue;
-            quality = UnityFieldObject(controller, "_currentQualitySetting");
-            if (!UnityFieldBool(quality, "DynamicFrameCapping", &capped)) continue;
-            priorityWasHeld = YES;
+        // Explicit modes still set the application target on adaptive or absent controllers.
+        if (!request) {
+            if (ownsTarget && before == writtenTarget &&
+                !UnityStaticSetter1(app, "set_targetFrameRate", &originalTarget)) return;
+            ownsTarget = NO;
+            return;
         }
-        // ApplySettings can change timing before our explicit write.
-        float baseline;
-        if (!UnityFieldFloat(controller, "_targetFrameTimeing", &baseline)) continue;
+    }
+
+    if (!ownsTarget) originalTarget = before;
+    if (controller) {
         NSNumber *owner = nil;
         for (NSNumber *handle in timings) {
             GCHandle saved = BPPHandleFromNumber(handle);
@@ -155,7 +147,7 @@ static void TuneFrames(NSArray<NSValue *> *(*findAll)(ClassInfo *), int request,
         }
         timings[owner] = QoLSavedTiming(timings[owner], baseline);
         NSValue *key = [NSValue valueWithPointer:quality];
-        if (enabled && CapChange(enabled, adaptive, capped, held[key] != nil) < 0) {
+        if (CapChange(enabled, adaptive, capped, held[key] != nil) < 0) {
             if (!held) held = [NSMutableDictionary dictionary];
             if (!held[key]) {
                 GCHandle handle = unity.gchandle_new(quality, false);
@@ -167,16 +159,45 @@ static void TuneFrames(NSArray<NSValue *> *(*findAll)(ClassInfo *), int request,
             Get(controller, "ApplySettings");
             BPPDebugLog(@"display", @"cap held");
         }
-        int target = request ?: MIN(PreferenceTarget(), 120);
-        if (target <= 0) return;
-        if (!request) TuneTarget(target, NO);
+    }
+
+    int target = request ?: MIN(PreferenceTarget(), 120);
+    int current;
+    if (!UnityReadInt32(UnityStaticGetter(app, "get_targetFrameRate"), &current)) return;
+    if (target <= 0) {
+        if (current != before) {
+            ownsTarget = YES;
+            writtenTarget = current;
+        }
+        return;
+    }
+    if (current != target && !UnityStaticSetter1(app, "set_targetFrameRate", &target)) return;
+    ownsTarget = YES;
+    writtenTarget = target;
+    if (controller) {
         float ms = 1000.f / target, old;
         if (UnityFieldFloat(controller, "_targetFrameTimeing", &old) && fabsf(ms - old) > .01f)
             WritePrimitive(controller, "_targetFrameTimeing", "Single", &ms);
-        return;
     }
 }
 
+static void LogFrameTarget(int request) {
+    static int lastRequest = -1, lastRead;
+    static BOOL lastValid;
+    if (!BPPDebugLogIsEnabled()) {
+        lastRequest = -1;
+        return;
+    }
+    int actual = 0;
+    BOOL valid = UnityReadInt32(UnityStaticGetter(FindClass("UnityEngine", "Application"),
+                                                "get_targetFrameRate"), &actual);
+    if (request == lastRequest && valid == lastValid && actual == lastRead) return;
+    lastRequest = request;
+    lastValid = valid;
+    lastRead = actual;
+    BPPDebugLog(@"display", [NSString stringWithFormat:@"fps=%d read=%@", request,
+                             valid ? @(actual).stringValue : @"--"]);
+}
 
 static BOOL SetSamples(Object *asset, int value) {
     const MethodInfo *method = Method(unity.object_get_class(asset), "set_msaaSampleCount", 1);
@@ -277,8 +298,7 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *), double now,
     BOOL tuneFrames = refresh || request != previousRequest;
     if (tuneFrames) {
         TuneFrames(findAll, request, priority);
-        if (request != previousRequest)
-            BPPDebugLog(@"display", [NSString stringWithFormat:@"fps=%d", request]);
+        LogFrameTarget(request);
         previousRequest = request;
     }
     if (powerChanged || tuneFrames) TuneSamples(limited);

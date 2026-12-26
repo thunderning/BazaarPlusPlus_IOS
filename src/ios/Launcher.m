@@ -30,7 +30,8 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
     CGFloat _minimumContentWidth;
     CADisplayLink *_displayLink;
     CFTimeInterval _lastTimestamp;
-    NSUInteger _frameCount;
+    int32_t _lastRenderedFrame;
+    BOOL _hasRenderedFrame;
     double _currentFPS;
     uint64_t _peakFootprintBytes;
 }
@@ -62,9 +63,9 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
 
 - (void)start {
     if (_displayLink) return;
-    _frameCount = 0;
+    _hasRenderedFrame = NO;
     _lastTimestamp = 0;
-    _currentFPS = 0;
+    _currentFPS = -1;
     _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [self refreshMetrics];
@@ -76,16 +77,14 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
 }
 
 - (void)tick:(CADisplayLink *)link {
-    if (_lastTimestamp == 0) {
-        _lastTimestamp = link.timestamp;
-        _frameCount = 0;
-        return;
-    }
-    _frameCount++;
     CFTimeInterval elapsed = link.timestamp - _lastTimestamp;
-    if (elapsed < 0.5) return;
-    _currentFPS = (double)_frameCount / elapsed;
-    _frameCount = 0;
+    if (_lastTimestamp && elapsed < 0.5) return;
+    int32_t rendered = 0;
+    BOOL valid = BindUnity() && UnityReadInt32(
+        UnityStaticGetter(FindClass("UnityEngine", "Time"), "get_renderedFrameCount"), &rendered);
+    _currentFPS = valid && _hasRenderedFrame ? BPPRenderedFPS(_lastRenderedFrame, rendered, elapsed) : -1;
+    _hasRenderedFrame = valid;
+    _lastRenderedFrame = rendered;
     _lastTimestamp = link.timestamp;
     [self refreshMetrics];
 }
@@ -102,7 +101,7 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
     double peakMB = _peakFootprintBytes > 0 ? (double)_peakFootprintBytes / (1024.0 * 1024.0) : -1.0;
     size_t available = os_proc_available_memory();
     double leftMB = available > 0 ? (double)available / (1024.0 * 1024.0) : -1.0;
-    NSString *fpsStr = _currentFPS > 0.0 ? [NSString stringWithFormat:@"%4.1f", _currentFPS] : @"--";
+    NSString *fpsStr = _currentFPS >= 0.0 ? [NSString stringWithFormat:@"%4.1f", _currentFPS] : @"--";
     NSString *memStr = memMB >= 0.0 ? [NSString stringWithFormat:@"%.0f", memMB] : @"--";
     NSString *pkStr = peakMB >= 0.0 ? [NSString stringWithFormat:@"%.0f", peakMB] : @"--";
     NSString *leftStr = leftMB >= 0.0 ? [NSString stringWithFormat:@"%.0f", leftMB] : @"--";

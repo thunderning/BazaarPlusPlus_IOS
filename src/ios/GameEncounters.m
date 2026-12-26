@@ -3170,6 +3170,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @end
 
 @interface TooltipPresentation : NSObject
+@property(nonatomic) int previewPercent;
 @property(nonatomic) GCHandle controller;
 @property(nonatomic) uintptr_t subject;
 @property(nonatomic) uintptr_t request;
@@ -3684,8 +3685,9 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     if (!level && (!native.length || ![native isEqual:original])) return NO;
     NSString *formatted = [[preview stringByReplacingOccurrencesOfString:@"<line-height=1.4em>" withString:@"<line-height=1.55em>"]
         stringByReplacingOccurrencesOfString:@"<line-height=1.9em>" withString:@"<line-height=1.85em>"];
+    int percent = BPPPreviewPercent(NSUserDefaults.standardUserDefaults);
     NSString *combined = [NSString stringWithFormat:@"%@<size=%d%%><line-height=1.55em>%@</line-height></size>",
-        level ? @"" : [original stringByAppendingString:@"\n"], BPPPreviewPercent(NSUserDefaults.standardUserDefaults), formatted];
+        level ? @"" : [original stringByAppendingString:@"\n"], percent, BPPScaleInnerSizes(formatted, percent)];
     if (level) {
         state.passiveVisible = BoxedTrue(Get(Field(controller, "passiveEffectParentVisibilityControl"), "IsVisible"));
         state.dividerVisible = BoxedTrue(Get(Field(controller, "dividerParent"), "get_activeSelf"));
@@ -3708,8 +3710,17 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         return NO;
     }
     state.level = level;
-    if (selection) BPPDebugLog(@"tooltip", [NSString stringWithFormat:@"%@ %@ length=%lu",
-        level ? @"level" : event ? @"event" : @"package", selection, (unsigned long)combined.length]);
+    state.previewPercent = percent;
+    if (selection) {
+        Object *textObject = PassiveText(effect);
+        Object *sizing = Get(textObject, "get_enableAutoSizing");
+        int automatic = UnityIsClass(sizing, "Boolean") ? UnityUnboxBool(sizing) : -1;
+        float fontSize = -1;
+        UnityUnboxFloat(Get(textObject, "get_fontSize"), &fontSize);
+        BPPDebugLog(@"tooltip", [NSString stringWithFormat:@"%@ %@ length=%lu size=%d%% auto=%d fs=%.1f",
+            level ? @"level" : event ? @"event" : @"package", selection, (unsigned long)combined.length,
+            percent, automatic, fontSize]);
+    }
     state.passiveSlot = (uintptr_t)effect;
     state.original = native;
     state.rendered = ManagedString(Get(PassiveText(effect), "get_text")) ?: combined;
@@ -4004,6 +4015,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                 state.rendered = nil;
             }
             continue;
+        }
+        if (state.rendered && !state.keepUntil && !deferred &&
+            state.previewPercent != BPPPreviewPercent(NSUserDefaults.standardUserDefaults)) {
+            // Recompose from the native text, never from the previous scaled preview.
+            [self restoreText:state];
+            state.rendered = nil;
+            state.ready = NO;
         }
         if (state.ready && (sameRequest || sameSubject) && !state.keepUntil && !deferred) {
             [seen addObject:key];

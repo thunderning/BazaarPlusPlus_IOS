@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { enchantmentLabel, projectTemplates } from "../src/panel/catalog-data.mjs";
+import { catalogLabels } from "../src/panel/catalog-panel.mjs";
+
+test("catalog filter labels retain Chinese defaults when translations repeat the filter keys", () => {
+  const expected = {
+    Quest: "任务", QuestReference: "任务相关", FlyingReference: "飞行相关", HasteReference: "加速相关",
+    CooldownReference: "冷却相关", SlowReference: "减速相关", FreezeReference: "冻结相关",
+    DamageReference: "伤害相关", ShieldReference: "护盾相关", HealReference: "治疗相关",
+    HealthReference: "生命值相关", BurnReference: "灼烧相关", PoisonReference: "剧毒相关",
+    RegenReference: "生命再生相关", CritReference: "暴击相关", AmmoReference: "弹药相关",
+    RageReference: "怒火相关", TempoReference: "节奏相关", EconomyReference: "经济相关", PotionReference: "药水相关",
+  };
+  const fallback = Object.fromEntries(Object.keys(expected).map(key => [key, key]));
+  for (const labels of [catalogLabels(), catalogLabels(fallback)]) {
+    for (const [key, value] of Object.entries(expected)) assert.equal(labels[key], value, key);
+  }
+  assert.equal(catalogLabels({ Quest: "任務" }).Quest, "任務");
+  assert.equal(catalogLabels({ Quest: "" }).Quest, "任务");
+});
 
 test("history resolves saved enchantment names without treating unrelated tags as enchants", () => {
   const labels = { Icy: "寒冰", Toxic: "毒素", Freeze: "冻结" };

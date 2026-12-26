@@ -101,6 +101,9 @@ static inline int NextScale(NSInteger n) {
         default: return 100;
     }
 }
+static inline BOOL BPPFrameControlEnabled(int request, BOOL priority) {
+    return request > 0 || priority;
+}
 static inline int CapChange(BOOL enabled, BOOL adaptive, BOOL capped, BOOL held) {
     if (!enabled) return held ? 1 : 0;
     return !adaptive && capped ? -1 : 0;
@@ -114,6 +117,7 @@ static inline NSNumber *QoLSavedTiming(NSNumber *saved, float current) {
 
 NSString *QoLAppendMissing(NSString *base, NSString *missing);
 NSString *QoLTitle(NSString *base, NSString *english);
+NSString *BPPScaleInnerSizes(NSString *value, int percent);
 NSString *QoLReward(NSString *base, NSString *passive, NSString *active);
 NSString *QoLBase(NSString *current, NSString *original, NSString *written);
 NSString *QoLMissing(NSSet *present, NSString *language);

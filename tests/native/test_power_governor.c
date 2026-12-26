@@ -2,6 +2,14 @@
 #include <assert.h>
 
 int main(void) {
+    assert(BPPRenderedFPS(100, 115, .5) == 30);
+    assert(BPPRenderedFPS(100, 145, .75) == 60);
+    assert(BPPRenderedFPS(100, 100, .5) == 0);
+    assert(BPPRenderedFPS(100, 0, .5) < 0);
+    assert(BPPRenderedFPS(INT32_MAX, INT32_MIN, .5) < 0);
+    assert(BPPRenderedFPS(INT32_MIN, INT32_MAX, .5) < 0);
+    assert(BPPRenderedFPS(0, 1000, .5) < 0);
+    assert(BPPRenderedFPS(0, 1, 0) < 0);
     assert(BPPRequestedFPS(BPPGameFPS, 0, BPPLobby) == 0);
     assert(BPPRequestedFPS(-1, 0, BPPLobby) == 0);
     assert(BPPRequestedFPS(BPPFixed30, 0, BPPPlaying) == 30);

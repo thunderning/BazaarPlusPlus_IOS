@@ -12,6 +12,12 @@ typedef struct {
 } BPPIdleState;
 
 int BPPRequestedFPS(int mode, double idle, BPPDisplayContext context);
+static inline double BPPRenderedFPS(int32_t previous, int32_t current, double elapsed) {
+    int64_t frames = (int64_t)current - previous;
+    // Allow sampling jitter above 120 Hz, but reject discontinuities and counter resets.
+    if (elapsed <= 0 || frames < 0 || frames > 240 * elapsed) return -1;
+    return frames / elapsed;
+}
 static inline int BPPIdleFPS(int target, int preference, int maximum) {
     return target > 0 ? target : preference > 0 ? preference : maximum;
 }
