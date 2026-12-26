@@ -11,6 +11,7 @@
 #import "NativeReplay.h"
 #import "HistoryMenu.h"
 #import "CoreWebHost.h"
+#import "CatalogArtwork.h"
 #import "GameEncounters.h"
 #import "GameFrameSchedule.h"
 #import <UIKit/UIKit.h>
@@ -236,8 +237,7 @@ static BOOL WorldToScreen2D(Object *camera, ClassInfo *vec3Type, float x, float 
     return YES;
 }
 
-static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
-    if (outDiag) *outDiag = @"none";
+static CGRect NormalizedScreenRect(Object *component) {
     if (!component) return CGRectZero;
     ClassInfo *rectType = FindClass("UnityEngine", "RectTransform");
     ClassInfo *compType = FindClass("UnityEngine", "Component");
@@ -253,12 +253,10 @@ static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
         }
     }
     if (!rect) {
-        if (outDiag) *outDiag = @"no-rect";
         return CGRectZero;
     }
     Object *rootCanvas = FindRootCanvas(component);
     if (!rootCanvas) {
-        if (outDiag) *outDiag = @"no-canvas";
         return CGRectZero;
     }
     NSString *renderMode = UnityEnumName(Get(rootCanvas, "get_renderMode"));
@@ -270,19 +268,16 @@ static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
     uint32_t align = 0;
     int32_t stride = vec3Type ? unity.class_value_size(vec3Type, &align) : 0;
     if (stride != 12) {
-        if (outDiag) *outDiag = @"no-vec3";
         return CGRectZero;
     }
     Object *corners = unity.array_new(vec3Type, 4);
     const MethodInfo *getCorners = Method(unity.object_get_class(rect), "GetWorldCorners", 1);
     if (!corners || !getCorners) {
-        if (outDiag) *outDiag = @"no-corners-api";
         return CGRectZero;
     }
     BOOL gotCorners = NO;
     Call(getCorners, rect, (void *[]){corners}, &gotCorners);
     if (!gotCorners) {
-        if (outDiag) *outDiag = @"corners-call-failed";
         return CGRectZero;
     }
 
@@ -296,8 +291,6 @@ static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
     float blX = 0, blY = 0, trX = 0, trY = 0;
     if (!WorldToScreen2D(camera, vec3Type, c0.x, c0.y, c0.z, &blX, &blY) ||
         !WorldToScreen2D(camera, vec3Type, c2.x, c2.y, c2.z, &trX, &trY)) {
-        if (outDiag) *outDiag = [NSString stringWithFormat:@"proj-fail mode=%@ cam=%d",
-            renderMode ?: @"?", camera != NULL];
         return CGRectZero;
     }
 
@@ -322,8 +315,6 @@ static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
         h = UnityBoxedUInt(Get(camera, "get_pixelHeight")).intValue;
     }
     if (w <= 0 || h <= 0) {
-        if (outDiag) *outDiag = [NSString stringWithFormat:@"no-screen mode=%@ cam=%d",
-            renderMode ?: @"?", camera != NULL];
         return CGRectZero;
     }
 
@@ -331,10 +322,6 @@ static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
     CGFloat ny = ((CGFloat)h - trY) / (CGFloat)h;
     CGFloat nw = (trX - blX) / (CGFloat)w;
     CGFloat nh = (trY - blY) / (CGFloat)h;
-    if (outDiag) {
-        *outDiag = [NSString stringWithFormat:@"mode=%@ cam=%d scr=%dx%d norm=(%.3f,%.3f,%.3f,%.3f)",
-            renderMode ?: @"?", camera != NULL, w, h, nx, ny, nw, nh];
-    }
     if (!isfinite(nx) || !isfinite(ny) || !isfinite(nw) || !isfinite(nh)) return CGRectZero;
     if (nw <= 0.005 || nh <= 0.005 || nw >= 0.5 || nh >= 0.5) return CGRectZero;
     CGFloat cx = nx + nw * 0.5, cy = ny + nh * 0.5;
@@ -363,13 +350,10 @@ static CGRect NormalizedScreenRect(Object *component, NSString **outDiag) {
 @property(nonatomic) GCHandle betweenSceneHandle;
 @property(nonatomic) GCHandle searchTransitionHandle;
 @property(nonatomic) GCHandle appLoadingHandle;
-@property(nonatomic) NSMutableArray<NSString *> *hudHistory;
-@property(nonatomic) NSString *lastHudHistoryKey;
 @property(nonatomic) BOOL hudPosted;
 @property(nonatomic) BOOL lastHudVisible;
 @property(nonatomic) BOOL lastHudInRun;
 @property(nonatomic) CGRect lastGearRect;
-@property(nonatomic) NSString *lastHudDiag;
 @property(nonatomic) GameFrameSnapshot *snapshot;
 - (void)tickFromCanvas:(BOOL)fromCanvas;
 @end
@@ -673,7 +657,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     access.fightMenuOpen = UnityIsActiveInHierarchy(resume) &&
         UnityFieldBool(dialog, "IsInOptionMenu", &options) && !options;
     if (HistoryPath(access) != HistoryFightMenu) return CGRectZero;
-    return NormalizedScreenRect(resume, NULL);
+    return NormalizedScreenRect(resume);
 }
 
 - (void)updateShortcutHudWithSnapshot:(GameFrameSnapshot *)snapshot anchor:(Object *)anchor {
@@ -686,32 +670,17 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         }
     }
     BOOL anchorAvailable = anchor && UnityIsActiveInHierarchy(anchor);
-    NSString *rectDiag = nil;
     CGRect gearRect = (anchorAvailable && !snapshot.isInCombat && !snapshot.hasPopup &&
                        !snapshot.inspecting && !snapshot.changing && !snapshot.endOfRun)
-        ? NormalizedScreenRect(anchor, &rectDiag) : CGRectZero;
+        ? NormalizedScreenRect(anchor) : CGRectZero;
     BOOL visible = !CGRectIsEmpty(gearRect);
     BOOL inRun = visible && self.settingsInRun;
 
-    NSString *histKey = [NSString stringWithFormat:@"s=%@ v=%d r=%d a=%d p=%d pop=%d i=%d c=%d(%@) e=%d",
-        snapshot.activeScene ?: @"?", visible, inRun, anchorAvailable, snapshot.isInCombat,
-        snapshot.hasPopup, snapshot.inspecting, snapshot.changing, snapshot.chgReason ?: @"-", snapshot.endOfRun];
-    if (![histKey isEqual:self.lastHudHistoryKey]) {
-        self.lastHudHistoryKey = histKey;
-        if (!self.hudHistory) self.hudHistory = [NSMutableArray array];
-        [self.hudHistory addObject:histKey];
-        if (self.hudHistory.count > 16) [self.hudHistory removeObjectAtIndex:0];
-    }
-    NSString *diag = [NSString stringWithFormat:@"%s\nscene=%@ vis=%d run=%d anchor=%d play=%d pop=%d insp=%d chg=%d(%@) eor=%d\nrect=%@\nhistory:\n%@\n",
-        BPP_BUILD_MARKER, snapshot.activeScene ?: @"?", visible, inRun, anchorAvailable, snapshot.isInCombat,
-        snapshot.hasPopup, snapshot.inspecting, snapshot.changing, snapshot.chgReason ?: @"-",
-        snapshot.endOfRun, rectDiag ?: @"skipped",
-        self.hudHistory.count ? [self.hudHistory componentsJoinedByString:@"\n"] : @"-"];
-    if (![diag isEqual:self.lastHudDiag]) {
-        self.lastHudDiag = diag;
-        NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-        [diag writeToURL:[caches URLByAppendingPathComponent:@"BPPShortcutHud.txt"]
-            atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    if (BPPDebugLogIsEnabled()) {
+        BPPDebugLog(@"hud", [NSString stringWithFormat:
+            @"visible=%d run=%d anchor=%d combat=%d popup=%d inspecting=%d changing=%d reason=%@ end=%d",
+            visible, inRun, anchorAvailable, snapshot.isInCombat, snapshot.hasPopup,
+            snapshot.inspecting, snapshot.changing, snapshot.chgReason ?: @"-", snapshot.endOfRun]);
     }
 
     BOOL rectChanged = !CGRectEqualToRect(fightRect, self.lastFightRect) || fabs(gearRect.origin.x - self.lastGearRect.origin.x) > 0.002 ||
@@ -868,8 +837,9 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         !UnityIsKind(appState, FindClass("TheBazaar", "EndRunVictoryState")) &&
         !UnityIsKind(appState, FindClass("TheBazaar", "EndRunDefeatState"))) {
         BOOL lobby = !inGameScene && !role && !clockInRun && anchorAvailable && !self.settingsInRun;
-        if ([CoreWebHost sharedHost].isAnyPanelVisible && (lobby || role || clockInRun)) context = BPPPanel;
-        else if (lobby && !hasPopup && !inspecting) context = BPPLobby;
+        if ([CoreWebHost sharedHost].isAnyPanelVisible) {
+            if ((lobby || role || clockInRun) && !BPPCatalogArtworkIsBusy()) context = BPPPanel;
+        } else if (lobby && !hasPopup && !inspecting) context = BPPLobby;
         else context = BPPPlaying;
     }
     BPPDisplayTick(FindAllObjects, now, context, (uintptr_t)appState);

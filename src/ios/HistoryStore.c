@@ -54,6 +54,7 @@ static bool installRetention(sqlite3 *db) {
 sqlite3 *BPPHistoryOpen(const char *path) {
     sqlite3 *db = NULL;
     if (sqlite3_open(path, &db) == SQLITE_OK && sqlite3_busy_timeout(db, 750) == SQLITE_OK &&
+        execute(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;") &&
         execute(db, "BEGIN IMMEDIATE")) {
         if (migrate(db) && installRetention(db) && execute(db, "COMMIT")) return db;
         execute(db, "ROLLBACK");

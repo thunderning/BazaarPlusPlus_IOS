@@ -36,6 +36,7 @@ run_c audio_bank_policy src/ios/AudioBankPolicy.c
 run_objc audio_bank_supervisor -D_GNU_SOURCE src/ios/AudioBankPolicy.c src/ios/UnityRuntimeCache.c
 run_c collection_filter src/ios/CollectionFilterMath.c -lm
 run_objc qol src/ios/QoL.m
+run_objc debug_log src/ios/DebugLog.m
 run_objc run_skill src/ios/RunSkillStore.m
 run_c runtime_and_frame src/ios/UnityRuntimeCache.c src/ios/GameFrameSchedule.c
 run_c power_governor src/ios/PowerGovernorMath.c
