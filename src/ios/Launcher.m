@@ -1,4 +1,6 @@
 #import "CombatClockView.h"
+#import "DisplayTuning.h"
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import "NativeReplayOverlay.h"
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
@@ -28,7 +30,8 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
     CGFloat _minimumContentWidth;
     CADisplayLink *_displayLink;
     CFTimeInterval _lastTimestamp;
-    NSUInteger _frameCount;
+    int32_t _lastRenderedFrame;
+    BOOL _hasRenderedFrame;
     double _currentFPS;
     uint64_t _peakFootprintBytes;
 }
@@ -60,9 +63,9 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
 
 - (void)start {
     if (_displayLink) return;
-    _frameCount = 0;
+    _hasRenderedFrame = NO;
     _lastTimestamp = 0;
-    _currentFPS = 0;
+    _currentFPS = -1;
     _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [self refreshMetrics];
@@ -74,16 +77,14 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
 }
 
 - (void)tick:(CADisplayLink *)link {
-    if (_lastTimestamp == 0) {
-        _lastTimestamp = link.timestamp;
-        _frameCount = 0;
-        return;
-    }
-    _frameCount++;
     CFTimeInterval elapsed = link.timestamp - _lastTimestamp;
-    if (elapsed < 0.5) return;
-    _currentFPS = (double)_frameCount / elapsed;
-    _frameCount = 0;
+    if (_lastTimestamp && elapsed < 0.5) return;
+    int32_t rendered = 0;
+    BOOL valid = BindUnity() && UnityReadInt32(
+        UnityStaticGetter(FindClass("UnityEngine", "Time"), "get_renderedFrameCount"), &rendered);
+    _currentFPS = valid && _hasRenderedFrame ? BPPRenderedFPS(_lastRenderedFrame, rendered, elapsed) : -1;
+    _hasRenderedFrame = valid;
+    _lastRenderedFrame = rendered;
     _lastTimestamp = link.timestamp;
     [self refreshMetrics];
 }
@@ -100,7 +101,7 @@ static NSNotificationName const BPPDebugPerfHUDChanged = @"BPPDebugPerfHUDChange
     double peakMB = _peakFootprintBytes > 0 ? (double)_peakFootprintBytes / (1024.0 * 1024.0) : -1.0;
     size_t available = os_proc_available_memory();
     double leftMB = available > 0 ? (double)available / (1024.0 * 1024.0) : -1.0;
-    NSString *fpsStr = _currentFPS > 0.0 ? [NSString stringWithFormat:@"%4.1f", _currentFPS] : @"--";
+    NSString *fpsStr = _currentFPS >= 0.0 ? [NSString stringWithFormat:@"%4.1f", _currentFPS] : @"--";
     NSString *memStr = memMB >= 0.0 ? [NSString stringWithFormat:@"%.0f", memMB] : @"--";
     NSString *pkStr = peakMB >= 0.0 ? [NSString stringWithFormat:@"%.0f", peakMB] : @"--";
     NSString *leftStr = leftMB >= 0.0 ? [NSString stringWithFormat:@"%.0f", leftMB] : @"--";
@@ -162,8 +163,30 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     else dispatch_async(dispatch_get_main_queue(), notify);
 }
 
-@interface CatalogOverlay : NSObject <UIGestureRecognizerDelegate>
-@property(nonatomic) UITapGestureRecognizer *touchObserver;
+// Never recognize or arbitrate gestures. Track long presses and drags as well as taps.
+@interface BPPActivityObserver : UIGestureRecognizer
+@end
+@implementation BPPActivityObserver
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    ItemTooltipTouchBegan();
+    BPPDisplayTouch(YES);
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.numberOfTouches <= touches.count) self.state = UIGestureRecognizerStateFailed;
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    self.state = UIGestureRecognizerStateFailed;
+}
+- (void)reset {
+    [super reset];
+    BPPDisplayTouch(NO);
+}
+@end
+
+@interface CatalogOverlay : NSObject
+@property(nonatomic) BPPActivityObserver *touchObserver;
 @property(nonatomic, weak) UIWindow *window;
 @property(nonatomic) UIButton *entry;
 @property(nonatomic) UIButton *tenWinEntry;
@@ -187,11 +210,6 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 @end
 
 @implementation CatalogOverlay
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
-    if (recognizer == self.touchObserver) ItemTooltipTouchBegan();
-    return NO;
-}
-
 - (void)install {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(keyWindowChanged:) name:UIWindowDidBecomeKeyNotification object:nil];
@@ -455,8 +473,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     [self.combatClock removeFromSuperview];
     [self.debugPerfHUD removeFromSuperview];
     [self.touchObserver.view removeGestureRecognizer:self.touchObserver];
-    self.touchObserver = [UITapGestureRecognizer new];
-    self.touchObserver.delegate = self;
+    BPPDisplayTouch(NO);
+    self.touchObserver = [BPPActivityObserver new];
     self.touchObserver.cancelsTouchesInView = NO;
     self.touchObserver.delaysTouchesBegan = NO;
     self.touchObserver.delaysTouchesEnded = NO;

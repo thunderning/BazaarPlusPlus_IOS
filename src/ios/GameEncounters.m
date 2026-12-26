@@ -1757,6 +1757,8 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceD
 @end
 
 static int ChoiceIndex(int row) {
+    if (row == BPPModeRow) return BPPFramePreference(NSUserDefaults.standardUserDefaults);
+    if (row == BPPSizeRow) return BPPChoiceIndex(row, BPPPreviewPercent(NSUserDefaults.standardUserDefaults));
     if (row == 4) return BPPRankPreference(NSUserDefaults.standardUserDefaults);
     return BPPChoiceIndex(row, row == 2 ? [NSUserDefaults.standardUserDefaults integerForKey:BPPScale] :
         (NSInteger)BPPTooltipPreset());
@@ -1766,9 +1768,9 @@ static NSString *ExtraLabel(int index, BOOL dropdown) {
     NSString *lang = PreviewLanguage().lowercaseString;
     BOOL traditional = [lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"];
     BOOL chinese = !lang.length || [lang hasPrefix:@"zh"];
-    NSArray *labels = traditional ? @[@"雙語物品名", @"幀率優先", @"渲染比例", @"卡牌資訊位置", @"排位顯示"] :
-        chinese ? @[@"双语物品名", @"帧率优先", @"渲染比例", @"卡牌信息位置", @"排位显示"] :
-        @[@"Bilingual item names", @"Frame rate priority", @"Render scale", @"Card info position", @"Rank Display"];
+    NSArray *labels = traditional ? @[@"雙語物品名", @"幀率優先", @"渲染比例", @"卡牌資訊位置", @"排位顯示", @"幀率模式", @"預覽字號"] :
+        chinese ? @[@"双语物品名", @"帧率优先", @"渲染比例", @"卡牌信息位置", @"排位显示", @"帧率模式", @"预览字号"] :
+        @[@"Bilingual item names", @"Frame rate priority", @"Render scale", @"Card info position", @"Rank Display", @"Frame rate mode", @"Preview text size"];
     if (index < 2 || dropdown) return labels[index];
     return [NSString stringWithFormat:@"%@%@%@", labels[index], chinese ? @"：" : @": ",
         BPPChoiceOptions(index, lang)[ChoiceIndex(index)]];
@@ -2018,9 +2020,9 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     GCHandle _setting;
     GCHandle _combatSetting;
     GCHandle _perfHudSetting;
-    GCHandle _extra[5], _rankRow, _dockRow, _scaleRow;
-    BOOL _extraState[5], _dropdown[5];
-    int _choiceIndex[5];
+    GCHandle _extra[BPPExtraCount], _modeRow, _sizeRow, _rankRow, _dockRow, _scaleRow;
+    BOOL _extraState[BPPExtraCount], _dropdown[BPPExtraCount];
+    int _choiceIndex[BPPExtraCount];
     GCHandle _skillSetting;
     BOOL _previousSkillSetting;
     GCHandle _debugSetting;
@@ -2051,7 +2053,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_extra[0], &_extra[1], &_extra[2], &_extra[3], &_extra[4], &_rankRow, &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_skillSetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_extra[0], &_extra[1], &_extra[2], &_extra[3], &_extra[4], &_extra[BPPModeRow], &_extra[BPPSizeRow], &_modeRow, &_sizeRow, &_rankRow, &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_skillSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -2165,8 +2167,10 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     NSString *replayFailure = SettingsResetToggle(replayToggle, _previousReplayRecordingSetting);
     NSString *debugFailure = SettingsResetToggle(debugToggle, _previousDebugSetting);
     if (!settingFailure) settingFailure = SettingsResetToggle(skillToggle, _previousSkillSetting);
-    Object *extraRows[5] = {}, *extraControls[5] = {};
+    Object *extraRows[BPPExtraCount] = {}, *extraControls[BPPExtraCount] = {};
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    _extraState[BPPModeRow] = ChoiceIndex(BPPModeRow) != 0;
+    _extraState[BPPSizeRow] = ChoiceIndex(BPPSizeRow) != 0;
     _extraState[4] = ChoiceIndex(4) != 0;
     _extraState[3] = BPPTooltipPreset() != BPPTooltipAuto;
     _extraState[0] = [defaults boolForKey:BPPNames];
@@ -2174,7 +2178,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     _extraState[2] = ScalePercent([defaults integerForKey:BPPScale]) != 100;
     ChoiceGeometry geometry = {0};
     Object *choiceDonor = ChoiceDonor(content, &geometry);
-    for (int i = 0; i < 5 && !settingFailure; i++) {
+    for (int i = 0; i < BPPExtraCount && !settingFailure; i++) {
         if (i >= 2) {
             _choiceIndex[i] = ChoiceIndex(i);
             Object *clone = CloneChoiceRow(choiceDonor, donorRoot, section);
@@ -2217,9 +2221,12 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         !language.length || [language hasPrefix:@"zh"] ? @"技能本局收益" : @"Skill gains this run");
     _skillSetting = unity.gchandle_new(skillToggle, false);
     _debugSetting = unity.gchandle_new(debugToggle, false);
-    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, skillRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3], extraRows[4]};
+    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, skillRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3], extraRows[4],
+                      extraRows[BPPModeRow], extraRows[BPPSizeRow]};
+    _modeRow = unity.gchandle_new(extraRows[BPPModeRow], false);
+    _sizeRow = unity.gchandle_new(extraRows[BPPSizeRow], false);
     _rankRow = unity.gchandle_new(extraRows[4], false);
-    for (int i = 0; i < 5; i++) _extra[i] = unity.gchandle_new(extraControls[i], false);
+    for (int i = 0; i < BPPExtraCount; i++) _extra[i] = unity.gchandle_new(extraControls[i], false);
     _dockRow = unity.gchandle_new(extraRows[3], false);
     _scaleRow = unity.gchandle_new(extraRows[2], false);
     Object *choiceSection = choiceDonor ? SettingsChildOf(content, choiceDonor) : NULL;
@@ -2253,7 +2260,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     _mountStatus = _nativeNavigation ? @"settings-mounted-native-scroll-spy" :
         [@"settings-mounted-manual-scroll " stringByAppendingString:navigationIssue];
     [self rebuildSection:section content:content];
-    for (int i = 2; i < 5; ++i) {
+    for (int i = 2; i < BPPExtraCount; ++i) {
         if (!_dropdown[i]) continue;
         Object *rect = Get(extraControls[i], "get_transform");
         BPPDebugLog(@"settings", [NSString stringWithFormat:@"dropdown=ready row=%d donorH=%.1f rowH=%.1f choiceH=%.1f donorW=%.1f sectionW=%.1f choiceW=%.1f spacing=%.1f groupSpacing=%.1f",
@@ -2266,7 +2273,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 
 - (void)pollExtras {
     if (!_sectionVisible) return;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < BPPExtraCount; i++) {
         Object *control = _extra[i] ? unity.gchandle_get_target(_extra[i]) : NULL;
         if (_dropdown[i]) {
             NSNumber *selected = BoxedInteger(Get(control, "get_value"));
@@ -2278,6 +2285,8 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
             } else if (index != _choiceIndex[i]) {
                 if (i == 2) [NSUserDefaults.standardUserDefaults setInteger:value forKey:BPPScale];
                 else if (i == 4) BPPRankDisplaySetMode(value);
+                else if (i == BPPModeRow || i == BPPSizeRow)
+                    [NSUserDefaults.standardUserDefaults setInteger:value forKey:i == BPPModeRow ? BPPFrameMode : BPPPreviewSize];
                 else BPPSetTooltipPreset((BPPTooltipPositionPreset)value);
                 _choiceIndex[i] = index;
             }
@@ -2286,12 +2295,14 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         Object *value = Get(control, "get_isOn");
         if (!value || BoxedTrue(value) == _extraState[i]) continue;
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        if (i == 4) {
-            int next = (ChoiceIndex(i) + 1) % 6;
-            BPPRankDisplaySetMode(next);
+        if (i >= 4) {
+            int next = (ChoiceIndex(i) + 1) % BPPChoiceOptions(i, PreviewLanguage()).count;
+            GCHandle row = i == 4 ? _rankRow : i == BPPModeRow ? _modeRow : _sizeRow;
+            if (i == 4) BPPRankDisplaySetMode(next);
+            else [defaults setInteger:BPPChoiceValue(i, next) forKey:i == BPPModeRow ? BPPFrameMode : BPPPreviewSize];
             bool on = next != 0;
             SetProperty(control, "SetIsOnWithoutNotify", &on);
-            SettingsLabels(unity.gchandle_get_target(_rankRow), ExtraLabel(i, NO));
+            SettingsLabels(unity.gchandle_get_target(row), ExtraLabel(i, NO));
             _extraState[i] = on;
         } else if (i == 3) {
             bool on = BPPCycleTooltipPreset() != BPPTooltipAuto;
@@ -3159,6 +3170,7 @@ typedef void (*NativeTooltipFade)(Object *, const MethodInfo *);
 @end
 
 @interface TooltipPresentation : NSObject
+@property(nonatomic) int previewPercent;
 @property(nonatomic) GCHandle controller;
 @property(nonatomic) uintptr_t subject;
 @property(nonatomic) uintptr_t request;
@@ -3673,8 +3685,9 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     if (!level && (!native.length || ![native isEqual:original])) return NO;
     NSString *formatted = [[preview stringByReplacingOccurrencesOfString:@"<line-height=1.4em>" withString:@"<line-height=1.55em>"]
         stringByReplacingOccurrencesOfString:@"<line-height=1.9em>" withString:@"<line-height=1.85em>"];
-    NSString *combined = [NSString stringWithFormat:@"%@<size=85%%><line-height=1.55em>%@</line-height></size>",
-        level ? @"" : [original stringByAppendingString:@"\n"], formatted];
+    int percent = BPPPreviewPercent(NSUserDefaults.standardUserDefaults);
+    NSString *combined = [NSString stringWithFormat:@"%@<size=%d%%><line-height=1.55em>%@</line-height></size>",
+        level ? @"" : [original stringByAppendingString:@"\n"], percent, BPPScaleInnerSizes(formatted, percent)];
     if (level) {
         state.passiveVisible = BoxedTrue(Get(Field(controller, "passiveEffectParentVisibilityControl"), "IsVisible"));
         state.dividerVisible = BoxedTrue(Get(Field(controller, "dividerParent"), "get_activeSelf"));
@@ -3697,8 +3710,17 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         return NO;
     }
     state.level = level;
-    if (selection) BPPDebugLog(@"tooltip", [NSString stringWithFormat:@"%@ %@ length=%lu",
-        level ? @"level" : event ? @"event" : @"package", selection, (unsigned long)combined.length]);
+    state.previewPercent = percent;
+    if (selection) {
+        Object *textObject = PassiveText(effect);
+        Object *sizing = Get(textObject, "get_enableAutoSizing");
+        int automatic = UnityIsClass(sizing, "Boolean") ? UnityUnboxBool(sizing) : -1;
+        float fontSize = -1;
+        UnityUnboxFloat(Get(textObject, "get_fontSize"), &fontSize);
+        BPPDebugLog(@"tooltip", [NSString stringWithFormat:@"%@ %@ length=%lu size=%d%% auto=%d fs=%.1f",
+            level ? @"level" : event ? @"event" : @"package", selection, (unsigned long)combined.length,
+            percent, automatic, fontSize]);
+    }
     state.passiveSlot = (uintptr_t)effect;
     state.original = native;
     state.rendered = ManagedString(Get(PassiveText(effect), "get_text")) ?: combined;
@@ -3993,6 +4015,13 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
                 state.rendered = nil;
             }
             continue;
+        }
+        if (state.rendered && !state.keepUntil && !deferred &&
+            state.previewPercent != BPPPreviewPercent(NSUserDefaults.standardUserDefaults)) {
+            // Recompose from the native text, never from the previous scaled preview.
+            [self restoreText:state];
+            state.rendered = nil;
+            state.ready = NO;
         }
         if (state.ready && (sameRequest || sameSubject) && !state.keepUntil && !deferred) {
             [seen addObject:key];

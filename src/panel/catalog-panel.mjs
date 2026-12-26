@@ -13,8 +13,23 @@ const defaultLabels = {
   Mak: "麦克", Stelle: "斯黛尔", Jules: "朱尔斯", Karnok: "卡诺克", TheDragons: "双龙",
   Small: "小型", Medium: "中型", Large: "大型", Bronze: "青铜", Silver: "白银", Gold: "黄金",
   Diamond: "钻石", Legendary: "传说", Multicast: "多重施放", Destroy: "摧毁",
+  Quest: "任务", QuestReference: "任务相关", FlyingReference: "飞行相关", HasteReference: "加速相关",
+  CooldownReference: "冷却相关", SlowReference: "减速相关", FreezeReference: "冻结相关",
+  DamageReference: "伤害相关", ShieldReference: "护盾相关", HealReference: "治疗相关",
+  HealthReference: "生命值相关", BurnReference: "灼烧相关", PoisonReference: "剧毒相关",
+  RegenReference: "生命再生相关", CritReference: "暴击相关", AmmoReference: "弹药相关",
+  RageReference: "怒火相关", TempoReference: "节奏相关", EconomyReference: "经济相关", PotionReference: "药水相关",
   ...defaultEnchantmentLabels,
 };
+
+export function catalogLabels(overrides) {
+  const labels = { ...defaultLabels };
+  for (const [key, value] of Object.entries(overrides ?? {})) {
+    if (value && value !== key) labels[key] = value;
+  }
+  return labels;
+}
+
 const heroGlyph = {
   All: "✥", Common: "✧", Vanessa: "⚓", Pygmalien: "◈", Dooley: "⚙", Mak: "✣",
   Stelle: "✦", Jules: "♨", Karnok: "◇", TheDragons: "♢",
@@ -220,7 +235,7 @@ export function createCatalogPanel({
   }
 
   function setCatalog(input, keepFull = true) {
-    labels = { ...defaultLabels, ...input.labels };
+    labels = catalogLabels(input.labels);
     rows = new Map(input.cards.map(card => [card.id, stripCoreOnlyFields(card)]));
     portraits = input.portraits ?? seedMeta?.portraits ?? {};
     if (keepFull) {

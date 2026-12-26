@@ -13,6 +13,10 @@
 - (BOOL)boolForKey:(NSString *)key {
     return [[values objectForKey:key] boolValue];
 }
+- (void)setObject:(id)obj forKey:(NSString *)key {
+    if (!values) values = [NSMutableDictionary dictionary];
+    [values setObject:obj forKey:key];
+}
 - (void)setBool:(BOOL)value forKey:(NSString *)key {
     if (!values) values = [NSMutableDictionary dictionary];
     [values setObject:@(value) forKey:key];
@@ -21,6 +25,28 @@
 
 int main(void) {
     @autoreleasepool {
+        QoLTestDefaults *settings = [QoLTestDefaults new];
+        assert(BPPFramePreference(settings) == 0 && BPPPreviewPercent(settings) == 75);
+        assert(BPPScaledFontSize(39.f, BPPPreviewPercent(settings)) == 29.25f);
+        assert(fabsf(BPPScaledFontSize(39.f, 90) - 35.1f) < .001f);
+        assert(BPPScaledFontSize(40.95f, 100) == 40.95f);
+        for (int row = BPPModeRow; row <= BPPSizeRow; ++row) {
+            int count = row == BPPModeRow ? 4 : 3;
+            for (NSString *lang in @[@"en", @"zh-Hans", @"zh-Hant"])
+                assert(BPPChoiceOptions(row, lang).count == (NSUInteger)count);
+            assert(BPPChoiceValue(row, -1) == -1 && BPPChoiceValue(row, count) == -1);
+            for (int i = 0; i < count; ++i) {
+                int value = BPPChoiceValue(row, i);
+                assert(BPPChoiceIndex(row, value) == i);
+                [settings setObject:@(value) forKey:row == BPPModeRow ? BPPFrameMode : BPPPreviewSize];
+                assert((row == BPPModeRow ? BPPFramePreference(settings) : BPPPreviewPercent(settings)) == value);
+            }
+        }
+        for (id bad in @[@(-1), @85, @90.5, @"100", @999]) {
+            [settings setObject:bad forKey:BPPFrameMode];
+            [settings setObject:bad forKey:BPPPreviewSize];
+            assert(BPPFramePreference(settings) == 0 && BPPPreviewPercent(settings) == 75);
+        }
         BPPDropdownRowLayout layout = BPPDropdownLayout();
         assert(layout.choiceMinX == 0 && layout.choiceMaxX >= .34f && layout.choiceMaxX <= .42f);
         assert(layout.choiceMinY == 0 && layout.choiceMaxY > 0);
@@ -96,6 +122,11 @@ int main(void) {
         assert(NextScale(100) == 80 && NextScale(80) == 67 && NextScale(67) == 50 && NextScale(50) == 100);
         assert(FrameTarget(YES, 144, 30) == 144 && FrameTarget(NO, 60, 144) == 120);
         assert(FrameTarget(NO, 60, -1) == 0 && FrameTarget(NO, 60, 45) == 45);
+        assert(CapChange(BPPFrameControlEnabled(30, NO), NO, YES, NO) == -1);
+        assert(CapChange(BPPFrameControlEnabled(60, NO), NO, YES, NO) == -1);
+        assert(CapChange(BPPFrameControlEnabled(60, NO), YES, YES, NO) == 0);
+        assert(CapChange(BPPFrameControlEnabled(0, YES), NO, YES, NO) == -1);
+        assert(CapChange(BPPFrameControlEnabled(0, NO), NO, NO, YES) == 1);
         assert(CapChange(YES, YES, YES, NO) == 0 && CapChange(YES, NO, YES, NO) == -1);
         assert(CapChange(YES, NO, NO, YES) == 0 && CapChange(NO, NO, NO, YES) == 1);
         assert(CapChange(NO, NO, NO, NO) == 0);
@@ -118,6 +149,10 @@ int main(void) {
         assert([missing hasPrefix:@"Missing Types: Friend, Aquatic"] && ![missing containsString:@"Merchant"]);
         assert([QoLMissing(nil, @"zh-tw") hasPrefix:@"尚缺類型： 武器"]);
         assert([QoLMissing(nil, @"zh-cn") hasPrefix:@"尚缺类型： 武器"]);
+        NSString *inner = @"<size=85%>A</size>\n<size=100%>B</size><size=12>C</size>";
+        assert([BPPScaleInnerSizes(inner, 75) isEqual:@"<size=64%>A</size>\n<size=75%>B</size><size=12>C</size>"]);
+        assert([BPPScaleInnerSizes(inner, 90) isEqual:@"<size=76%>A</size>\n<size=90%>B</size><size=12>C</size>"]);
+        assert([BPPScaleInnerSizes(inner, 100) isEqual:inner]);
         assert([QoLReward(@"Q", @"<size=80%>A</size>", nil) containsString:@"<size=61%>"]);
         NSString *text = QoLReward(@" Q ", @"A\nB", @" A B ");
         assert([text isEqual:@"Q\n<size=76%>A B</size>"]);

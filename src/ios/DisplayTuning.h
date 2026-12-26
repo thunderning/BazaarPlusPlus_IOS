@@ -1,2 +1,7 @@
 #import "UnityRuntime.h"
-void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *));
+#include "PowerGovernorMath.h"
+
+// UIKit and the frame coordinator both run on the main thread.
+void BPPDisplayTouch(BOOL active);
+void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *), double now,
+                    BPPDisplayContext context, uintptr_t state);

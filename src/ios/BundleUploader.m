@@ -4,6 +4,16 @@
 #include <Block.h>
 #endif
 
+static BOOL powerDeferred;
+
+void BPPBundleSetPowerDeferred(BOOL deferred) {
+    __atomic_store_n(&powerDeferred, deferred, __ATOMIC_RELAXED);
+}
+
+static BOOL PowerDeferred(void) {
+    return __atomic_load_n(&powerDeferred, __ATOMIC_RELAXED);
+}
+
 enum { Startup = 20, Poll = 180, Batch = 3, MaximumDelay = 1800 };
 
 #if defined(__APPLE__) && !defined(BPP_UPLOAD_TEST)
@@ -159,6 +169,7 @@ static NSInteger BackoffDelay(NSUInteger failures, NSInteger retryAfter) {
 - (void)setEnabled:(BOOL)enabled {
     _enabled = enabled;
     if (enabled) return;
+    _powerDeferred = NO;
     _remaining = 0;
     _generation++;
     _sending = NO;
@@ -216,14 +227,24 @@ static NSInteger BackoffDelay(NSUInteger failures, NSInteger retryAfter) {
     _inRun = inRun;
     if (isPtr && !_ptr && _enabled) LogUpload(@"skip=ptr");
     _ptr = isPtr;
-    if (!_enabled || !_transport || inRun || !foreground || isPtr || _sending) return;
+    if (!_enabled || !_transport) return;
+    if (PowerDeferred()) {
+        _powerDeferred = YES;
+        return;
+    }
+    if (inRun || !foreground || isPtr || _sending) return;
+    if (_powerDeferred) {
+        _powerDeferred = NO;
+        // Wake a sleeping poll without resetting endpoint backoff or an active batch.
+        if (!_failures && !_remaining) [self armAt:now];
+    }
     if (!_remaining) {
         if (now < _next) return;
         _remaining = Batch;
         _next = now + Poll;
     }
     // Async completions wait for a fresh frame gate before starting the next row.
-    while (_remaining && !_sending && _enabled) {
+    while (_remaining && !_sending && _enabled && !PowerDeferred()) {
         _remaining--;
         NSDictionary *row = BPPBundleOutboxNextDue(_root,now);
         if (!row) { _remaining = 0; break; }

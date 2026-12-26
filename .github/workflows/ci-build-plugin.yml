@@ -92,6 +92,9 @@ jobs:
               "tests/native/test_${pair%:*}.c" "src/ios/${pair#*:}Math.c" -o "$RUNNER_TEMP/test_${pair%:*}"
             "$RUNNER_TEMP/test_${pair%:*}"
           done
+          xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
+            tests/native/test_power_governor.c src/ios/PowerGovernorMath.c -o "$RUNNER_TEMP/test_power_governor"
+          "$RUNNER_TEMP/test_power_governor"
           xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_qol.m src/ios/QoL.m -framework Foundation -o "$RUNNER_TEMP/test_qol"
           "$RUNNER_TEMP/test_qol"
           xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_run_skill.m src/ios/RunSkillStore.m -framework Foundation -o "$RUNNER_TEMP/test_run_skill"

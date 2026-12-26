@@ -1,5 +1,22 @@
 #import "QoL.h"
 
+static int ChoicePreference(NSUserDefaults *defaults, NSString *key, int row) {
+    id value = [defaults objectForKey:key];
+    if ([value isKindOfClass:NSNumber.class]) {
+        int index = BPPChoiceIndex(row, [value integerValue]);
+        if ([value isEqualToNumber:@(BPPChoiceValue(row, index))]) return BPPChoiceValue(row, index);
+    }
+    return BPPChoiceValue(row, 0);
+}
+
+int BPPFramePreference(NSUserDefaults *defaults) {
+    return ChoicePreference(defaults, BPPFrameMode, BPPModeRow);
+}
+
+int BPPPreviewPercent(NSUserDefaults *defaults) {
+    return ChoicePreference(defaults, BPPPreviewSize, BPPSizeRow);
+}
+
 int BPPRankPreference(NSUserDefaults *defaults) {
     id value = [defaults objectForKey:BPPRankDisplayMode];
     return [value isKindOfClass:NSNumber.class] ? BPPChoiceIndex(4, [value integerValue]) : 0;
@@ -43,12 +60,18 @@ static NSString *RewardLine(NSString *value) {
     NSMutableArray *parts = [NSMutableArray array];
     for (NSString *part in [value componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]])
         if (Trim(part).length) [parts addObject:Trim(part)];
-    NSMutableString *text = [NSMutableString stringWithString:[parts componentsJoinedByString:@" "]];
+    return BPPScaleInnerSizes([parts componentsJoinedByString:@" "], 76);
+}
+
+NSString *BPPScaleInnerSizes(NSString *value, int percent) {
+    if (percent == 100 || !value.length) return value;
+    NSMutableString *text = [NSMutableString stringWithString:value];
     NSRegularExpression *sizes = [NSRegularExpression regularExpressionWithPattern:@"<size=([0-9]+)%>"
         options:NSRegularExpressionCaseInsensitive error:NULL];
     for (NSTextCheckingResult *match in [[sizes matchesInString:text options:0 range:NSMakeRange(0,text.length)] reverseObjectEnumerator]) {
         NSRange range = [match rangeAtIndex:1];
-        [text replaceCharactersInRange:range withString:[NSString stringWithFormat:@"%.0f", MAX(1., nearbyint([text substringWithRange:range].doubleValue * .76))]];
+        double scaled = nearbyint([text substringWithRange:range].doubleValue * percent / 100.0);
+        [text replaceCharactersInRange:range withString:[NSString stringWithFormat:@"%.0f", MAX(1., scaled)]];
     }
     return text;
 }
