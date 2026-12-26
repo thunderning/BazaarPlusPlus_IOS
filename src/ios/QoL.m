@@ -1,4 +1,22 @@
 #import "QoL.h"
+#include <float.h>
+
+static float BPPHitExtent(float length, float rowScale, float controlScale) {
+    if (!isfinite(length) || length <= 0 || !isfinite(rowScale) || rowScale == 0 ||
+        !isfinite(controlScale) || controlScale == 0) return 0;
+    double extent = length * fabs((double)rowScale) / fabs((double)controlScale);
+    if (extent > FLT_MAX) return 0;
+    // Round inward so a scaled edge never extends into the next row.
+    float result = (float)extent;
+    return result > extent ? nextafterf(result, 0) : result;
+}
+
+BPPSettingsSize BPPToggleHitSize(float width, float height, float rowX, float rowY,
+                                 float controlX, float controlY) {
+    float w = BPPHitExtent(width, rowX, controlX);
+    float h = BPPHitExtent(height, rowY, controlY);
+    return w > 0 && h > 0 ? (BPPSettingsSize){w, h} : (BPPSettingsSize){0};
+}
 
 static int ChoicePreference(NSUserDefaults *defaults, NSString *key, int row) {
     id value = [defaults objectForKey:key];

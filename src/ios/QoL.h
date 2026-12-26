@@ -24,6 +24,11 @@ static inline uintptr_t BPPHandleFromNumber(NSNumber *number) {
 
 BOOL BPPFramesPreference(NSUserDefaults *defaults);
 
+typedef struct { float width, height; } BPPSettingsSize;
+// Zero size disables the hit area until both transforms have usable geometry.
+BPPSettingsSize BPPToggleHitSize(float width, float height, float rowX, float rowY,
+                                 float controlX, float controlY);
+
 static inline int ScalePercent(NSInteger n) {
     return n == 80 || n == 67 || n == 50 ? (int)n : 100;
 }

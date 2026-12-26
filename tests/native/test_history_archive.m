@@ -181,6 +181,30 @@ static void favoritePages(void) {
     puts("Seven independent favorites across two pages after clear passed");
 }
 
+static void dragonsFilter(void) {
+    sqlite3 *db = BPPHistoryOpen(":memory:");
+    assert(db);
+    const char *heroes[] = {"Mak", "Hero8", "TheDragons"};
+    for (int i = 0; i < 3; i++) {
+        char key[37], summary[128];
+        snprintf(key, sizeof(key), "43038b47-ca68-440a-aec8-%012d", i);
+        snprintf(summary, sizeof(summary), "{\"id\":\"%s\",\"hero\":\"%s\"}", key, heroes[i]);
+        assert(BPPHistorySave(db, key, i, false, summary, "{}"));
+    }
+    BPPHistoryArchive *archive = [BPPHistoryArchive new];
+    NSDictionary *all = list(archive, db, @"", 0, YES);
+    assert(([[all objectForKey:@"heroes"] isEqual:@[@"TheDragons", @"Mak"]]));
+    assert([[all objectForKey:@"total"] intValue] == 3);
+    for (NSString *alias in @[@"Hero8", @"TheDragons"]) {
+        NSDictionary *first = list(archive, db, alias, 0, NO);
+        NSDictionary *second = list(archive, db, alias, 1, NO);
+        assert([[first objectForKey:@"total"] intValue] == 2);
+        assert([[[[first objectForKey:@"runs"] firstObject] objectForKey:@"hero"] isEqual:@"TheDragons"]);
+        assert([[[[second objectForKey:@"runs"] firstObject] objectForKey:@"hero"] isEqual:@"Hero8"]);
+    }
+    assert(sqlite3_close(db) == SQLITE_OK);
+}
+
 static void largeArchive(void) {
     sqlite3 *db = BPPHistoryOpen(":memory:");
     assert(db);
@@ -349,6 +373,7 @@ int main(void) {
         exercise(2); // Shared runs_v2 schema with 0.5.9
         exercise(3);
         favoritePages();
+        dragonsFilter();
         largeArchive();
     }
     return 0;

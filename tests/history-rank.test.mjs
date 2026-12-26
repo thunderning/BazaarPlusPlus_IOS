@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {rankText, runStateClass} from "../src/panel/history-panel.mjs";
+import {heroPortraitPath, rankText, runStateClass} from "../src/panel/history-panel.mjs";
+
+test("history portraits share the Dragons asset and reject unknown keys", () => {
+  for (const hero of ["Hero8", "TheDragons"])
+    assert.equal(heroPortraitPath(hero), "art/hero-TheDragons.webp");
+  assert.equal(heroPortraitPath("Mak"), "art/hero-Mak.webp");
+  for (const bad of [undefined, null, "", " ", 8, ["Hero8"], {}, "constructor", "../Hero8", "Hero9"])
+    assert.equal(heroPortraitPath(bad), null);
+});
 
 test("run badges prefer explicit results and infer only finished legacy victories", () => {
   assert.equal(runStateClass({finished:true, outcome:"victory", wins:9}), "history-victory");

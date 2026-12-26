@@ -12,6 +12,10 @@ static id DecodeHistory(char *json) {
     return result;
 }
 
+static NSString *HistoryFilterHero(NSString *hero) {
+    return [hero isEqualToString:@"Hero8"] ? @"TheDragons" : hero;
+}
+
 // The statement owns the UTF-8 buffer until the callback returns. Retain only
 // distinct hero names. An absent hero still belongs in the unfiltered archive.
 static int HeroKey(void *context, const char *runID, const char *summary, int bytes) {
@@ -22,6 +26,7 @@ static int HeroKey(void *context, const char *runID, const char *summary, int by
         if (![[row objectForKey:@"id"] isEqual:[NSString stringWithUTF8String:runID]]) return -1;
         NSString *name = [row objectForKey:@"hero"];
         if (![name isKindOfClass:NSString.class] || !name.length) return 0;
+        name = HistoryFilterHero(name);
         NSMutableOrderedSet *names = (__bridge NSMutableOrderedSet *)context;
         [names addObject:name];
         return (int)[names indexOfObject:name] + 1;
@@ -316,7 +321,7 @@ static NSDictionary *TooltipCard(sqlite3 *db, NSString *run, NSDictionary *q) {
             _heroes = [names copy];
         }
         if (!_heroes) return nil;
-        NSUInteger index = [_heroes indexOfObject:hero];
+        NSUInteger index = [_heroes indexOfObject:HistoryFilterHero(hero)];
         if (hero.length && index == NSNotFound)
             return @{@"runs": @[], @"heroes": _heroes.array, @"total": @0};
         int64_t total = 0;

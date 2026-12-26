@@ -28,6 +28,13 @@ function button(text, click, cls = "plate") {
 
 const pageSize = 6;
 const heroName = key => typeof key === "string" && Object.prototype.hasOwnProperty.call(heroes, key) ? heroes[key] : null;
+const historyHeroKey = hero => hero === "Hero8" ? "TheDragons" : hero;
+
+export function heroPortraitPath(hero) {
+  const key = historyHeroKey(hero);
+  return heroName(key) ? `art/hero-${key}.webp` : null;
+}
+
 const hasCards = sample => [sample?.cards?.board, sample?.cards?.skills].some(cards => Array.isArray(cards) && cards.length);
 const opponentName = sample => heroName(sample?.hero) && typeof sample.name === "string" ? sample.name.trim() : "";
 const bounded = (number, min, max) => Number.isInteger(number) && number >= min && number <= max;
@@ -552,9 +559,10 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
 
   function portrait(hero) {
     const icon = el("span","history-portrait");
-    if (heroName(hero)) {
+    const path = heroPortraitPath(hero);
+    if (path) {
       const img = el("img","");
-      img.src = "art/hero-" + hero + ".webp";
+      img.src = path;
       img.alt = "";
       img.onerror = () => icon.textContent = heroName(hero)[0];
       icon.append(img);
@@ -1113,17 +1121,17 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     status.textContent = favorites ? "本机收藏 · 按收藏时间排序" : "本机共享 · 保留最近 100 局已结算记录";
     content.replaceChildren(sidebar, detail);
     try {
+      const hero = historyHeroKey(select.value);
       const { runs, total, heroes: names, writeFailed } = await request({
-        action: favorites ? "favorites" : "list", refresh, hero: select.value, offset, limit: pageSize,
+        action: favorites ? "favorites" : "list", refresh, hero, offset, limit: pageSize,
       });
       if (generation !== token) return;
       if (!runs.length && offset) return archive(select, Math.max(0, Math.ceil(total / pageSize) - 1) * pageSize, false, favorites);
       root.classList.toggle("write-failed",!!writeFailed);
       if (writeFailed) status.textContent = "最近一次保存失败";
       clear.hidden = favorites || (!names.length && !total);
-      const hero = select.value;
       if (!favorites) select.replaceChildren(new Option("全部英雄", ""));
-      for (const name of new Set(favorites ? [] : [...names, hero])) {
+      for (const name of new Set(favorites ? [] : [...names.map(historyHeroKey), hero])) {
         if (heroName(name)) select.add(new Option(heroName(name), name));
       }
       select.value = hero;
@@ -1208,7 +1216,8 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
     const select = el("select", "plate");
     select.setAttribute("aria-label", "英雄筛选");
     select.onchange = () => archive(select);
-    if (replayFocus?.battle && heroName(replayFocus.hero)) select.add(new Option(heroName(replayFocus.hero), replayFocus.hero));
+    const hero = historyHeroKey(replayFocus?.hero);
+    if (replayFocus?.battle && heroName(hero)) select.add(new Option(heroName(hero), hero));
     await archive(select, replayFocus?.offset ?? 0, true, !!replayFocus?.favorites, replayFocus);
   }
 

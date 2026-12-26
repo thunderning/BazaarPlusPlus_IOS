@@ -1,5 +1,6 @@
 #import "QoL.h"
 #include <assert.h>
+#include <float.h>
 
 // Keep migration tests isolated from the test runner's persistent defaults.
 @interface QoLTestDefaults : NSUserDefaults {
@@ -23,7 +24,27 @@
 }
 @end
 
+static void testToggleHitSize(void) {
+    BPPSettingsSize size = BPPToggleHitSize(320, 44, -2, 1, 0.5f, -2);
+    assert(size.width == 1280 && size.height == 22);
+    size = BPPToggleHitSize(320, 44, 1, 1, 1, 3);
+    assert(size.width == 320 && size.height > 14 && size.height * 3.0 <= 44);
+    float invalid[] = {0, -1, NAN, INFINITY, -INFINITY};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        for (int j = 0; j < 6; j++) {
+            if (j >= 2 && invalid[i] == -1) continue;
+            float args[] = {320, 44, 1, 1, 1, 1};
+            args[j] = invalid[i];
+            size = BPPToggleHitSize(args[0], args[1], args[2], args[3], args[4], args[5]);
+            assert(size.width == 0 && size.height == 0);
+        }
+    }
+    size = BPPToggleHitSize(320, 44, FLT_MAX, 1, FLT_MIN, 1);
+    assert(size.width == 0 && size.height == 0);
+}
+
 int main(void) {
+    testToggleHitSize();
     @autoreleasepool {
         QoLTestDefaults *settings = [QoLTestDefaults new];
         assert(BPPFramePreference(settings) == 0 && BPPPreviewPercent(settings) == 75);
