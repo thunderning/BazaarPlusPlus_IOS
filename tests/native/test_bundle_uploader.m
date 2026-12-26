@@ -147,6 +147,11 @@ static void Schedule(void) {
     [p tickAt:121 inRun:NO foreground:YES isPtr:YES];
     [p tickAt:122 inRun:YES foreground:YES isPtr:NO];
     assert(!calls);
+    BPPBundleSetPowerDeferred(YES);
+    Tick(p,123);
+    assert(!calls);
+    Expect(p,4,0,0,NO);
+    BPPBundleSetPowerDeferred(NO);
     Tick(p,123);
     Tick(p,302);
     assert(calls == 3);
@@ -188,8 +193,11 @@ static void Schedule(void) {
     p = Pump();
     hold = YES;
     Start(p);
+    BPPBundleSetPowerDeferred(YES);
     Tick(p,500);
+    assert(!cancelled);
     Expect(p,2,0,0,YES);
+    BPPBundleSetPowerDeferred(NO);
     assert(calls == 1);
     p.enabled = NO;
     p.enabled = NO;

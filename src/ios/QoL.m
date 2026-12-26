@@ -1,5 +1,22 @@
 #import "QoL.h"
 
+static int ChoicePreference(NSUserDefaults *defaults, NSString *key, int row) {
+    id value = [defaults objectForKey:key];
+    if ([value isKindOfClass:NSNumber.class]) {
+        int index = BPPChoiceIndex(row, [value integerValue]);
+        if ([value isEqualToNumber:@(BPPChoiceValue(row, index))]) return BPPChoiceValue(row, index);
+    }
+    return BPPChoiceValue(row, 0);
+}
+
+int BPPFramePreference(NSUserDefaults *defaults) {
+    return ChoicePreference(defaults, BPPFrameMode, BPPModeRow);
+}
+
+int BPPPreviewPercent(NSUserDefaults *defaults) {
+    return ChoicePreference(defaults, BPPPreviewSize, BPPSizeRow);
+}
+
 int BPPRankPreference(NSUserDefaults *defaults) {
     id value = [defaults objectForKey:BPPRankDisplayMode];
     return [value isKindOfClass:NSNumber.class] ? BPPChoiceIndex(4, [value integerValue]) : 0;

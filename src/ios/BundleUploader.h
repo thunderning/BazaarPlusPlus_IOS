@@ -1,6 +1,9 @@
 #pragma once
 #import <Foundation/Foundation.h>
 
+// Main thread publishes the power sample. The history queue checks it before dispatch.
+void BPPBundleSetPowerDeferred(BOOL deferred);
+
 // All calls, including transport completions, belong to BPPHistoryQueue.
 typedef void (^BPPBundleCancel)(void);
 typedef void (^BPPBundleReply)(NSInteger status, NSData *body, NSError *error, NSInteger retryAfter);

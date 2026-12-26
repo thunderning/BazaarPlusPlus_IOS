@@ -1,4 +1,6 @@
 #import "CombatClockView.h"
+#import "DisplayTuning.h"
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import "NativeReplayOverlay.h"
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
@@ -162,8 +164,30 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     else dispatch_async(dispatch_get_main_queue(), notify);
 }
 
-@interface CatalogOverlay : NSObject <UIGestureRecognizerDelegate>
-@property(nonatomic) UITapGestureRecognizer *touchObserver;
+// Never recognize or arbitrate gestures. Track long presses and drags as well as taps.
+@interface BPPActivityObserver : UIGestureRecognizer
+@end
+@implementation BPPActivityObserver
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    ItemTooltipTouchBegan();
+    BPPDisplayTouch(YES);
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.numberOfTouches <= touches.count) self.state = UIGestureRecognizerStateFailed;
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    self.state = UIGestureRecognizerStateFailed;
+}
+- (void)reset {
+    [super reset];
+    BPPDisplayTouch(NO);
+}
+@end
+
+@interface CatalogOverlay : NSObject
+@property(nonatomic) BPPActivityObserver *touchObserver;
 @property(nonatomic, weak) UIWindow *window;
 @property(nonatomic) UIButton *entry;
 @property(nonatomic) UIButton *tenWinEntry;
@@ -187,11 +211,6 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 @end
 
 @implementation CatalogOverlay
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
-    if (recognizer == self.touchObserver) ItemTooltipTouchBegan();
-    return NO;
-}
-
 - (void)install {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(keyWindowChanged:) name:UIWindowDidBecomeKeyNotification object:nil];
@@ -455,8 +474,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     [self.combatClock removeFromSuperview];
     [self.debugPerfHUD removeFromSuperview];
     [self.touchObserver.view removeGestureRecognizer:self.touchObserver];
-    self.touchObserver = [UITapGestureRecognizer new];
-    self.touchObserver.delegate = self;
+    BPPDisplayTouch(NO);
+    self.touchObserver = [BPPActivityObserver new];
     self.touchObserver.cancelsTouchesInView = NO;
     self.touchObserver.delaysTouchesBegan = NO;
     self.touchObserver.delaysTouchesEnded = NO;

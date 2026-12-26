@@ -1,5 +1,6 @@
 #import "DisplayTuning.h"
 #import "QoL.h"
+#import "BundleUploader.h"
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 
@@ -60,12 +61,33 @@ static int PreferenceTarget(void) {
     return FrameTarget(NO, 0, target);
 }
 
-void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *)) {
+// The explicit modes own Application.targetFrameRate only until Game is selected.
+// Restore the pre-override value only while our last write is still present.
+static void TuneTarget(int target, BOOL explicitMode) {
+    static int original, written;
+    static BOOL owned;
+    if (!target && !owned) return;
+    ClassInfo *app = FindClass("UnityEngine", "Application");
+    int current;
+    if (!UnityReadInt32(UnityStaticGetter(app, "get_targetFrameRate"), &current)) return;
+    if (owned && current != written) owned = NO;
+    if (!explicitMode && owned) {
+        if (!target && !UnityStaticSetter1(app, "set_targetFrameRate", &original)) return;
+        owned = NO;
+    }
+    if (target <= 0 || target == current) return;
+    if (UnityStaticSetter1(app, "set_targetFrameRate", &target) && explicitMode) {
+        if (!owned) original = current;
+        owned = YES;
+        written = target;
+    }
+}
+
+static void TuneFrames(NSArray<NSValue *> *(*findAll)(ClassInfo *), int request, BOOL priority) {
     static NSMutableDictionary<NSValue *, NSNumber *> *held;
     static NSMutableDictionary<NSNumber *, NSNumber *> *timings;
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    TuneScale(ScalePercent([defaults integerForKey:BPPScale]));
-    BOOL enabled = BPPFramesPreference(defaults);
+    static BOOL priorityWasHeld;
+    BOOL enabled = !request && priority;
     if (!enabled) {
         bool on = true;
         for (NSValue *key in held.allKeys) {
@@ -79,6 +101,9 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *)) {
             [held removeObjectForKey:key];
         }
         if (held.count) return;
+    }
+    if (!enabled && !request) {
+        TuneTarget(0, NO);
         for (NSNumber *key in timings.allKeys) {
             GCHandle handle = BPPHandleFromNumber(key);
             if (!handle) {
@@ -88,23 +113,29 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *)) {
             Object *controller = unity.gchandle_get_target(handle);
             float original = timings[key].floatValue;
             BOOL ready = NO;
-            if (UnityFieldBool(controller, "_isInitialized", &ready) && ready)
+            if (UnityFieldBool(controller, "_isInitialized", &ready) && ready && priorityWasHeld)
                 Get(controller, "ApplySettings");
             if (controller && !WritePrimitive(controller, "_targetFrameTimeing", "Single", &original)) continue;
             unity.gchandle_free(handle);
             [timings removeObjectForKey:key];
             BPPDebugLog(@"display", @"cap and timing restored");
         }
+        if (!timings.count) priorityWasHeld = NO;
         return;
     }
+    TuneTarget(request, request != 0);
     for (NSValue *entry in findAll(FindClass("TheBazaar.QualityFramework", "PerformanceController"))) {
         Object *controller = entry.pointerValue;
         BOOL initialized = NO, adaptive = NO, capped = NO;
         if (!UnityFieldBool(controller, "_isInitialized", &initialized) || !initialized ||
             !Method(unity.object_get_class(controller), "ApplySettings", 0)) continue;
-        if (!UnityFieldBool(controller, "_adaptivePerformanceIsActive", &adaptive) || adaptive) continue;
-        Object *quality = UnityFieldObject(controller, "_currentQualitySetting");
-        if (!UnityFieldBool(quality, "DynamicFrameCapping", &capped)) continue;
+        Object *quality = NULL;
+        if (enabled) {
+            if (!UnityFieldBool(controller, "_adaptivePerformanceIsActive", &adaptive) || adaptive) continue;
+            quality = UnityFieldObject(controller, "_currentQualitySetting");
+            if (!UnityFieldBool(quality, "DynamicFrameCapping", &capped)) continue;
+            priorityWasHeld = YES;
+        }
         // ApplySettings can change timing before our explicit write.
         float baseline;
         if (!UnityFieldFloat(controller, "_targetFrameTimeing", &baseline)) continue;
@@ -124,7 +155,7 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *)) {
         }
         timings[owner] = QoLSavedTiming(timings[owner], baseline);
         NSValue *key = [NSValue valueWithPointer:quality];
-        if (CapChange(enabled, adaptive, capped, held[key] != nil) < 0) {
+        if (enabled && CapChange(enabled, adaptive, capped, held[key] != nil) < 0) {
             if (!held) held = [NSMutableDictionary dictionary];
             if (!held[key]) {
                 GCHandle handle = unity.gchandle_new(quality, false);
@@ -136,14 +167,118 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *)) {
             Get(controller, "ApplySettings");
             BPPDebugLog(@"display", @"cap held");
         }
-        int target = PreferenceTarget();
+        int target = request ?: MIN(PreferenceTarget(), 120);
         if (target <= 0) return;
-        ClassInfo *app = FindClass("UnityEngine", "Application");
-        if (UnityBoxedInt(UnityStaticGetter(app, "get_targetFrameRate")).intValue != target)
-            UnityStaticSetter1(app, "set_targetFrameRate", &target);
+        if (!request) TuneTarget(target, NO);
         float ms = 1000.f / target, old;
         if (UnityFieldFloat(controller, "_targetFrameTimeing", &old) && fabsf(ms - old) > .01f)
             WritePrimitive(controller, "_targetFrameTimeing", "Single", &ms);
         return;
+    }
+}
+
+
+static BOOL SetSamples(Object *asset, int value) {
+    const MethodInfo *method = Method(unity.object_get_class(asset), "set_msaaSampleCount", 1);
+    if (!method) return NO;
+    BOOL ok = NO;
+    Call(method, asset, (void *[]){&value}, &ok);
+    return ok;
+}
+
+static void TuneSamples(BOOL limited) {
+    static BPPSampleOverride quality, pipeline;
+    static GCHandle handle;
+    if (!limited && !quality.held && !handle) return;
+    ClassInfo *settings = FindClass("UnityEngine", "QualitySettings");
+    Object *asset = UnityStaticGetter(FindClass("UnityEngine.Rendering", "GraphicsSettings"),
+                                      "get_currentRenderPipeline");
+    Object *previous = handle ? unity.gchandle_get_target(handle) : NULL;
+    int aa, samples;
+    if (handle && (previous != asset || !limited)) {
+        if (previous && pipeline.held) {
+            if (!UnityReadInt32(Get(previous, "get_msaaSampleCount"), &samples)) return;
+            int restore = BPPSampleRequest(&pipeline, false, samples, 1);
+            if (restore != samples && !SetSamples(previous, restore)) return;
+        }
+        unity.gchandle_free(handle);
+        handle = 0;
+        pipeline.held = false;
+    }
+    // Read both before writing either. URP may synchronize the quality setting.
+    BOOL hasSamples = limited &&
+        UnityIsKind(asset, FindClass("UnityEngine.Rendering.Universal", "UniversalRenderPipelineAsset")) &&
+        UnityReadInt32(Get(asset, "get_msaaSampleCount"), &samples);
+    if (UnityReadInt32(UnityStaticGetter(settings, "get_antiAliasing"), &aa)) {
+        int next = BPPSampleRequest(&quality, limited, aa, 0);
+        if (next != aa && UnityStaticSetter1(settings, "set_antiAliasing", &next))
+            quality.held = limited;
+    }
+    if (!hasSamples) return;
+    int next = BPPSampleRequest(&pipeline, true, samples, 1);
+    if (next == samples) return;
+    if (!handle) handle = unity.gchandle_new(asset, false);
+    if (handle && SetSamples(asset, next)) pipeline.held = true;
+}
+
+static double lastTouch;
+static BOOL touching;
+
+void BPPDisplayTouch(BOOL active) {
+    lastTouch = NSProcessInfo.processInfo.systemUptime;
+    touching = active;
+}
+
+static void TuneInterval(BPPIdleState *idle, BOOL due) {
+    if (!due && !idle->ownsInterval) return;
+    ClassInfo *render = FindClass("UnityEngine.Rendering", "OnDemandRendering");
+    int current, fps = 0;
+    if (!UnityReadInt32(UnityStaticGetter(render, "get_renderFrameInterval"), &current)) return;
+    if (due && !UnityReadInt32(UnityStaticGetter(FindClass("UnityEngine", "Application"),
+                                                "get_targetFrameRate"), &fps)) return;
+    int next = BPPIntervalRequest(idle, due, fps, current);
+    if (next && UnityStaticSetter1(render, "set_renderFrameInterval", &next)) {
+        idle->ownsInterval = next == 2;
+        BPPDebugLog(@"display", next == 2 ? @"interval=2" : @"interval=1");
+    }
+}
+
+void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *), double now,
+                    BPPDisplayContext context, uintptr_t state) {
+    static double nextPower, nextSettings, nextCheck;
+    static BOOL limited, priority;
+    static int mode, previousRequest = -1;
+    static BPPIdleState idle;
+    if (!lastTouch || touching) lastTouch = now;
+    if (now >= nextPower) {
+        nextPower = now + 5;
+        NSProcessInfo *process = NSProcessInfo.processInfo;
+        BOOL limit = process.lowPowerModeEnabled || process.thermalState >= NSProcessInfoThermalStateSerious;
+        if (limit != limited) {
+            limited = limit;
+            BPPBundleSetPowerDeferred(limit);
+            BPPDebugLog(@"display", limit ? @"power=limited" : @"power=normal");
+        }
+    }
+    BOOL refresh = now >= nextSettings;
+    if (refresh) {
+        nextSettings = now + 1;
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        TuneScale(ScalePercent([defaults integerForKey:BPPScale]));
+        priority = BPPFramesPreference(defaults);
+        mode = BPPFramePreference(defaults);
+    }
+    int request = BPPRequestedFPS(mode, now - lastTouch, context);
+    if (refresh || request != previousRequest) {
+        TuneFrames(findAll, request, priority);
+        if (request != previousRequest)
+            BPPDebugLog(@"display", [NSString stringWithFormat:@"fps=%d", request]);
+        previousRequest = request;
+        TuneSamples(limited);
+    }
+    BOOL due = BPPIdleDue(&idle, now, lastTouch, context, state);
+    if (!due || now >= nextCheck) {
+        TuneInterval(&idle, due);
+        nextCheck = due ? now + .25 : 0;
     }
 }

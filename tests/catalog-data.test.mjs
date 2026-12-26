@@ -521,3 +521,55 @@ test("catalog keeps Legendary after Diamond and ignores unknown tiers", () => {
   assert.deepEqual(cards[0].preview.map(row => row.tier),
     ["Bronze", "Silver", "Gold", "Diamond", "Legendary"]);
 });
+
+function baseCard(Id, overrides = {}) {
+  return { Id, $type: "TCardItem", Type: "Item", StartingTier: "Bronze",
+    Tiers: { Bronze: { AbilityIds: ["a"], AuraIds: ["b"] } }, ...overrides };
+}
+
+function auraAction(AttributeType, Value = 1) {
+  return { $type: "TAuraActionCardModifyAttribute", AttributeType, Operation: "Add",
+    Value: { $type: "TFixedValue", Value } };
+}
+
+test("base disable actions and disabled triggers count as destruction", () => {
+  const cards = [
+    { Action: { $type: "TActionAnd", Actions: [{ $type: "TActionCardDisable" }] } },
+    { Trigger: { $type: "TTriggerOr", Triggers: [{ $type: "TTriggerOnCardDisabled" }] } },
+    { Trigger: { $type: "TTriggerOnCardRepaired" } },
+  ].map((a, i) => baseCard(String(i), { Abilities: { a } }));
+  assert.deepEqual(projectTemplates(cards, {}).cards.map(c => c.mechanics), [["Destroy"], ["Destroy"], []]);
+});
+
+test("only active positive fixed additive immunity auras count, including on multicast cards", () => {
+  const action = auraAction("DestroyImmunity");
+  const cards = [action, auraAction("DestroyImmunity", 0), auraAction("DestroyImmunity", -1),
+    { ...action, Operation: "Multiply" }, { ...action, Value: { $type: "TReferenceValue", Value: 1 } },
+    null].map((Action, i) => baseCard(String(i), {
+      Tiers: { Gold: { Attributes: { Multicast: 2 }, AuraIds: ["b"] } },
+      Auras: { b: { Action }, enchant: { Action: action } }, Enchantments: { Radiant: { AuraIds: ["enchant"] } },
+    }));
+  assert.deepEqual(projectTemplates(cards, {}).cards.map(c => c.mechanics),
+    [["Destroy", "Multicast"], ...Array(5).fill(["Multicast"])]);
+});
+
+test("music notes index base skill and item IDs only, independent of order and names", () => {
+  const id = Id => ({ $type: "TCardConditionalId", Id });
+  const enchanted = { $type: "TCardConditionalHasEnchantment" };
+  const and = (...Conditions) => ({ $type: "TCardConditionalAnd", Conditions });
+  function note(target, skill, value = 1) {
+    return { $type: "TCardMusicNoteSocketEffect", Id: "note", Tiers: { Gold: { AuraIds: ["a"] } },
+      Auras: { a: { Action: { ...auraAction("Multicast", value), Target: { Conditions: target } },
+        Prerequisites: [{ $type: "TPrerequisiteCardCount", Subject: { Conditions: skill } }] } } };
+  }
+  const skills = Array.from("ABCDEFG", key => baseCard(key, { $type: "TCardSkill", Type: "Skill" }));
+  const disabled = note(id("x"));
+  disabled.Tiers.Gold.AuraIds = [];
+  const templates = [...skills, baseCard("harp"), baseCard("x"), baseCard("y"),
+    ...skills.map(c => note(undefined, id(c.Id.toLowerCase()))),
+    note(and(id("HARP"), { ...enchanted, IsNot: true }, { ...id("x"), IsNot: true })),
+    note(and(id("x"), enchanted), id("y")), note(id("x"), and(id("y"), and(enchanted))),
+    note(id("x"), id("y"), 0), note(id("x"), id("y"), -1), disabled];
+  assert.deepEqual(projectTemplates(templates, {}).cards.map(c => c.mechanics),
+    [...Array(8).fill(["Multicast"]), [], []]);
+});

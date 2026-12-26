@@ -57,12 +57,51 @@ const cjkPattern = /[\u2e80-\u9fff]/;
 const zhSkipAfterPattern = /^[%％倍秒次件个张点根枚发瓶颗之乘]/;
 const enSkipAfterWords = new Set(["times", "second", "seconds", "bonus", "xp"]);
 const destroyEffects = new Set([
-  "TActionCardDestroy", "TActionCardRepair", "TActionCardTransformDestroyed",
-  "TTriggerOnBeforeCardDestroyed", "TTriggerOnCardDestroyed", "TTriggerOnCardPerformedDestruction",
+  "TActionCardDestroy", "TActionCardDisable", "TActionCardRepair", "TActionCardTransformDestroyed",
+  "TTriggerOnCardDisabled", "TTriggerOnBeforeCardDestroyed", "TTriggerOnCardDestroyed", "TTriggerOnCardPerformedDestruction",
 ]);
 
-function mechanics(card, hidden) {
+function positiveAura(action, attribute) {
+  return action?.$type === "TAuraActionCardModifyAttribute" && action.AttributeType === attribute &&
+    action.Operation === "Add" && action.Value?.$type === "TFixedValue" && action.Value.Value > 0;
+}
+
+// Collect into a temporary list: one required enchantment invalidates the entire path.
+function collectBaseIds(condition, ids) {
+  switch (condition?.$type) {
+    case "TCardConditionalHasEnchantment": return !!condition.IsNot;
+    case "TCardConditionalId":
+      if (!condition.IsNot && condition.Id) ids.push(condition.Id.toLowerCase());
+      break;
+    case "TCardConditionalAnd":
+      return (condition.Conditions ?? []).every(child => collectBaseIds(child, ids));
+  }
+  return true;
+}
+
+function noteMulticastIds(templates) {
+  const ids = new Set();
+  for (const note of templates) {
+    if (note.$type !== "TCardMusicNoteSocketEffect") continue;
+    for (const tier of Object.values(note.Tiers ?? {})) {
+      for (const key of tier?.AuraIds ?? []) {
+        const aura = note.Auras?.[key];
+        if (!positiveAura(aura?.Action, "Multicast")) continue;
+        const path = [];
+        if (!collectBaseIds(aura.Action.Target?.Conditions, path)) continue;
+        if ((aura.Prerequisites ?? []).every(p => p?.$type !== "TPrerequisiteCardCount" ||
+            collectBaseIds(p.Subject?.Conditions, path))) {
+          for (const id of path) ids.add(id);
+        }
+      }
+    }
+  }
+  return ids;
+}
+
+function mechanics(card, hidden, noteMulticast) {
   const names = new Set();
+  if (noteMulticast) names.add("Multicast");
   function visit(effect, children) {
     const kind = effect?.$type;
     if (effect?.AttributeType === "Multicast" &&
@@ -73,12 +112,14 @@ function mechanics(card, hidden) {
     for (const child of effect?.[children] ?? []) visit(child, children);
   }
   for (const tier of Object.values(card.Tiers)) {
+    if (!tier) continue;
     if (tier.Attributes?.Multicast > 1) names.add("Multicast");
     if (tier.Attributes?.DestroyImmunity > 0) names.add("Destroy");
     if (tier.Attributes?.Lifesteal > 0 && card.Type === "Item") hidden.add("Lifesteal");
     for (const [ids, section] of [["AbilityIds", "Abilities"], ["AuraIds", "Auras"]]) {
       for (const id of tier[ids] ?? []) {
         const effect = card[section]?.[id];
+        if (section === "Auras" && positiveAura(effect?.Action, "DestroyImmunity")) names.add("Destroy");
         visit(effect?.Action, "Actions");
         visit(effect?.Trigger, "Triggers");
       }
@@ -253,6 +294,7 @@ export function stripCoreOnlyFields(card) {
 }
 
 export function projectTemplates(templates, translations) {
+  const noteIds = noteMulticastIds(templates);
   const cards = [];
   const identities = {};
   for (const card of templates) {
@@ -266,7 +308,7 @@ export function projectTemplates(templates, translations) {
     if (!card.Tiers || !Object.keys(card.Tiers).length) continue;
     const hidden = new Set(card.HiddenTags ?? []);
     if (Object.keys(card.Quests ?? {}).length) hidden.add("Quest");
-    const mechanicNames = mechanics(card, hidden);
+    const mechanicNames = mechanics(card, hidden, noteIds.has(id));
     const startingAttributes = card.Tiers[card.StartingTier]?.Attributes ?? {};
     const damage = startingAttributes.DamageAmount;
     const searchTooltips = [

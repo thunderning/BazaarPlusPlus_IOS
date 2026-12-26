@@ -741,17 +741,12 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     if (!plan.shouldRun) return;
 
     self.inFrame = YES;
-    static double nextDisplay;
-    double displayNow = CACurrentMediaTime();
-    if (plan.isLowFreq && displayNow >= nextDisplay) {
-        nextDisplay = displayNow + 1;
-        BPPDisplayTick(FindAllObjects);
-    }
     if (plan.isLowFreq) [self ensureCanvasCallback];
 
     // No stale Unity references from the lobby. Only the replay driver and clock
     // consume this sample. The full path resumes as soon as return starts.
     if (NativeReplayReducedFrame()) {
+        BPPDisplayTick(FindAllObjects, now, BPPProtected, 0);
         BPPRankDisplayTick(false, false, false, now, NULL);
         BPPCollectionFilterTick(false, false, now);
         if (!_replayFrame) {
@@ -865,6 +860,16 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     snap.inGameScene = inGameScene;
 
     BOOL replayGuard = NativeReplayPlaybackActive();
+    BPPDisplayContext context = BPPProtected;
+    if (!replayGuard && !changing && !isReplay && !combat && !endOfRun && activeScene.length &&
+        !UnityIsKind(appState, FindClass("TheBazaar", "EndRunVictoryState")) &&
+        !UnityIsKind(appState, FindClass("TheBazaar", "EndRunDefeatState"))) {
+        BOOL lobby = !inGameScene && !role && !clockInRun && anchorAvailable && !self.settingsInRun;
+        if ([CoreWebHost sharedHost].isAnyPanelVisible && (lobby || role || clockInRun)) context = BPPPanel;
+        else if (lobby && !hasPopup && !inspecting) context = BPPLobby;
+        else context = BPPPlaying;
+    }
+    BPPDisplayTick(FindAllObjects, now, context, (uintptr_t)appState);
     BPPCombatStatusTick(plan.isFallback, hasPopup, inspecting, changing || replayGuard, endOfRun,
         clockInRunReady, inGameScene && isReplay, inGameScene && isInCombat, now);
 

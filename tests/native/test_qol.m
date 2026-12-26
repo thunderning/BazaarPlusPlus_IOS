@@ -13,6 +13,10 @@
 - (BOOL)boolForKey:(NSString *)key {
     return [[values objectForKey:key] boolValue];
 }
+- (void)setObject:(id)obj forKey:(NSString *)key {
+    if (!values) values = [NSMutableDictionary dictionary];
+    [values setObject:obj forKey:key];
+}
 - (void)setBool:(BOOL)value forKey:(NSString *)key {
     if (!values) values = [NSMutableDictionary dictionary];
     [values setObject:@(value) forKey:key];
@@ -21,6 +25,25 @@
 
 int main(void) {
     @autoreleasepool {
+        QoLTestDefaults *settings = [QoLTestDefaults new];
+        assert(BPPFramePreference(settings) == 0 && BPPPreviewPercent(settings) == 75);
+        for (int row = BPPModeRow; row <= BPPSizeRow; ++row) {
+            int count = row == BPPModeRow ? 4 : 3;
+            for (NSString *lang in @[@"en", @"zh-Hans", @"zh-Hant"])
+                assert(BPPChoiceOptions(row, lang).count == (NSUInteger)count);
+            assert(BPPChoiceValue(row, -1) == -1 && BPPChoiceValue(row, count) == -1);
+            for (int i = 0; i < count; ++i) {
+                int value = BPPChoiceValue(row, i);
+                assert(BPPChoiceIndex(row, value) == i);
+                [settings setObject:@(value) forKey:row == BPPModeRow ? BPPFrameMode : BPPPreviewSize];
+                assert((row == BPPModeRow ? BPPFramePreference(settings) : BPPPreviewPercent(settings)) == value);
+            }
+        }
+        for (id bad in @[@(-1), @85, @90.5, @"100", @999]) {
+            [settings setObject:bad forKey:BPPFrameMode];
+            [settings setObject:bad forKey:BPPPreviewSize];
+            assert(BPPFramePreference(settings) == 0 && BPPPreviewPercent(settings) == 75);
+        }
         BPPDropdownRowLayout layout = BPPDropdownLayout();
         assert(layout.choiceMinX == 0 && layout.choiceMaxX >= .34f && layout.choiceMaxX <= .42f);
         assert(layout.choiceMinY == 0 && layout.choiceMaxY > 0);

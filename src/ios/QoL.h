@@ -7,6 +7,11 @@ BOOL BPPRunSkillPreference(NSUserDefaults *defaults);
 #define BPPFrames @"BPPFramePriority"
 #define BPPRankDisplayMode @"BPPRankDisplayMode"
 int BPPRankPreference(NSUserDefaults *defaults);
+#define BPPFrameMode @"BPPFrameRateMode"
+#define BPPPreviewSize @"BPPTouchPreviewTextSize"
+enum { BPPModeRow = 5, BPPSizeRow, BPPExtraCount };
+int BPPFramePreference(NSUserDefaults *defaults);
+int BPPPreviewPercent(NSUserDefaults *defaults);
 #define BPPScale @"BPPRenderScale"
 
 // GCHandle is uintptr_t. Keep the full pointer width across NSNumber storage.
@@ -46,6 +51,9 @@ static inline float BPPDropdownRowHeight(float toggle, float nativeRow, float co
 }
 
 static inline int BPPChoiceValue(int row, int index) {
+    static const int sizes[] = {75, 90, 100};
+    if (row == BPPSizeRow && index >= 0 && index < 3) return sizes[index];
+    if (row == BPPModeRow && index >= 0 && index < 4) return index;
     static const int scales[] = {100, 80, 67, 50};
     if (row == 2 && index >= 0 && index < 4) return scales[index];
     if (row == 4 && index >= 0 && index < 6) return index;
@@ -61,7 +69,15 @@ static inline int BPPChoiceIndex(int row, NSInteger value) {
 
 static inline NSArray<NSString *> *BPPChoiceOptions(int row, NSString *language) {
     if (row == 2) return @[@"100%", @"80%", @"67%", @"50%"];
+    if (row == BPPSizeRow) return @[@"75%", @"90%", @"100%"];
     NSString *lang = language.lowercaseString;
+    if (row == BPPModeRow) {
+        if ([lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"])
+            return @[@"遊戲預設", @"30", @"自動（觸控60/靜止30）", @"60"];
+        if (!lang.length || [lang hasPrefix:@"zh"])
+            return @[@"游戏默认", @"30", @"自动（触控60/静止30）", @"60"];
+        return @[@"Game default", @"30", @"Auto (touch 60 / idle 30)", @"60"];
+    }
     if (row == 4) {
         if ([lang hasPrefix:@"zh-t"] || [lang hasPrefix:@"zh-hant"] || [lang hasPrefix:@"zh-hk"])
             return @[@"預設", @"雙徽章", @"總榜雙顯", @"英雄分", @"無人知曉", @"戰力爆表"];
