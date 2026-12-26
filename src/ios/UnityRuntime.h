@@ -85,7 +85,12 @@ void UnitySetProperty(Object *target, const char *name, void *value);
 
 Object *UnityFieldObject(Object *object, const char *name);
 BOOL UnityReadReferenceField(Object *object, const char *name, Object **outValue);
-BOOL UnityReadStaticBool(ClassInfo *owner, const char *name, BOOL *outValue);
+typedef enum {
+    UnityBoolUnavailable, UnityBoolInstance, UnityBoolStatic, UnityBoolColdDefault
+} UnityBoolRead;
+// Only for flags whose uninitialized static default is known to be false.
+UnityBoolRead UnityReadBoolWithColdDefault(ClassInfo *owner, Object *instance,
+                                         const char *name, BOOL *outValue);
 BOOL UnityReplaceInt32Field(Object *object, const char *name, int32_t expected, int32_t replacement);
 BOOL UnityFieldBool(Object *object, const char *name, BOOL *outValue);
 BOOL UnityFieldInt32(Object *object, const char *name, int32_t *outValue);

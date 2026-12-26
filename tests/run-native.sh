@@ -33,6 +33,7 @@ run_objc() {
 
 run_c rank_display src/ios/RankDisplayMath.c
 run_c audio_bank_policy src/ios/AudioBankPolicy.c
+run_objc audio_bank_supervisor -D_GNU_SOURCE src/ios/AudioBankPolicy.c src/ios/UnityRuntimeCache.c
 run_c collection_filter src/ios/CollectionFilterMath.c -lm
 run_objc qol src/ios/QoL.m
 run_objc run_skill src/ios/RunSkillStore.m

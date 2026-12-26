@@ -1,40 +1,59 @@
 #import "AudioBankSupervisor.h"
 #import "AudioBankPolicy.h"
 #import "UnityRuntime.h"
+#ifdef __APPLE__
 #import <mach/mach.h>
+#endif
 #include <string.h>
 
 static double nextAudioTick;
 static GCHandle audioManager;
 static BPPAudioIdleState audioIdle;
+static NSString *voiceCacheStatus;
+static NSString *lastBindingStatus;
+static NSString *lastLobbyStatus;
+
+// Binding and lobby observations can occur on the same tick. A shared last
+// message would alternate between them and defeat transition-only logging.
+static void AudioTransition(NSString *__strong *last, NSString *status) {
+    if ([*last isEqualToString:status]) return;
+    *last = status;
+    BPPDebugLog(@"audio", status);
+}
 
 void BPPAudioBankReset(void) {
     BPPAudioConfirmIdle(&audioIdle, false);
+    lastLobbyStatus = nil;
 }
 
 static double AudioFootprintMB(void) {
+#ifdef __APPLE__
     task_vm_info_data_t info = {0};
     mach_msg_type_number_t size = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &size) != KERN_SUCCESS ||
         size < TASK_VM_INFO_REV1_COUNT) return -1;
     return info.phys_footprint / (1024.0 * 1024.0);
+#else
+    return -1;
+#endif
 }
 
-static BOOL AudioCollectionEmpty(Object *collection) {
+static int32_t AudioCollectionCount(Object *collection) {
     int32_t count;
-    return UnityUnboxInt32(Get(collection, "get_Count"), &count) && count == 0;
+    return UnityUnboxInt32(Get(collection, "get_Count"), &count) && count >= 0 ? count : -1;
 }
 
-static void TuneVoiceCache(Object *manager) {
+static NSString *TuneVoiceCache(Object *manager) {
     Object *lru = UnityFieldObject(manager, "_voBankLru");
-    if (UnityIsKind(lru, FindClass("", "VOBankLru")) &&
-        AudioCollectionEmpty(UnityFieldObject(lru, "_order")) &&
-        AudioCollectionEmpty(UnityFieldObject(lru, "_nodes")) &&
-        UnityReplaceInt32Field(lru, "_capacity", 8, 4)) {
-        BPPDebugLog(@"audio", @"vo_lru=4");
-    } else {
-        BPPDebugLog(@"audio", @"vo_lru=skipped");
+    int32_t capacity = -1, order = -1, nodes = -1;
+    if (UnityIsKind(lru, FindClass("", "VOBankLru"))) {
+        UnityFieldInt32(lru, "_capacity", &capacity);
+        order = AudioCollectionCount(UnityFieldObject(lru, "_order"));
+        nodes = AudioCollectionCount(UnityFieldObject(lru, "_nodes"));
+        if (order == 0 && nodes == 0 && capacity == 8 &&
+            UnityReplaceInt32Field(lru, "_capacity", 8, 4)) return @"vo_lru=4";
     }
+    return [NSString stringWithFormat:@"vo_lru=skipped(cap=%d,ord=%d,nod=%d)", capacity, order, nodes];
 }
 
 // Keep the NSString storage alive until the last native comparison/unload.
@@ -97,14 +116,14 @@ static unsigned SweepAudioMusic(Object *manager, const AudioSweep *sweep) {
     const char *music[128];
     if (!keys.count || keys.count > sizeof values / sizeof *values) return 0;
     for (NSUInteger i = 0; i < keys.count; i++) {
-        void *args[] = {keys[i].pointerValue, &values[i]};
+        void *args[] = {[keys objectAtIndex:i].pointerValue, &values[i]};
         if (!UnityUnboxBool(Call(lookup, banks, args, NULL))) return 0;
     }
     size_t count = 0;
     for (NSUInteger i = 0; i < keys.count; i++) {
         if (UnityIsKind(values[i], bankType) &&
             [UnityEnumName(Get(values[i], "get_Type")) isEqualToString:@"Music"])
-            music[count++] = AudioBankNameUTF8(keys[i].pointerValue, sweep->storage);
+            music[count++] = AudioBankNameUTF8([keys objectAtIndex:i].pointerValue, sweep->storage);
     }
     count = BPPAudioSelectMusicBanks(music, count, sweep->core, AudioCoreCount, NULL, 0);
     unsigned removed = 0;
@@ -114,7 +133,7 @@ static unsigned SweepAudioMusic(Object *manager, const AudioSweep *sweep) {
         BOOL ok = NO;
         Call(unload, manager, (void *[]){key, banks}, &ok);
         if (!ok) {
-            BPPAudioBankReset();
+            BPPAudioConfirmIdle(&audioIdle, false);
             break;
         }
         removed++;
@@ -135,44 +154,88 @@ static unsigned SweepAudioTutorial(Object *manager, const AudioSweep *sweep) {
     const MethodInfo *unload = AudioPairMethod(manager, "UnloadBank", FindClass("System", "String"));
     BOOL ok = NO;
     Call(unload, manager, (void *[]){metadata, asset}, &ok);
-    if (!ok) BPPAudioBankReset();
+    if (!ok) BPPAudioConfirmIdle(&audioIdle, false);
     return ok ? 2 : 0;
 }
 
-void BPPAudioBankTick(double now, BOOL lobby) {
-    if (now < nextAudioTick) return;
-    nextAudioTick = now + 1.5;
+static Object *ResolveAudioManager(BOOL debug) {
     Object *manager = UnityService("", "SoundManager");
+    ClassInfo *owner = FindClass("", "SoundManager");
+    NSString *source = manager ? @"service" : @"scene";
+    if (!manager) manager = UnityActiveInstance(owner);
     BOOL quitting = YES;
-    if (!manager || !UnityReadStaticBool(FindClass("", "SoundManager"), "_quitting", &quitting) || quitting) {
+    UnityBoolRead read = UnityReadBoolWithColdDefault(owner, manager, "_quitting", &quitting);
+    if (read == UnityBoolUnavailable || quitting) {
         BPPAudioBankReset();
         if (audioManager) unity.gchandle_free(audioManager);
         audioManager = 0;
-        return;
+        if (debug) {
+            NSString *status = !manager ? @"wait mgr=0 quit_ok=0" :
+                [NSString stringWithFormat:@"wait mgr=1 quit_ok=%d quit=%d src=%@",
+                    read != UnityBoolUnavailable, read == UnityBoolUnavailable ? -1 : quitting, source];
+            AudioTransition(&lastBindingStatus, status);
+        }
+        return NULL;
     }
     if (!audioManager || unity.gchandle_get_target(audioManager) != manager) {
         BPPAudioBankReset();
         if (audioManager) unity.gchandle_free(audioManager);
         audioManager = unity.gchandle_new(manager, false);
-        if (!audioManager) return;
-        TuneVoiceCache(manager);
+        if (!audioManager) {
+            if (debug) AudioTransition(&lastBindingStatus, @"wait mgr=1 quit_ok=1 quit=0 handle=0");
+            return NULL;
+        }
+        voiceCacheStatus = TuneVoiceCache(manager);
     }
+    if (debug) {
+        NSString *via = read == UnityBoolColdDefault ? @"cold" : read == UnityBoolStatic ? @"static" : @"instance";
+        AudioTransition(&lastBindingStatus, [NSString stringWithFormat:
+            @"ready src=%@ quit=0 %@ via=%@", source, voiceCacheStatus, via]);
+    }
+    return manager;
+}
 
-    BOOL quiet = lobby && AudioCollectionEmpty(UnityFieldObject(manager, "_inFlightBankLoads")) &&
-        AudioCollectionEmpty(UnityFieldObject(manager, "_inFlightVOBankLoads"));
-    Object *track = NULL;
-    BOOL sweepMusic = BPPAudioConfirmIdle(&audioIdle, quiet &&
-        UnityReadReferenceField(manager, "PlayingSoundTrackSO", &track) && !track);
-    if (!quiet) return;
-    __attribute__((objc_precise_lifetime)) NSMutableArray *storage = [NSMutableArray array];
-    AudioSweep sweep = {.storage = storage};
-    if (!ReadAudioCore(manager, &sweep)) {
+void BPPAudioBankTick(double now, BOOL lobby) {
+    if (now < nextAudioTick) return;
+    nextAudioTick = now + 1.5;
+    BOOL debug = BPPDebugLogIsEnabled();
+    if (!debug) {
+        lastBindingStatus = nil;
+        lastLobbyStatus = nil;
+    }
+    Object *manager = ResolveAudioManager(debug);
+    if (!manager) return;
+    if (!lobby) {
         BPPAudioBankReset();
         return;
     }
-    double before = AudioFootprintMB();
-    unsigned music = sweepMusic ? SweepAudioMusic(manager, &sweep) : 0;
-    unsigned tutorial = SweepAudioTutorial(manager, &sweep);
+
+    int32_t loads = AudioCollectionCount(UnityFieldObject(manager, "_inFlightBankLoads"));
+    int32_t voLoads = AudioCollectionCount(UnityFieldObject(manager, "_inFlightVOBankLoads"));
+    BOOL quiet = loads == 0 && voLoads == 0;
+    Object *track = NULL;
+    BOOL trackKnown = (quiet || debug) && UnityReadReferenceField(manager, "PlayingSoundTrackSO", &track);
+    BOOL sweepMusic = BPPAudioConfirmIdle(&audioIdle, quiet && trackKnown && !track);
+    int32_t banks = debug ? AudioCollectionCount(UnityFieldObject(manager, "Banks")) : -1;
+    unsigned music = 0, tutorial = 0;
+    int coreOK = -1;
+    double before = -1;
+    if (quiet) {
+        __attribute__((objc_precise_lifetime)) NSMutableArray *storage = [NSMutableArray array];
+        AudioSweep sweep = {.storage = storage};
+        coreOK = ReadAudioCore(manager, &sweep);
+        if (coreOK) {
+            if (debug) before = AudioFootprintMB();
+            if (sweepMusic) music = SweepAudioMusic(manager, &sweep);
+            tutorial = SweepAudioTutorial(manager, &sweep);
+        } else {
+            BPPAudioConfirmIdle(&audioIdle, false);
+        }
+    }
+    if (!debug) return;
+    AudioTransition(&lastLobbyStatus, [NSString stringWithFormat:
+        @"lobby quiet=%d track=%d banks=%d music=%u tut=%u loads=%d vo=%d core=%d",
+        quiet, trackKnown ? track != NULL : -1, banks, music, tutorial, loads, voLoads, coreOK]);
     if (music || tutorial) {
         BPPDebugLog(@"audio", [NSString stringWithFormat:
             @"music=%u tutorial=%u footprint_mb=%.1f->%.1f", music, tutorial, before, AudioFootprintMB()]);

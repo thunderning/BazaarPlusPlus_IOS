@@ -7,6 +7,7 @@
 
 #include <stdatomic.h>
 
+#ifndef BPP_AUDIO_TEST
 static NSString *const DebugPreference = @"BPPDiagnosticDebugLog";
 static atomic_bool debugEnabled;
 
@@ -61,6 +62,8 @@ void BPPDebugLog(NSString *tag, NSString *message) {
         fclose(file);
     });
 }
+
+#endif
 
 UnityApi unity;
 
@@ -237,15 +240,23 @@ BOOL UnityReadReferenceField(Object *object, const char *name, Object **outValue
     return YES;
 }
 
-BOOL UnityReadStaticBool(ClassInfo *owner, const char *name, BOOL *outValue) {
+UnityBoolRead UnityReadBoolWithColdDefault(ClassInfo *owner, Object *instance,
+                                         const char *name, BOOL *outValue) {
     UnityCachedField info;
-    if (!owner || !outValue || !unity.class_is_inited(owner) || !ResolveCachedField(owner, name, &info) ||
-        !info.isStatic || info.kind != UNITY_FIELD_KIND_BOOL) return NO;
+    if (!outValue || !UnityIsKind(instance, owner) || !ResolveCachedField(owner, name, &info) ||
+        info.kind != UNITY_FIELD_KIND_BOOL) return UnityBoolUnavailable;
+    if (!info.isStatic)
+        return UnityFieldBool(instance, name, outValue) ? UnityBoolInstance : UnityBoolUnavailable;
+    // A live instance can precede static initialization. Do not trigger .cctor.
+    if (!unity.class_is_inited(owner)) {
+        *outValue = NO;
+        return UnityBoolColdDefault;
+    }
     uint8_t value = 0xff;
     unity.field_static_get_value((FieldInfo *)info.field, &value);
-    if (value > 1) return NO;
+    if (value > 1) return UnityBoolUnavailable;
     *outValue = value != 0;
-    return YES;
+    return UnityBoolStatic;
 }
 
 BOOL UnityReplaceInt32Field(Object *object, const char *name, int32_t expected, int32_t replacement) {
