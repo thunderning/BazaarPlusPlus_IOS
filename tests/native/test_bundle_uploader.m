@@ -136,6 +136,48 @@ static void Classifications(void) {
     }
 }
 
+static void PowerResume(void) {
+    Reset(4);
+    BPPBundleUploader *p = Pump();
+    Start(p); // Batch exhausted at 120. The next regular poll is at 300.
+    assert(calls == 3);
+    BPPBundleSetPowerDeferred(YES);
+    Tick(p,121);
+    Expect(p,1,3,0,NO);
+    BPPBundleSetPowerDeferred(NO);
+    Tick(p,122);
+    assert(calls == 4);
+    Expect(p,0,4,0,NO);
+
+    Reset(4);
+    p = Pump();
+    Start(p);
+    BPPBundleSetPowerDeferred(YES);
+    Tick(p,121);
+    BPPBundleSetPowerDeferred(NO);
+    [p tickAt:122 inRun:NO foreground:NO isPtr:NO];
+    [p tickAt:123 inRun:NO foreground:YES isPtr:YES];
+    assert(calls == 3);
+    Tick(p,124);
+    assert(calls == 4);
+
+    // A power transition must not clear endpoint backoff for the other due row.
+    Reset(2);
+    p = Pump();
+    http = 429;
+    retry = 550;
+    Start(p);
+    BPPBundleSetPowerDeferred(YES);
+    Tick(p,300);
+    BPPBundleSetPowerDeferred(NO);
+    http = 201;
+    Tick(p,301);
+    Tick(p,669);
+    assert(calls == 1);
+    Tick(p,670);
+    Expect(p,0,2,0,NO);
+}
+
 static void Schedule(void) {
     Reset(4);
     BPPBundleUploader *p = Pump();
@@ -257,6 +299,7 @@ int main(void) {
     @autoreleasepool {
         root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         Classifications();
+        PowerResume();
         Schedule();
         Disk();
         Reset(0);

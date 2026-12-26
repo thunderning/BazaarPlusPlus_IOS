@@ -234,8 +234,11 @@ static void TuneInterval(BPPIdleState *idle, BOOL due) {
     ClassInfo *render = FindClass("UnityEngine.Rendering", "OnDemandRendering");
     int current, fps = 0;
     if (!UnityReadInt32(UnityStaticGetter(render, "get_renderFrameInterval"), &current)) return;
-    if (due && !UnityReadInt32(UnityStaticGetter(FindClass("UnityEngine", "Application"),
-                                                "get_targetFrameRate"), &fps)) return;
+    if (due) {
+        if (!UnityReadInt32(UnityStaticGetter(FindClass("UnityEngine", "Application"),
+                                              "get_targetFrameRate"), &fps)) return;
+        fps = BPPIdleFPS(fps, fps > 0 ? 0 : PreferenceTarget(), (int)UIScreen.mainScreen.maximumFramesPerSecond);
+    }
     int next = BPPIntervalRequest(idle, due, fps, current);
     if (next && UnityStaticSetter1(render, "set_renderFrameInterval", &next)) {
         idle->ownsInterval = next == 2;
@@ -250,12 +253,14 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *), double now,
     static int mode, previousRequest = -1;
     static BPPIdleState idle;
     if (!lastTouch || touching) lastTouch = now;
+    BOOL powerChanged = NO;
     if (now >= nextPower) {
         nextPower = now + 5;
         NSProcessInfo *process = NSProcessInfo.processInfo;
         BOOL limit = process.lowPowerModeEnabled || process.thermalState >= NSProcessInfoThermalStateSerious;
         if (limit != limited) {
             limited = limit;
+            powerChanged = YES;
             BPPBundleSetPowerDeferred(limit);
             BPPDebugLog(@"display", limit ? @"power=limited" : @"power=normal");
         }
@@ -269,13 +274,14 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *), double now,
         mode = BPPFramePreference(defaults);
     }
     int request = BPPRequestedFPS(mode, now - lastTouch, context);
-    if (refresh || request != previousRequest) {
+    BOOL tuneFrames = refresh || request != previousRequest;
+    if (tuneFrames) {
         TuneFrames(findAll, request, priority);
         if (request != previousRequest)
             BPPDebugLog(@"display", [NSString stringWithFormat:@"fps=%d", request]);
         previousRequest = request;
-        TuneSamples(limited);
     }
+    if (powerChanged || tuneFrames) TuneSamples(limited);
     BOOL due = BPPIdleDue(&idle, now, lastTouch, context, state);
     if (!due || now >= nextCheck) {
         TuneInterval(&idle, due);

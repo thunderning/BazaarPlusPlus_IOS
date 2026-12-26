@@ -13,7 +13,7 @@ typedef BPPBundleCancel (^BPPBundleTransport)(NSURLRequest *request, BPPBundleRe
     NSString *_root, *_agent;
     BPPBundleTransport _transport;
     BPPBundleCancel _cancel;
-    BOOL _enabled, _sending, _inRun, _ptr;
+    BOOL _enabled, _sending, _inRun, _ptr, _powerDeferred;
     NSUInteger _generation, _remaining, _failures;
     int64_t _now, _next;
 }

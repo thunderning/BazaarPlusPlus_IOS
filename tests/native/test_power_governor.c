@@ -15,6 +15,11 @@ int main(void) {
     assert(!BPPIdleDue(&idle, 100, 0, BPPLobby, 1));
     assert(!BPPIdleDue(&idle, 105, 0, BPPLobby, 1));
     assert(BPPIdleDue(&idle, 105.01, 0, BPPLobby, 1));
+    assert(BPPIdleFPS(30, 60, 120) == 30);
+    assert(BPPIdleFPS(-1, 60, 120) == 60);
+    assert(BPPIdleFPS(0, -1, 120) == 120);
+    assert(BPPIntervalRequest(&idle, true, BPPIdleFPS(-1, 0, 60), 1) == 2);
+    assert(!BPPIntervalRequest(&idle, true, BPPIdleFPS(-1, 30, 120), 1));
     assert(!BPPIntervalRequest(&idle, true, 30, 1));
     assert(BPPIntervalRequest(&idle, true, 60, 1) == 2);
     idle.ownsInterval = true;
