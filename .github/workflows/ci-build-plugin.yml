@@ -87,6 +87,9 @@ jobs:
           xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
             tests/native/test_audio_bank_policy.c src/ios/AudioBankPolicy.c -o "$RUNNER_TEMP/test_audio_bank_policy"
           "$RUNNER_TEMP/test_audio_bank_policy"
+          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_audio_bank_supervisor.m \
+            src/ios/AudioBankPolicy.c src/ios/UnityRuntimeCache.c -framework Foundation -o "$RUNNER_TEMP/test_audio_bank_supervisor"
+          "$RUNNER_TEMP/test_audio_bank_supervisor"
           xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
             tests/native/test_tooltip_presentation.c -o "$RUNNER_TEMP/test_tooltip_presentation"
           "$RUNNER_TEMP/test_tooltip_presentation"
