@@ -7,6 +7,12 @@
 | `BazaarPlusPlus-iOS-v<VERSION>-plugin.zip` | `BazaarPlusPlus.dylib`、`BPPCatalog.bundle/`、`plugin.json`、安装说明和许可证。LiveContainer 或直接注入时使用此包。 |
 | `BazaarPlusPlus-iOS-v<VERSION>-injector.zip` | 图形界面、命令行注入器、Windows 启动脚本及使用说明。运行时选择单独下载的插件 ZIP 或已解压的插件目录。 |
 
+## 新版脱壳 IPA 的离线 IL2CPP 自检
+
+在仓库根目录用 Python 3.11+ 运行 `python -B scripts/check_il2cpp_compat.py "新版.ipa"`，也可传入已解压的 `.app` 或包含 `UnityFramework` 和 `global-metadata.dat` 的目录。仅使用标准库，按需读取这两个文件和 `Info.plist`。若 IPA 中央目录损坏，会提示并尝试按本地文件头验证三项的长度与 CRC，结果仅适用于这三项，不能据此认定整包完整。
+
+`--json` 输出明细到标准输出，`--json report.json` 保存明细。退出码 `0` 表示通过，`1` 表示解析、加密、核心依赖或指纹检查失败，`2` 表示只有可选依赖缺失（`--strict-optional` 将其升为 `1`）。当前支持 arm64 和 metadata v39。按源码检查 `BindUnity` 的 45 个必选导出及 6 个可选导出（含回放反射接口）。方法按名称和参数个数匹配。委托代码可能位于 `__TEXT,il2cpp`，因此与 `__TEXT,__text` 分节统计。指纹命中只证明序列存在，方法入口、实际签名和对象布局仍需真机核验。
+
 ## 双通道部署与白天远程测试更新
 
 两条通道都使用下文 `build_plugin.py` 的产物，面向 **LiveContainer 独立插件**。私仓补丁仅供测试，不改变正式 Release 的两个 ZIP。先在 LiveContainer → Tweaks 创建 `bazaar`，长按游戏 → Settings → Tweak Folder 选它。**每次更新前完全退出游戏和 LiveContainer，备份旧的两件套到 Tweaks 外**。首次安装、无法确认手机基线、漏装过数据更新或更新中断时，先装完整包。以下真机、GitHub 发布及 Bark 跳转流程待 Gate-CI-wsl 首测，耗时受网络和系统授权影响。
