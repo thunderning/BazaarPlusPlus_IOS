@@ -22,6 +22,7 @@ typedef NS_ENUM(NSUInteger, BPPDiagnosticPhase) {
 - (NSUInteger)begin;
 - (void)presented:(NSUInteger)ticket sha8:(NSString *)sha8;
 - (void)finish:(NSUInteger)ticket;
+- (void)timeoutPacking:(NSUInteger)ticket;
 - (BPPDiagnosticPhase)phaseResetFeedback:(BOOL)reset sha8:(NSString **)sha8;
 @end
 

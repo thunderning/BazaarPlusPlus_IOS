@@ -1890,7 +1890,7 @@ static NSString *ExportButtonTitle(BPPDiagnosticPhase phase, NSString *sha8, NSS
             return chinese ? @"正在打包…" : @"Packaging…";
         case BPPDiagnosticSharing:
         case BPPDiagnosticExported:
-            return [(traditional ? @"已匯出 " : chinese ? @"已导出 " : @"Exported ") stringByAppendingString:sha8];
+            return [(traditional ? @"已匯出 " : chinese ? @"已导出 " : @"Exported ") stringByAppendingString:(sha8 ?: @"")];
         case BPPDiagnosticFailed:
             return traditional ? @"匯出失敗，請重試" : chinese ? @"导出失败，请重试" : @"Export failed, retry";
         default:

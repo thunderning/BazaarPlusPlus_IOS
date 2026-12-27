@@ -80,16 +80,23 @@ static void TestShareLifecycle(void) {
     assert([session phaseResetFeedback:NO sha8:&sha] == BPPDiagnosticFailed && !sha);
     assert([session phaseResetFeedback:YES sha8:NULL] == BPPDiagnosticIdle);
 
+    NSUInteger stalled = [session begin];
+    assert(stalled);
+    [session timeoutPacking:stalled];
+    assert([session phaseResetFeedback:NO sha8:NULL] == BPPDiagnosticFailed);
     NSUInteger next = [session begin];
-    assert(next && next != first);
+    assert(next && next != stalled);
+    [session timeoutPacking:stalled]; // A stale timer must not fail the retry.
     [session presented:first sha8:@"bbbbbbbb"];
     assert([session phaseResetFeedback:NO sha8:&sha] == BPPDiagnosticPacking && !sha);
     [session presented:next sha8:@"00abc123"];
     [session finish:first];
+    [session timeoutPacking:next]; // The sheet can stay open beyond five seconds.
     assert(![session begin]);
     assert([session phaseResetFeedback:YES sha8:&sha] == BPPDiagnosticSharing && [sha isEqual:@"00abc123"]);
     [session finish:next]; // includes cancellation
     [session finish:next];
+    [session timeoutPacking:next];
     assert([session phaseResetFeedback:NO sha8:&sha] == BPPDiagnosticExported && [sha isEqual:@"00abc123"]);
     assert([session phaseResetFeedback:YES sha8:&sha] == BPPDiagnosticIdle && !sha);
     assert([session begin]);

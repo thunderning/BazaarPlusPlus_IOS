@@ -1,4 +1,7 @@
 #import "DiagnosticExport.h"
+#if defined(__APPLE__) && TARGET_OS_IOS
+#import "UnityRuntime.h"
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -223,6 +226,17 @@ NSDictionary *BPPDiagnosticExport(NSString *cache, NSDictionary *snapshot, NSDic
     }
 }
 
+- (void)timeoutPacking:(NSUInteger)ticket {
+    @synchronized (self) {
+        if (ticket != _ticket || _phase != BPPDiagnosticPacking) return;
+        _phase = BPPDiagnosticFailed;
+        _expires = NSDate.timeIntervalSinceReferenceDate + 3;
+    }
+#if defined(__APPLE__) && TARGET_OS_IOS
+    BPPDebugLog(@"settings", @"export=presentation-timeout");
+#endif
+}
+
 - (void)finish:(NSUInteger)ticket {
     @synchronized (self) {
         if (ticket != _ticket) return;
@@ -333,7 +347,8 @@ static void ShareDiagnostics(NSUInteger ticket, NSString *cache, NSDictionary *r
     popover.sourceView = host.view;
     popover.sourceRect = CGRectMake(CGRectGetMidX(host.view.bounds), CGRectGetMidY(host.view.bounds), 1, 1);
     popover.permittedArrowDirections = 0;
-    sheet.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+    sheet.completionWithItemsHandler = ^(__unused UIActivityType type, __unused BOOL completed,
+                                         __unused NSArray *items, __unused NSError *error) {
         // Cancellation also ends the share. Leave the file for asynchronous readers.
         [session finish:ticket];
     };
@@ -347,9 +362,8 @@ static void ShareDiagnostics(NSUInteger ticket, NSString *cache, NSDictionary *r
         }
     }];
     // UIKit can refuse presentation without running either completion block.
-    __weak UIActivityViewController *pendingSheet = sheet;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (!pendingSheet) [session finish:ticket];
+        [session timeoutPacking:ticket];
     });
 }
 
