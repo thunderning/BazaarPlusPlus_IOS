@@ -67,8 +67,37 @@ static NSString *Summary(NSDictionary *entries) {
     return [[NSString alloc] initWithData:[entries objectForKey:@"summary.txt"] encoding:NSUTF8StringEncoding];
 }
 
+static void TestShareLifecycle(void) {
+    BPPDiagnosticSession *session = [BPPDiagnosticSession new];
+    NSString *sha = nil;
+    assert([session phaseResetFeedback:NO sha8:&sha] == BPPDiagnosticIdle && !sha);
+    NSUInteger first = [session begin];
+    assert(first && ![session begin]);
+    // A request to present is not success. Reopening must not clear an active lock.
+    assert([session phaseResetFeedback:YES sha8:&sha] == BPPDiagnosticPacking && !sha);
+    [session finish:first];
+    [session presented:first sha8:@"aaaaaaaa"];
+    assert([session phaseResetFeedback:NO sha8:&sha] == BPPDiagnosticFailed && !sha);
+    assert([session phaseResetFeedback:YES sha8:NULL] == BPPDiagnosticIdle);
+
+    NSUInteger next = [session begin];
+    assert(next && next != first);
+    [session presented:first sha8:@"bbbbbbbb"];
+    assert([session phaseResetFeedback:NO sha8:&sha] == BPPDiagnosticPacking && !sha);
+    [session presented:next sha8:@"00abc123"];
+    [session finish:first];
+    assert(![session begin]);
+    assert([session phaseResetFeedback:YES sha8:&sha] == BPPDiagnosticSharing && [sha isEqual:@"00abc123"]);
+    [session finish:next]; // includes cancellation
+    [session finish:next];
+    assert([session phaseResetFeedback:NO sha8:&sha] == BPPDiagnosticExported && [sha isEqual:@"00abc123"]);
+    assert([session phaseResetFeedback:YES sha8:&sha] == BPPDiagnosticIdle && !sha);
+    assert([session begin]);
+}
+
 int main(void) {
     @autoreleasepool {
+        TestShareLifecycle();
         NSFileManager *fm = NSFileManager.defaultManager;
         NSString *cache = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         NSString *directory = BPPDiagnosticDirectory(cache);

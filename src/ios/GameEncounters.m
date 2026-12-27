@@ -2,6 +2,7 @@
 #include "TooltipPresentationRules.h"
 #import "TooltipExtras.h"
 #import "QoL.h"
+#import "DiagnosticExport.h"
 #import "RankDisplay.h"
 #import "RunSkillImpact.h"
 #import "RunSkillStore.h"
@@ -1763,7 +1764,8 @@ failed:
 }
 
 static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceDonor, Object *choiceSection,
-                            Object *section, Object **rows, size_t count, ChoiceGeometry geometry) {
+                            Object *section, Object **rows, size_t count, ChoiceGeometry geometry,
+                            Object *exportRow, float buttonHeight) {
     Object *source = SettingsComponent(Get(donor, "get_parent"), "VerticalLayoutGroup", NO) ?:
         SettingsComponent(donorSection, "VerticalLayoutGroup", NO);
     Object *group = SettingsComponent(section, "VerticalLayoutGroup", NO);
@@ -1787,10 +1789,15 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceD
     size_t dropdownCount = 0;
     BOOL controlsHeight = BoxedTrue(Get(group, "get_childControlHeight"));
     for (size_t i = 0; i < count; i++) {
+        if (!rows[i]) continue;
         BOOL dropdown = UnityComponentsInChildren(rows[i], FindClass("TMPro", "TMP_Dropdown")).count > 0;
         if (dropdown) dropdownRows[dropdownCount++] = rows[i];
         float rowMin = dropdown ? choiceHeight : minimum;
         float rowPreferred = dropdown ? choiceHeight : preferred;
+        if (rows[i] == exportRow) {
+            // Keep the support button's intrinsic size, independent of checkbox hit areas.
+            rowMin = rowPreferred = buttonHeight > 0 ? buttonHeight : 44.f;
+        }
         Object *size = Get(rows[i], "get_sizeDelta");
         if (size) {
             float dimensions[] = {((const float *)unity.object_unbox(size))[0], rowMin};
@@ -1811,6 +1818,84 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceD
         }
     }
     return donorH;
+}
+
+static Object *SettingsButtonDonor(Object *supportSection) {
+    ClassInfo *buttons = FindClass("UnityEngine.UI", "Button");
+    ClassInfo *selectable = FindClass("UnityEngine.UI", "Selectable");
+    ClassInfo *text = FindClass("TMPro", "TextMeshProUGUI");
+    Object *fallback = NULL;
+    for (NSValue *candidate in UnityComponentsInChildren(supportSection, buttons)) {
+        Object *button = candidate.pointerValue;
+        Object *root = Get(button, "get_transform");
+        if (!root || root == supportSection) continue;
+        // Support can group multiple buttons under one wrapper. Never copy its siblings.
+        for (Object *parent = Get(root, "get_parent"); parent && parent != supportSection;
+             parent = Get(parent, "get_parent")) {
+            if (!BoxedTrue(Get(Get(root, "get_gameObject"), "get_activeSelf")) ||
+                UnityComponentsInChildren(parent, selectable).count != 1) break;
+            root = parent;
+        }
+        if (UnityComponentsInChildren(root, selectable).count != 1 ||
+            UnityComponentsInChildren(root, FindClass("UnityEngine.UI", "Toggle")).count ||
+            UnityComponentsInChildren(root, FindClass("TMPro", "TMP_Dropdown")).count ||
+            !UnityComponentsInChildren(root, text).count) continue;
+        if (UnityIsActiveInHierarchy(button)) return root;
+        if (!fallback) fallback = root;
+    }
+    return fallback;
+}
+
+static void ExportButtonClicked(void *target, const MethodInfo *method) {
+    BPPDiagnosticTriggerExport();
+}
+
+static Object *BindExportButton(Object *row) {
+    Object *button = [UnityComponentsInChildren(row, FindClass("UnityEngine.UI", "Button")) firstObject].pointerValue;
+    if (!button) return NULL;
+    Object *original = Get(button, "get_onClick") ?: Field(button, "m_OnClick");
+    if (!original) return NULL;
+    // A fresh ButtonClickedEvent drops serialized support actions as well as runtime listeners.
+    ClassInfo *type = unity.object_get_class(original);
+    Object *event = unity.object_new(type);
+    BOOL ready = NO;
+    if (event) Call(Method(type, ".ctor", 0), event, NULL, &ready);
+    if (!ready) return NULL;
+    SetProperty(button, "set_onClick", event);
+    if (Get(button, "get_onClick") != event &&
+        !SettingsSetObjectField(button, "m_OnClick", event)) return NULL;
+
+    // UnityEvent takes UnityAction, not System.Action. Use the actual AddListener parameter
+    // and the same zero-argument Invoke ABI check as GameFrameCoordinator.
+    const MethodInfo *add = Method(type, "AddListener", 1);
+    if (!add) return NULL;
+    ClassInfo *listener = unity.class_from_type(unity.method_get_param(add, 0));
+    static const uint32_t expected[] = {0xf9400c02, 0xf9402008, 0xf9401401, 0xaa0803e0, 0xd61f0040};
+    Object *action = UnityCreateInvokeDelegate(listener, 0, expected, (void *)ExportButtonClicked);
+    if (!action) return NULL;
+    BOOL bound = NO;
+    Call(add, event, (void *[]){action}, &bound);
+    if (!bound) return NULL;
+    bool enabled = true;
+    SetProperty(button, "set_enabled", &enabled);
+    // The button's event owns the delegate for the lifetime of the clone.
+    return button;
+}
+
+static NSString *ExportButtonTitle(BPPDiagnosticPhase phase, NSString *sha8, NSString *language) {
+    BOOL traditional = [language hasPrefix:@"zh-t"] || [language hasPrefix:@"zh-hant"] || [language hasPrefix:@"zh-hk"];
+    BOOL chinese = !language.length || [language hasPrefix:@"zh"];
+    switch (phase) {
+        case BPPDiagnosticPacking:
+            return chinese ? @"正在打包…" : @"Packaging…";
+        case BPPDiagnosticSharing:
+        case BPPDiagnosticExported:
+            return [(traditional ? @"已匯出 " : chinese ? @"已导出 " : @"Exported ") stringByAppendingString:sha8];
+        case BPPDiagnosticFailed:
+            return traditional ? @"匯出失敗，請重試" : chinese ? @"导出失败，请重试" : @"Export failed, retry";
+        default:
+            return traditional ? @"匯出診斷包" : chinese ? @"导出诊断包" : @"Export diagnostics";
+    }
 }
 
 @interface PreviewSettings : NSObject
@@ -2087,6 +2172,8 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     GCHandle _skillSetting;
     BOOL _previousSkillSetting;
     GCHandle _debugSetting;
+    GCHandle _exportButton, _exportRow;
+    BPPDiagnosticPhase _exportPhase;
     BOOL _previousDebugSetting;
     BOOL _sectionVisible;
     BPPToggleHitCache _hitRows[6 + BPPExtraCount];
@@ -2110,7 +2197,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_extra[0], &_extra[1], &_extra[2], &_extra[3], &_extra[4], &_extra[BPPModeRow], &_extra[BPPSizeRow], &_modeRow, &_sizeRow, &_rankRow, &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_skillSetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_extra[0], &_extra[1], &_extra[2], &_extra[3], &_extra[4], &_extra[BPPModeRow], &_extra[BPPSizeRow], &_modeRow, &_sizeRow, &_rankRow, &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_exportButton, &_exportRow, &_skillSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -2170,6 +2257,19 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         _nativeNavigation, SettingsFloat(group, "get_spacing"), _donorHeight, SettingsHeight(row), SettingsHeight(section)]];
 }
 
+// Unity frame thread only. The delegate and UIKit completions only change session state.
+- (void)syncExportButton:(BOOL)reopened {
+    if (!_exportButton) return;
+    NSString *sha8 = nil;
+    BPPDiagnosticPhase phase = BPPDiagnosticProgress(reopened, &sha8);
+    if (!reopened && _exportPhase == phase) return;
+    _exportPhase = phase;
+    bool enabled = phase != BPPDiagnosticPacking && phase != BPPDiagnosticSharing;
+    SetProperty(unity.gchandle_get_target(_exportButton), "set_interactable", &enabled);
+    NSString *title = ExportButtonTitle(phase, sha8, PreviewLanguage().lowercaseString);
+    SettingsLabels(unity.gchandle_get_target(_exportRow), title);
+}
+
 - (void)installInDialog:(Object *)dialog {
     ClassInfo *toggleType = FindClass("UnityEngine.UI", "Toggle");
     ClassInfo *spyType = FindClass("TheBazaar.UI.Components", "ScrollSpyController");
@@ -2205,6 +2305,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         if (UnityComponentsInChildren(parent, FindClass("UnityEngine.UI", "Selectable")).count != 1) break;
         donorRoot = parent;
     }
+    Object *buttonDonor = SettingsButtonDonor(supportSection);
     Object *section = UnityCloneInactiveTransform(supportSection, content);
     Object *nav = UnityCloneInactiveTransform(navigation, Get(navigation, "get_parent"));
     Object *navToggle = [UnityComponentsInChildren(nav, toggleType) firstObject].pointerValue;
@@ -2227,6 +2328,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     Object *replayToggle = [UnityComponentsInChildren(replayRow, toggleType) firstObject].pointerValue;
     Object *debugRow = replayRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
     Object *debugToggle = [UnityComponentsInChildren(debugRow, toggleType) firstObject].pointerValue;
+    Object *exportRow = debugRow && buttonDonor ? UnityCloneInactiveTransform(buttonDonor, section) : NULL;
     Object *skillRow = debugRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
     Object *skillToggle = [UnityComponentsInChildren(skillRow, toggleType) firstObject].pointerValue;
     _previousSkillSetting = BPPRunSkillPreference(NSUserDefaults.standardUserDefaults);
@@ -2297,7 +2399,17 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         !language.length || [language hasPrefix:@"zh"] ? @"技能本局收益" : @"Skill gains this run");
     _skillSetting = unity.gchandle_new(skillToggle, false);
     _debugSetting = unity.gchandle_new(debugToggle, false);
-    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, skillRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3], extraRows[4],
+    Object *exportButton = exportRow ? BindExportButton(exportRow) : NULL;
+    if (exportButton) {
+        _exportButton = unity.gchandle_new(exportButton, false);
+        _exportRow = unity.gchandle_new(exportRow, false);
+        [self syncExportButton:YES]; // Also strips localization before activation.
+    } else {
+        BPPDebugLog(@"settings", buttonDonor ? @"export=bind-failed" : @"export=no-button-donor");
+        if (exportRow) UnityDestroyImmediate(Get(exportRow, "get_gameObject"));
+        exportRow = NULL;
+    }
+    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, exportRow, skillRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3], extraRows[4],
                       extraRows[BPPModeRow], extraRows[BPPSizeRow]};
     _modeRow = unity.gchandle_new(extraRows[BPPModeRow], false);
     _sizeRow = unity.gchandle_new(extraRows[BPPSizeRow], false);
@@ -2307,7 +2419,8 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     _scaleRow = unity.gchandle_new(extraRows[2], false);
     Object *choiceSection = choiceDonor ? SettingsChildOf(content, choiceDonor) : NULL;
     _donorHeight = SettingsLayout(donorRoot, donorSection, choiceDonor, choiceSection, section, rows,
-                                  sizeof(rows) / sizeof(rows[0]), geometry);
+                                  sizeof(rows) / sizeof(rows[0]), geometry, exportRow,
+                                  exportRow ? SettingsNaturalHeight(buttonDonor) : 0);
     _replayRecordingSetting = unity.gchandle_new(replayToggle, false);
     _section = unity.gchandle_new(section, false);
     _navigation = unity.gchandle_new(navToggle, false);
@@ -2328,7 +2441,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     SetProperty(Get(section, "get_gameObject"), "SetActive", &active);
     SetProperty(Get(nav, "get_gameObject"), "SetActive", &active);
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
-        SetProperty(Get(rows[i], "get_gameObject"), "SetActive", &active);
+        if (rows[i]) SetProperty(Get(rows[i], "get_gameObject"), "SetActive", &active);
 
     NSString *navigationIssue = SettingsInsertSection(spy, nav, section, mobileSection);
     _nativeNavigation = !navigationIssue;
@@ -2348,6 +2461,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 
 - (void)pollExtras {
     if (!_sectionVisible) return;
+    [self syncExportButton:NO];
     for (int i = 0; i < BPPExtraCount; i++) {
         Object *control = _extra[i] ? unity.gchandle_get_target(_extra[i]) : NULL;
         if (_dropdown[i]) {
@@ -2434,8 +2548,13 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         _sectionVisible = NO;
         return;
     }
+    Object *debugToggle = _debugSetting ? unity.gchandle_get_target(_debugSetting) : NULL;
     if (!_sectionVisible) {
         _sectionVisible = YES;
+        [self syncExportButton:YES];
+        _previousDebugSetting = BPPDebugLogIsEnabled();
+        bool debugOn = _previousDebugSetting;
+        SetProperty(debugToggle, "SetIsOnWithoutNotify", &debugOn);
         [self rebuildSection:section content:Get(section, "get_parent")];
     } else {
         [self syncToggleHitAreas:section force:NO];
@@ -2498,7 +2617,6 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
             [NSUserDefaults.standardUserDefaults setBool:enabled forKey:EnableRunSkillImpact];
         }
     }
-    Object *debugToggle = _debugSetting ? unity.gchandle_get_target(_debugSetting) : NULL;
     if (debugToggle) {
         BOOL enabled = BoxedTrue(Get(debugToggle, "get_isOn"));
         if (enabled != _previousDebugSetting) {

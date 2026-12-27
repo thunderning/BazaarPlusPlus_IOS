@@ -203,3 +203,169 @@ NSDictionary *BPPDiagnosticExport(NSString *cache, NSDictionary *snapshot, NSDic
     return @{@"ok":@(YES), @"filename":filename, @"bytes":@(zip.length), @"sha8":sha,
              @"hasLogs":[snapshot objectForKey:@"hasLogs"], @"logEnabled":[snapshot objectForKey:@"enabled"]};
 }
+
+@implementation BPPDiagnosticSession
+
+- (NSUInteger)begin {
+    @synchronized (self) {
+        if (_phase == BPPDiagnosticPacking || _phase == BPPDiagnosticSharing) return 0;
+        _phase = BPPDiagnosticPacking;
+        _sha8 = nil;
+        return ++_ticket;
+    }
+}
+
+- (void)presented:(NSUInteger)ticket sha8:(NSString *)sha8 {
+    @synchronized (self) {
+        if (ticket != _ticket || _phase != BPPDiagnosticPacking) return;
+        _phase = BPPDiagnosticSharing;
+        _sha8 = [sha8 copy];
+    }
+}
+
+- (void)finish:(NSUInteger)ticket {
+    @synchronized (self) {
+        if (ticket != _ticket) return;
+        if (_phase == BPPDiagnosticSharing) _phase = BPPDiagnosticExported;
+        else if (_phase == BPPDiagnosticPacking) _phase = BPPDiagnosticFailed;
+        else return;
+        _expires = NSDate.timeIntervalSinceReferenceDate + 3;
+    }
+}
+
+- (BPPDiagnosticPhase)phaseResetFeedback:(BOOL)reset sha8:(NSString **)sha8 {
+    @synchronized (self) {
+        if ((_phase == BPPDiagnosticExported || _phase == BPPDiagnosticFailed) &&
+            (reset || NSDate.timeIntervalSinceReferenceDate >= _expires)) {
+            _phase = BPPDiagnosticIdle;
+            _sha8 = nil;
+        }
+        if (sha8) *sha8 = _sha8;
+        return _phase;
+    }
+}
+@end
+
+#if defined(__APPLE__) && TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+#import "DisplayTuning.h"
+#import "History.h"
+#import "QoL.h"
+#include <sys/sysctl.h>
+
+static BPPDiagnosticSession *DiagnosticSession(void) {
+    static BPPDiagnosticSession *session;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ session = [BPPDiagnosticSession new]; });
+    return session;
+}
+
+BPPDiagnosticPhase BPPDiagnosticProgress(BOOL reopened, NSString **sha8) {
+    return [DiagnosticSession() phaseResetFeedback:reopened sha8:sha8];
+}
+
+static NSDictionary *DiagnosticFields(NSDictionary *counts) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSDictionary *game = NSBundle.mainBundle.infoDictionary;
+    NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
+    char model[128] = {0};
+    size_t length = sizeof(model);
+    NSString *machine = sysctlbyname("hw.machine", model, &length, NULL, 0) == 0
+        ? [NSString stringWithUTF8String:model] : nil;
+    NSMutableDictionary *fields = [@{
+        @"pluginVersion":@BPP_PLUGIN_VERSION, @"BPP_BUILD_MARKER":@BPP_BUILD_MARKER,
+        @"CFBundleShortVersionString":game[@"CFBundleShortVersionString"] ?: @"unknown",
+        @"CFBundleVersion":game[@"CFBundleVersion"] ?: @"unknown",
+        @"iOS":[NSString stringWithFormat:@"%ld.%ld.%ld", (long)os.majorVersion,
+            (long)os.minorVersion, (long)os.patchVersion], @"hw.machine":machine ?: @"unknown",
+        @"fpsMode":@(BPPFramePreference(defaults)), @"framePriority":@(BPPFramesPreference(defaults)),
+        @"previewAlways":@([defaults boolForKey:@"BPPEnchantPreviewAlways"]),
+        @"previewFontPercent":@(BPPPreviewPercent(defaults)),
+        @"scalePercent":@(ScalePercent([defaults integerForKey:BPPScale])),
+        @"rankMode":@(BPPRankPreference(defaults)), @"bilingual":@([defaults boolForKey:BPPNames]),
+        @"skillImpact":@(BPPRunSkillPreference(defaults))
+    } mutableCopy];
+    [fields addEntriesFromDictionary:counts];
+    return fields;
+}
+
+static UIWindow *DiagnosticWindow(void) {
+    UIApplication *app = UIApplication.sharedApplication;
+    if (app.applicationState != UIApplicationStateActive) return nil;
+    for (UIScene *scene in app.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class] ||
+            scene.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.isKeyWindow && window.windowLevel == UIWindowLevelNormal &&
+                !window.hidden && window.rootViewController) return window;
+        }
+    }
+    // Some Unity builds still use the legacy app delegate without a scene.
+    UIWindow *legacy = [app.delegate respondsToSelector:@selector(window)] ? app.delegate.window : nil;
+    return !legacy.windowScene && legacy.isKeyWindow && legacy.windowLevel == UIWindowLevelNormal ? legacy : nil;
+}
+
+static UIViewController *DiagnosticPresenter(UIWindow *window, UIViewController *vc) {
+    if (!window || window.hidden || !vc || vc.isBeingDismissed || vc.isBeingPresented) return nil;
+    if ([vc isKindOfClass:UIAlertController.class] || [vc isKindOfClass:UIActivityViewController.class]) return nil;
+    UIViewController *next = vc.presentedViewController;
+    if (!next && [vc isKindOfClass:UINavigationController.class])
+        next = ((UINavigationController *)vc).visibleViewController;
+    if (!next && [vc isKindOfClass:UITabBarController.class])
+        next = ((UITabBarController *)vc).selectedViewController;
+    if (next) return DiagnosticPresenter(window, next);
+    return vc.viewIfLoaded.window == window ? vc : nil;
+}
+
+static void ShareDiagnostics(NSUInteger ticket, NSString *cache, NSDictionary *result) {
+    BPPDiagnosticSession *session = DiagnosticSession();
+    UIWindow *window = DiagnosticWindow();
+    UIViewController *host = DiagnosticPresenter(window, window.rootViewController);
+    if (![result[@"ok"] boolValue] || !host) {
+        BPPDebugLog(@"settings", host ? @"export=write-failed" : @"export=no-presenter");
+        [session finish:ticket];
+        return;
+    }
+    NSString *path = [BPPDiagnosticDirectory(cache) stringByAppendingPathComponent:result[@"filename"]];
+    UIActivityViewController *sheet = [[UIActivityViewController alloc]
+        initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
+    UIPopoverPresentationController *popover = sheet.popoverPresentationController;
+    popover.sourceView = host.view;
+    popover.sourceRect = CGRectMake(CGRectGetMidX(host.view.bounds), CGRectGetMidY(host.view.bounds), 1, 1);
+    popover.permittedArrowDirections = 0;
+    sheet.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+        // Cancellation also ends the share. Leave the file for asynchronous readers.
+        [session finish:ticket];
+    };
+    BPPDisplayCancelTouch();
+    [host presentViewController:sheet animated:YES completion:^{
+        if (sheet.presentingViewController && sheet.viewIfLoaded.window) {
+            [session presented:ticket sha8:result[@"sha8"]];
+        } else {
+            BPPDebugLog(@"settings", @"export=presentation-failed");
+            [session finish:ticket];
+        }
+    }];
+    // UIKit can refuse presentation without running either completion block.
+    __weak UIActivityViewController *pendingSheet = sheet;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (!pendingSheet) [session finish:ticket];
+    });
+}
+
+void BPPDiagnosticTriggerExport(void) {
+    NSUInteger ticket = [DiagnosticSession() begin];
+    if (!ticket) return;
+    dispatch_async(BPPHistoryQueue(), ^{
+        NSDictionary *counts = BPPDiagnosticHistoryCounts();
+        BPPDiagnosticSnapshotAsync(YES, ^(NSString *cache, NSDictionary *snapshot) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                NSDictionary *result = BPPDiagnosticExport(cache, snapshot, DiagnosticFields(counts));
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    ShareDiagnostics(ticket, cache, result);
+                });
+            });
+        });
+    });
+}
+#endif

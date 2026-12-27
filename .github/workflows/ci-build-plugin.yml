@@ -76,7 +76,7 @@ jobs:
           TMPDIR="$python_tmp" python -B -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Run Node catalog tests
-        run: node --test tests/catalog-data.test.mjs tests/history-rank.test.mjs tests/diagnostic-export.test.mjs
+        run: node --test tests/catalog-data.test.mjs tests/history-rank.test.mjs
 
       - name: Run native C11 tests
         run: |

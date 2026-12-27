@@ -102,6 +102,21 @@ static BPPBundleUploader *Uploader(void) {
     return uploader;
 }
 
+NSDictionary *BPPDiagnosticHistoryCounts(void) {
+    dispatch_assert_queue(BPPHistoryQueue());
+    NSMutableDictionary *counts = [NSMutableDictionary dictionary];
+    sqlite3 *db = BPPHistoryDatabase();
+    sqlite3_stmt *statement = NULL;
+    if (db && sqlite3_prepare_v2(db, "SELECT count(*) FROM runs_v2", -1, &statement, NULL) == SQLITE_OK &&
+        sqlite3_step(statement) == SQLITE_ROW) counts[@"historyRuns"] = @(sqlite3_column_int64(statement, 0));
+    sqlite3_finalize(statement);
+    NSDictionary *status = Uploader().status;
+    for (NSString *key in @[@"pending", @"sending", @"done", @"failed"]) {
+        if ([status[key] isKindOfClass:NSNumber.class]) counts[key] = status[key];
+    }
+    return [counts copy];
+}
+
 void BPPHistorySyncAccount(void) {
     NSString *account = LiveAccount();
     dispatch_async(BPPHistoryQueue(), ^{ [Services() updateAccount:account]; });

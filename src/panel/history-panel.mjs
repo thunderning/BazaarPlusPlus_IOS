@@ -26,61 +26,6 @@ function button(text, click, cls = "plate") {
   return node;
 }
 
-function diagnosticSize(bytes) {
-  return bytes < 1024 ? bytes + " B" : (bytes / 1024).toFixed(1) + " KiB";
-}
-
-export function diagnosticSection(state, request) {
-  const section = el("section", "db-binding");
-  const header = el("div", "history-service-line");
-  header.style.flexWrap = "wrap";
-  const hint = el("p");
-  const notice = el("p", "db-notice");
-  notice.setAttribute("role", "status");
-  notice.style.overflowWrap = "anywhere";
-  const toggle = button("", () => run(false));
-  const pack = button("导出诊断包", () => run(true));
-  header.append(el("h3", "", "诊断包导出"), toggle, pack);
-  section.append(header, hint, notice);
-
-  function render() {
-    toggle.textContent = "诊断日志 · " + (state.enabled ? "开" : "关");
-    const size = diagnosticSize(state.logBytes + state.prevLogBytes);
-    hint.textContent = state.enabled
-      ? "当前日志共 " + size + " · 复现问题后导出，选择分享对象。"
-      : "可一键开启日志，复现一次再导出。" + (state.hasLogs
-        ? "直接导出将包含基础环境摘要和已有日志（" + size + "）。"
-        : "也可直接导出基础环境摘要。");
-  }
-
-  async function run(exporting) {
-    if (pack.disabled) return;
-    toggle.disabled = pack.disabled = true;
-    if (exporting) pack.textContent = "正在打包…";
-    notice.textContent = "";
-    try {
-      if (exporting) {
-        const result = await request({action:"exportDiagnostics"});
-        notice.textContent = result?.ok
-          ? "已生成 " + result.filename + " · " + diagnosticSize(result.bytes)
-          : result?.error || "打包失败，请稍后重试";
-      } else {
-        const updated = await request({action:"setDebugLog", enabled:!state.enabled});
-        if (typeof updated?.enabled !== "boolean") throw new Error();
-        state = updated;
-        render();
-      }
-    } catch {
-      notice.textContent = exporting ? "导出失败，请稍后重试" : "日志开关设置失败，请重试";
-    } finally {
-      pack.textContent = "导出诊断包";
-      toggle.disabled = pack.disabled = false;
-    }
-  }
-  render();
-  return section;
-}
-
 const pageSize = 6;
 const heroName = key => typeof key === "string" && Object.prototype.hasOwnProperty.call(heroes, key) ? heroes[key] : null;
 const historyHeroKey = hero => hero === "Hero8" ? "TheDragons" : hero;
@@ -1035,7 +980,6 @@ export function createHistoryPanel(root, native, sharedCatalog, getCore) {
         catch { hint.textContent = "请手动在浏览器打开 bazaarplusplus.com/account。"; }
       }));
       body.append(sharing, progress, binding(state), account, hint);
-      if (state.diagnostics) body.append(diagnosticSection(state.diagnostics, request));
     } catch {
       if (overlay.isConnected) health.replaceChildren(button("本机设置读取失败，点按重试", () => services(select)));
     }
