@@ -37,6 +37,16 @@ run_objc audio_bank_supervisor -D_GNU_SOURCE src/ios/AudioBankPolicy.c src/ios/U
 run_c collection_filter src/ios/CollectionFilterMath.c -lm
 run_objc qol src/ios/QoL.m
 run_objc debug_log src/ios/DebugLog.m
+BPP_DIAGNOSTIC_SAMPLE="$output/diagnostic.zip" run_objc diagnostic_export src/ios/DiagnosticExport.m -lz
+python3 -B - "$output/diagnostic.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    assert archive.testzip() is None
+    assert archive.read('BPPDebug.log') == b'a' * (524288 - 4) + b'tail'
+    assert archive.read('BPPDebug.prev.log') == '轮转日志\n'.encode()
+    assert b'historyRuns=42' in archive.read('summary.txt')
+print('diagnostic_export zipfile passed')
+PY
 run_objc run_skill src/ios/RunSkillStore.m
 run_c runtime_and_frame src/ios/UnityRuntimeCache.c src/ios/GameFrameSchedule.c
 run_c power_governor src/ios/PowerGovernorMath.c

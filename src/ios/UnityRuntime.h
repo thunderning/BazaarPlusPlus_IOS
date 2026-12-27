@@ -70,6 +70,10 @@ extern UnityApi unity;
 // Atomic after the initial preferences read. Guard message construction on hot paths.
 BOOL BPPDebugLogIsEnabled(void);
 void BPPDebugLogSetEnabled(BOOL enabled);
+#ifdef __BLOCKS__
+// Completion runs on the diagnostics queue. Dispatch expensive work elsewhere.
+void BPPDiagnosticSnapshotAsync(BOOL contents, void (^completion)(NSString *cache, NSDictionary *snapshot));
+#endif
 // Only fixed labels, validated enums, counts and status flags. No user or network content.
 void BPPDebugLog(NSString *tag, NSString *message);
 

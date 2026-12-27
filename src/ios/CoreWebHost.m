@@ -4,6 +4,10 @@
 #import "GameEncounters.h"
 #import "PluginBundle.h"
 #import "UnityRuntime.h"
+#import "DiagnosticExport.h"
+#import "DisplayTuning.h"
+#import "QoL.h"
+#include <sys/sysctl.h>
 
 NSNotificationName const BPPWebHostDidResetNotification = @"BPPWebHostDidResetNotification";
 
@@ -132,6 +136,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 @property(nonatomic) BOOL catalogOpening;
 @property(nonatomic) BOOL tenWinReady;
 @property(nonatomic) BOOL historyOpening;
+@property(nonatomic) BOOL sharingDiagnostics;
 @property(nonatomic,copy) NSDictionary *replayFocus;
 @property(nonatomic) NSUInteger historyGeneration;
 @property(nonatomic) BOOL replayCovered;
@@ -151,6 +156,56 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 @property(nonatomic) BOOL inRun;
 @property(nonatomic) NSTimeInterval lobbyTransitionAt;
 @end
+
+static UIViewController *DiagnosticPresenter(UIWindow *window, UIViewController *vc) {
+    if (!window || window.hidden || !vc || vc.isBeingDismissed || vc.isBeingPresented) return nil;
+    UIViewController *next = vc.presentedViewController;
+    if (!next && [vc isKindOfClass:UINavigationController.class])
+        next = ((UINavigationController *)vc).visibleViewController;
+    if (!next && [vc isKindOfClass:UITabBarController.class])
+        next = ((UITabBarController *)vc).selectedViewController;
+    if (next) return DiagnosticPresenter(window, next);
+    if (vc.viewIfLoaded.window != window || [vc isKindOfClass:UIAlertController.class] ||
+        [vc isKindOfClass:UIActivityViewController.class]) return nil;
+    return vc;
+}
+
+// Only called on the history queue, where the connection is owned.
+static NSNumber *DiagnosticRunCount(void) {
+    sqlite3 *db = BPPHistoryDatabase();
+    sqlite3_stmt *statement = NULL;
+    NSNumber *count = nil;
+    if (db && sqlite3_prepare_v2(db, "SELECT count(*) FROM runs_v2", -1, &statement, NULL) == SQLITE_OK &&
+        sqlite3_step(statement) == SQLITE_ROW) count = @(sqlite3_column_int64(statement, 0));
+    sqlite3_finalize(statement);
+    return count;
+}
+
+static NSDictionary *DiagnosticFields(NSDictionary *queue, NSNumber *runs) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSDictionary *game = NSBundle.mainBundle.infoDictionary;
+    NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
+    char model[128] = {0};
+    size_t length = sizeof(model);
+    NSString *machine = sysctlbyname("hw.machine", model, &length, NULL, 0) == 0
+        ? [NSString stringWithUTF8String:model] : nil;
+    NSMutableDictionary *fields = [@{
+        @"pluginVersion":@BPP_PLUGIN_VERSION, @"BPP_BUILD_MARKER":@BPP_BUILD_MARKER,
+        @"CFBundleShortVersionString":game[@"CFBundleShortVersionString"] ?: @"unknown",
+        @"CFBundleVersion":game[@"CFBundleVersion"] ?: @"unknown",
+        @"iOS":[NSString stringWithFormat:@"%ld.%ld.%ld", (long)os.majorVersion,
+            (long)os.minorVersion, (long)os.patchVersion], @"hw.machine":machine ?: @"unknown",
+        @"fpsMode":@(BPPFramePreference(defaults)), @"framePriority":@(BPPFramesPreference(defaults)),
+        @"previewAlways":@([defaults boolForKey:@"BPPEnchantPreviewAlways"]),
+        @"previewFontPercent":@(BPPPreviewPercent(defaults)),
+        @"scalePercent":@(ScalePercent([defaults integerForKey:BPPScale])),
+        @"rankMode":@(BPPRankPreference(defaults)), @"bilingual":@([defaults boolForKey:BPPNames]),
+        @"skillImpact":@(BPPRunSkillPreference(defaults))
+    } mutableCopy];
+    fields[@"historyRuns"] = runs;
+    for (NSString *key in @[@"pending", @"sending", @"done", @"failed"]) fields[key] = queue[key];
+    return fields;
+}
 
 @implementation CoreWebHost
 
@@ -564,6 +619,77 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
         }];
 }
 
+- (void)shareDiagnostics:(NSDictionary *)result cache:(NSString *)cache generation:(NSUInteger)generation
+                   reply:(void (^)(id, NSString *))reply {
+    UIWindow *window = self.webView.window;
+    UIViewController *host = DiagnosticPresenter(window, window.rootViewController);
+    if (![result[@"ok"] boolValue] || !host || generation != self.historyGeneration ||
+        self.activePanel != BPPHostPanelHistory || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        self.sharingDiagnostics = NO;
+        reply([result[@"ok"] boolValue] ? @{@"ok":@NO, @"error":@"暂时无法打开分享面板，请稍后重试"} : result, nil);
+        return;
+    }
+    NSString *path = [BPPDiagnosticDirectory(cache) stringByAppendingPathComponent:result[@"filename"]];
+    UIActivityViewController *sheet = [[UIActivityViewController alloc]
+        initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
+    UIPopoverPresentationController *popover = sheet.popoverPresentationController;
+    popover.sourceView = host.view;
+    popover.sourceRect = CGRectMake(CGRectGetMidX(host.view.bounds), CGRectGetMidY(host.view.bounds), 1, 1);
+    popover.permittedArrowDirections = 0;
+    // Do not prune the shared file until a subsequent export after dismissal.
+    sheet.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{ self.sharingDiagnostics = NO; });
+    };
+    BPPDisplayCancelTouch();
+    [host presentViewController:sheet animated:YES completion:nil];
+    if (!sheet.presentingViewController) {
+        self.sharingDiagnostics = NO;
+        reply(@{@"ok":@NO, @"error":@"无法打开系统分享，请稍后重试"}, nil);
+        return;
+    }
+    reply(result, nil);
+}
+
+- (void)exportDiagnostics:(void (^)(id, NSString *))reply {
+    if (self.sharingDiagnostics) {
+        reply(@{@"ok":@NO, @"error":@"正在打包或分享，请稍候"}, nil);
+        return;
+    }
+    self.sharingDiagnostics = YES;
+    NSUInteger generation = self.historyGeneration;
+    BPPHistoryRequest(@{@"action":@"services"}, ^BOOL {
+        return generation == self.historyGeneration && self.activePanel == BPPHostPanelHistory;
+    }, ^(id state, NSString *error) {
+        NSDictionary *queue = state[@"queue"];
+        dispatch_async(BPPHistoryQueue(), ^{
+            NSNumber *runs = DiagnosticRunCount();
+            BPPDiagnosticSnapshotAsync(YES, ^(NSString *cache, NSDictionary *snapshot) {
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    NSDictionary *result = BPPDiagnosticExport(cache, snapshot, DiagnosticFields(queue, runs));
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [self shareDiagnostics:result cache:cache generation:generation reply:reply];
+                    });
+                });
+            });
+        });
+    });
+}
+
+- (void)replyWithDiagnostics:(NSDictionary *)services reply:(void (^)(id, NSString *))reply {
+    NSUInteger generation = self.historyGeneration;
+    BPPDiagnosticSnapshotAsync(NO, ^(NSString *cache, NSDictionary *status) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation != self.historyGeneration || self.activePanel != BPPHostPanelHistory) {
+                reply(nil, @"历史面板已关闭");
+            } else if (services) {
+                NSMutableDictionary *response = [services mutableCopy];
+                response[@"diagnostics"] = status;
+                reply(response, nil);
+            } else reply(status, status ? nil : @"无法读取诊断日志");
+        });
+    });
+}
+
 - (void)userContentController:(WKUserContentController *)controller
       didReceiveScriptMessage:(WKScriptMessage *)message
                  replyHandler:(void (^)(id, NSString *))reply {
@@ -581,6 +707,20 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
             [self.loadingCover setNeedsLayout];
         }
         reply(@YES,nil);
+        return;
+    }
+    if ([action isEqual:@"setDebugLog"]) {
+        id enabled = message.body[@"enabled"];
+        if (![@[@YES, @NO] containsObject:enabled]) {
+            reply(nil, @"诊断日志设置无效");
+            return;
+        }
+        BPPDebugLogSetEnabled([enabled boolValue]);
+        [self replyWithDiagnostics:nil reply:reply];
+        return;
+    }
+    if ([action isEqual:@"exportDiagnostics"]) {
+        [self exportDiagnostics:reply];
         return;
     }
     if ([action isEqual:@"probeStart"]) {
@@ -645,6 +785,8 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
     BPPHistoryRequest(message.body, sourceOpen, ^(id result, NSString *error) {
         if (!sourceOpen()) {
             reply(nil, @"历史面板已关闭");
+        } else if ([action isEqual:@"services"] && result) {
+            [self replyWithDiagnostics:result reply:reply];
         } else if (tooltip) {
             NSString *text = selection == self.historyTooltipGeneration && result ? ReadHistoryTooltip(result) : nil;
             reply(text ?: @"", error);

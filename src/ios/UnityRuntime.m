@@ -9,23 +9,41 @@
 
 #ifndef BPP_AUDIO_TEST
 #import "DebugLog.h"
+#import "DiagnosticExport.h"
 #import "QoL.h"
 
 static NSString *const DebugPreference = @"BPPDiagnosticDebugLog";
 // -1 before preferences are loaded, 0 when disabled, positive IDs isolate queued sessions.
 static atomic_int debugSession = -1;
-static dispatch_queue_t debugQueue;
+static dispatch_queue_t DebugQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("bpp.diagnostics", DISPATCH_QUEUE_SERIAL); });
+    return queue;
+}
+
+static NSString *DebugCache(void) {
+    return [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject.path;
+}
+
+void BPPDiagnosticSnapshotAsync(BOOL contents, void (^completion)(NSString *, NSDictionary *)) {
+    // Initialize preferences first so startup session/settings writes precede the snapshot.
+    BOOL enabled = BPPDebugLogIsEnabled();
+    dispatch_async(DebugQueue(), ^{
+        NSString *cache = DebugCache();
+        completion(cache, BPPDiagnosticSnapshot(cache, enabled, contents));
+    });
+}
 
 static void EnqueueDebug(int session, NSString *tag, NSString *message) {
-    dispatch_async(debugQueue, ^{
+    dispatch_async(DebugQueue(), ^{
         static int active;
         static NSMutableDictionary *recent;
         static NSString *directory;
         if (session != atomic_load(&debugSession)) return;
         NSTimeInterval now = NSDate.date.timeIntervalSince1970;
         if (active != session) {
-            directory = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
-                inDomains:NSUserDomainMask].firstObject.path;
+            directory = DebugCache();
             recent = [NSMutableDictionary dictionary];
             if (!BPPDebugWrite(YES, directory, @BPP_BUILD_MARKER, recent, now, nil,
                                session == 1 ? @"start" : @"toggle")) return;
@@ -43,7 +61,6 @@ static void EnqueueDebug(int session, NSString *tag, NSString *message) {
 }
 
 static void BeginDebugSession(int session) {
-    if (!debugQueue) debugQueue = dispatch_queue_create("bpp.diagnostics", DISPATCH_QUEUE_SERIAL);
     atomic_store(&debugSession, session);
     EnqueueDebug(session, nil, nil);
 }
