@@ -54,7 +54,9 @@ static BOOL SupportedBuild(void) {
         supported=([info[@"CFBundleVersion"] isEqual:@"13334"] &&
             [info[@"CFBundleShortVersionString"] isEqual:@"1.0.10"]) ||
             ([info[@"CFBundleVersion"] isEqual:@"13629"] &&
-             [info[@"CFBundleShortVersionString"] isEqual:@"1.0.14"]);
+             [info[@"CFBundleShortVersionString"] isEqual:@"1.0.14"]) ||
+            ([info[@"CFBundleVersion"] isEqual:@"13671"] &&
+             [info[@"CFBundleShortVersionString"] isEqual:@"1.0.15"]);
     });
     if (BPPDebugLogIsEnabled()) {
         static dispatch_once_t logged;
@@ -253,7 +255,7 @@ static NSString *DenialText(NRDenial reason) {
     if (reason==NRAllowed) return @"";
     if (reason==NRInRun || reason==NRNotMenu || reason==NRReplay) return @"请先返回主菜单大厅";
     if (reason==NRInvalidRow) return @"暂无回放素材";
-    if (reason==NRVersion) return @"当前版本不适配 · 仅支持 1.0.10 (13334) / 1.0.14 (13629)";
+    if (reason==NRVersion) return @"当前版本不适配 · 仅支持 1.0.10 (13334) / 1.0.14 (13629) / 1.0.15 (13671)";
     return [NSString stringWithUTF8String:NRDenialMessage(reason)] ?: @"";
 }
 

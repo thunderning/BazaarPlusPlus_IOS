@@ -27,6 +27,7 @@ int main(void) {
     CHECK(supported,false,NRVersion);
     assert(strstr(NRDenialMessage(NRVersion),"1.0.10 (13334)"));
     assert(strstr(NRDenialMessage(NRVersion),"1.0.14 (13629)"));
+    assert(strstr(NRDenialMessage(NRVersion),"1.0.15 (13671)"));
     CHECK(validRow,false,NRInvalidRow);
     CHECK(busy,true,NRBusy);
     CHECK(fresh,false,NRStale);
