@@ -61,8 +61,10 @@ static bool Framework(const void *pointer) {
 
 static bool Compatible(void) {
     NSBundle *app = NSBundle.mainBundle;
-    if (![[app objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqual:@"1.0.14"] ||
-        ![[app objectForInfoDictionaryKey:@"CFBundleVersion"] isEqual:@"13629"]) return false;
+    NSString *version = [app objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    NSString *build = [app objectForInfoDictionaryKey:@"CFBundleVersion"];
+    if (!(([version isEqual:@"1.0.14"] && [build isEqual:@"13629"]) ||
+          ([version isEqual:@"1.0.15"] && [build isEqual:@"13671"]))) return false;
     const uint8_t *lookup = (const uint8_t *)unity.object_get_virtual_method;
     if (!Framework(lookup) || !Region(lookup, 4, VM_PROT_READ)) return false;
     uint32_t branch;
