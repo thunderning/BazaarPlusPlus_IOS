@@ -10,3 +10,5 @@ void BPPHistoryProbeRequest(NSString *action, void (^reply)(id, NSString *));
 dispatch_queue_t BPPHistoryQueue(void);
 sqlite3 *BPPHistoryDatabase(void);
 void BPPHistorySyncAccount(void);
+// History queue only. No account, identifiers or request data.
+NSDictionary *BPPDiagnosticHistoryCounts(void);

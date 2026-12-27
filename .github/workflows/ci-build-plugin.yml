@@ -105,6 +105,8 @@ jobs:
           "$RUNNER_TEMP/test_qol"
           xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_debug_log.m src/ios/DebugLog.m -framework Foundation -o "$RUNNER_TEMP/test_debug_log"
           "$RUNNER_TEMP/test_debug_log"
+          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_diagnostic_export.m src/ios/DiagnosticExport.m -framework Foundation -lz -o "$RUNNER_TEMP/test_diagnostic_export"
+          "$RUNNER_TEMP/test_diagnostic_export"
           xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_run_skill.m src/ios/RunSkillStore.m -framework Foundation -o "$RUNNER_TEMP/test_run_skill"
           "$RUNNER_TEMP/test_run_skill"
 
