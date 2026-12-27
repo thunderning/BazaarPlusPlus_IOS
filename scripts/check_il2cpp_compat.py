@@ -125,11 +125,14 @@ def export_trie(data):
         require(end < len(data), "导出 trie 节点截断")
         if size:
             flags, pos = uleb(data, pos, end)
-            _, pos = uleb(data, pos, end)
-            if flags & 8:  # re-export ordinal and imported name
-                _, pos = cstring(data, pos, end)
-            elif flags & 16:
-                _, pos = uleb(data, pos, end)
+            if flags & 0x08:  # EXPORT_SYMBOL_FLAGS_REEXPORT
+                _, pos = uleb(data, pos, end)  # ordinal
+                _, pos = cstring(data, pos, end)  # imported name
+            elif flags & 0x10:  # EXPORT_SYMBOL_FLAGS_STUB_AND_RESOLVER
+                _, pos = uleb(data, pos, end)  # stub_offset
+                _, pos = uleb(data, pos, end)  # resolver_offset
+            else:
+                _, pos = uleb(data, pos, end)  # address
             require(pos == end, "导出 trie 终端长度错误")
             exports.add(prefix.removeprefix("_"))
         pos = end + 1

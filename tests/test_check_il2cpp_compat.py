@@ -45,7 +45,7 @@ def metadata():
     return data
 
 
-def binary(trie=True, encrypted=False, symbols=("a", "b"), omit=None, split=False):
+def binary(trie=True, encrypted=False, symbols=("a", "b"), omit=None, split=False, terminal=b"\0\1"):
     sections = {"__text": b""}
     if split:
         sections["il2cpp"] = b""
@@ -74,9 +74,10 @@ def binary(trie=True, encrypted=False, symbols=("a", "b"), omit=None, split=Fals
         # Common prefix and ULEB128 child offsets > 127.
         tree = b"\0\1_il2cpp_\0\x80\1".ljust(128, b"\0")
         tree += bytes((0, len(symbols)))
+        leaf = bytes([len(terminal)]) + terminal + b"\0"
         for i, name in enumerate(symbols):
-            tree += name.encode() + bytes((0, 32 + i * 4 + 128, 1))
-        tree = tree.ljust(160, b"\0") + b"\2\0\1\0" * len(symbols)
+            tree += name.encode() + bytes((0, 160 + i * len(leaf), 1))
+        tree = tree.ljust(160, b"\0") + leaf * len(symbols)
         commands += PACK("<4I", 0x80000033, 16, 32 + len(commands) + 16 + len(payload), len(tree))
         payload += tree
     return PACK("<8I", 0xfeedfacf, ARM, 0, 6, 3 + trie, len(commands), 0, 0) + commands + payload
@@ -103,6 +104,26 @@ class ParserTests(unittest.TestCase):
                      thin[:12] + PACK("<I", 2) + thin[16:]):
             with self.assertRaises((ValueError, struct.error)):
                 compat.macho(data, {})
+
+    def test_export_terminals(self):
+        for terminal in (b"\x10\x81\x01\x82\x02", b"\x08\x01_alias\0", b"\x08\x01\0", b"\0\x81\x01"):
+            with self.subTest(terminal=terminal):
+                target = {}
+                exports = compat.macho(binary(terminal=terminal), target)[0]
+                self.assertEqual(target["exports"], "LC_DYLD_EXPORTS_TRIE")
+                self.assertEqual(exports, {"il2cpp_a", "il2cpp_b"})
+
+    def test_export_terminal_boundaries(self):
+        # The child count after the terminal must never supply a missing byte.
+        for terminal, error in ((b"\x10\x81\x01", "ULEB128"),
+                                (b"\x10\x01\x80", "ULEB128"),
+                                (b"\x10\x01\x02\x03", "终端长度"),
+                                (b"\x08\x01_alias", "NUL"),
+                                (b"\x08\x01\0\0", "终端长度"),
+                                (b"\0", "ULEB128"),
+                                (b"\0\x01\x02", "终端长度")):
+            with self.subTest(terminal=terminal), self.assertRaisesRegex(ValueError, error):
+                compat.macho(binary(terminal=terminal), {})
 
     def test_bad_trie(self):
         for data in (b"\0\1a\0\0", b"\0\1a\0\x20", b"\x80", b"\xff" * 11, b"\2\0", b"\0\1abc"):
@@ -181,6 +202,21 @@ class CommandTests(unittest.TestCase):
         local[local.index(b"Payload/A.app/Info.plist") - 30 + 14] ^= 1
         ipa.write_bytes(local)
         self.assertEqual(self.run_json(ipa)["exitCode"], 1)
+
+    def test_local_header_rejects_descriptor_and_duplicate(self):
+        ipa = self.root / "local.ipa"
+        with zipfile.ZipFile(ipa, "w") as archive:
+            archive.writestr("Payload/A.app/Info.plist", PLIST)
+        raw = ipa.read_bytes()
+        entry = raw[:raw.index(b"PK\1\2")]
+        descriptor = bytearray(entry)
+        descriptor[6] |= 0x08
+        for data, reason in ((descriptor, "数据描述符"), (entry * 2, "本地条目冲突")):
+            with self.subTest(reason=reason):
+                ipa.write_bytes(data)
+                report = self.run_json(ipa)
+                self.assertEqual(report["exitCode"], 1)
+                self.assertIn(reason, report["error"])
 
     def test_errors(self):
         self.install()
