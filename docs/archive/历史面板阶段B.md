@@ -4,7 +4,7 @@
 
 ## 入口与证据
 
-Android 对照 [7b58e6a](https://github.com/BazaarPlusPlus/BazaarPlusPlus/tree/7b58e6a1481b0a9c164b657a70e93b974a1dfe9b/bazaarplusplus-mod/src)。iOS 依据[接口记录](接口文档.md)、原有代码与同阶段 A 的 13334 元数据。以下新增路径均待设备确认。
+Android 对照 [7b58e6a](https://github.com/BazaarPlusPlus/BazaarPlusPlus/tree/7b58e6a1481b0a9c164b657a70e93b974a1dfe9b/bazaarplusplus-mod/src)。iOS 依据[接口记录](../接口文档.md)、原有代码与同阶段 A 的 13334 元数据。以下新增路径均待设备确认。
 
 - 大厅左下角沿用 HistoryMenu 的 NavigationMenuController 原生入口。三处打开同一 CoreWebHost。保留 UIKit 关闭按钮、遮罩和双帧揭示。浏览器只模拟桥与安全区。
 - 打开游戏设置，滚动到 BazaarPlusPlus，点「打开历史对局」。PopupManager 1666 提供 IsSettingsOpen。OptionsDialogController 629 含 _keywordLegend、_socketEffectLegend 等字段。沿用现有 ScrollSpyController 设置分组与克隆行，分离事件与组，点按后静默复位，不写偏好。控件缺失时不打开。
@@ -23,7 +23,7 @@ iOS 点开双方物品或技能时，按当前帧的品阶、附魔显示一份�
 
 原生 × 与网页回退共用关闭逻辑。点 × 或说明外部返回原阵容，再点 × 退出历史。原生遮罩加载中可直接退出。网页关闭请求出错或一秒内没有响应时退出并重置宿主，旧回调不能关闭新面板。
 
-默认不显示属性表。仅在「更多 → 只读取证」已启用时，点卡可从「取证 · 实录属性」或「取证 · 两帧实录」核对采样。两帧须同方、同区、同模板且实例标识各自唯一。取证状态不可用时只显示正文。取证会生成本机诊断日志，详见[只读取证](历史只读取证.md)。
+默认不显示属性表。仅在「更多 → 只读取证」已启用时，点卡可从「取证 · 实录属性」或「取证 · 两帧实录」核对采样。两帧须同方、同区、同模板且实例标识各自唯一。取证状态不可用时只显示正文。取证会生成本机诊断日志，详见[只读取证](../历史只读取证.md)。
 
 列表首次打开传 refresh，串行连接创建临时 archive_keys，按 seen DESC、id DESC 固定局 ID 与英雄编号。新局在重开时进入列表。翻页和筛选使用绑定参数、LIMIT 与 OFFSET，每页 6 条，详情按局 UUID 读单行 JSON，原生倒序切出每页 6 场。旧库的追加顺序也适用。没有变更持久表或迁移规则。临时索引首次生成仍需扫描摘要，逐场翻页仍要解析一整局。清除会清掉临时索引。列表与详情回调分别核对请求代次，切换和关闭时丢弃旧结果。
 

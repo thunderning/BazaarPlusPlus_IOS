@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "公测交流与快速反馈（QQ 群 1141866740）"
+    url: "https://github.com/thunderning/BazaarPlusPlus_IOS#%E9%97%AE%E9%A2%98%E5%8F%8D%E9%A6%88%E4%B8%8E%E5%AF%BC%E5%87%BA%E8%AF%8A%E6%96%AD%E5%8C%85"
+    about: "日常使用疑问或直接发送诊断包（BPPDiag-*.zip）可加反馈交流 QQ 群 1141866740"

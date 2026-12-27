@@ -1,0 +1,90 @@
+name: "Bug 反馈 (iOS 插件)"
+description: "反馈闪退、UI 错位、历史回放或功能异常（建议附带原生设置导出的脱敏诊断包）"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢参与 **BazaarPlusPlus iOS** 测试！
+        - 本项目为第三方社区 iOS 移植，请勿将 iOS 端问题反馈至上游 BazaarPlusPlus 仓库。
+        - 推荐先在游戏原生 **设置 → BazaarPlusPlus** 开启 **「诊断调试日志」** → 复现一次 → 点击 **「导出诊断包」**，将生成的 `BPPDiag-*.zip` 直接拖入下方「诊断包与截图」栏（已自动脱敏，不含账号凭据、Token 或玩家 ID）。
+  - type: input
+    id: device
+    attributes:
+      label: "设备型号"
+      placeholder: "例如：iPhone 15 Pro / iPhone 13 mini / iPad Pro 11"
+    validations:
+      required: true
+  - type: input
+    id: ios_version
+    attributes:
+      label: "iOS / iPadOS 版本"
+      placeholder: "例如：iOS 18.3 / iOS 17.0"
+    validations:
+      required: true
+  - type: input
+    id: plugin_version
+    attributes:
+      label: "插件版本"
+      placeholder: "例如：v0.9.0"
+    validations:
+      required: true
+  - type: input
+    id: game_version
+    attributes:
+      label: "游戏本体版本"
+      placeholder: "例如：1.0.14 (13629)"
+    validations:
+      required: true
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: "安装 / 侧载方式"
+      options:
+        - "LiveContainer + SideStore / AltStore（独立插件模式）"
+        - "TrollStore + TrollFools（巨魔注入）"
+        - "桌面注入工具打包后自签（Sideloadly / SideStore / Feather / ESign）"
+        - "其他方式（请在下方说明）"
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: "问题分类"
+      options:
+        - "闪退 / 无法进入游戏"
+        - "界面错位 / 遮挡 / 字体或布局异常"
+        - "图鉴 / 事件 / 附魔与升级预览异常"
+        - "历史对局 / 3D 回放 / 幽灵 / BazaarDB 上传异常"
+        - "性能 / 帧率 / 发热 / 音频异常"
+        - "其他问题"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "复现步骤与现象描述"
+      description: "请尽量写清触发前的操作、实际表现和预期表现。"
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. 出现……
+    validations:
+      required: true
+  - type: textarea
+    id: attachments
+    attributes:
+      label: "诊断包（BPPDiag-*.zip）与截图"
+      description: "请直接拖拽由「游戏设置 → BazaarPlusPlus → 导出诊断包」生成的 .zip 文件或界面截图到此处。请勿上传包含个人 Token 或隐私信息的截图。"
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "提交前确认"
+      options:
+        - label: "我确认使用的是干净脱壳版《The Bazaar》IPA，且同时安装了配套的 BazaarPlusPlus.dylib 与 BPPCatalog.bundle"
+          required: true
+        - label: "我确认已尽量附上诊断包或复现步骤，且不包含敏感账号凭据"
+          required: false

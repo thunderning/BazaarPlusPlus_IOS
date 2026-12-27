@@ -5,7 +5,7 @@
 - A 为 BazaarPlusPlus.Android/GameInterop/AndroidRunSnapshotProbe.cs 第 9–58 行，R 为同目录 AndroidClientCache.cs 第 40–77 行，P 为 AndroidPvpBattleReads.cs 第 20–148、188–189、218–355 行。
 - L 为 BazaarPlusPlus.Core/Game/RunLogging/RunLoggingModule.cs 第 14–23、345–373、515–552 行。Android 有初始化、战斗、战报落盘及段位刷新事件。iOS 只读当前帧，不订阅网络消息，也不取本机账号、对手账号、凭据或历史列表。
 - M 表示本机 iOS 1.0.10 (13334) 的 global-metadata.dat 静态类型及 getter/字段，SHA-256 为 1d75b5d6a92f10a60bc873fa179fc10ffc595bf650d00f0b00394b21a1d8e951。编号是该构建类型表序号，仅作核对，不参与运行时绑定。属性使用 get_ 前缀。静态存在不保证对象已加载、数据鲜活或采样时序。
-- D 表示[接口文档](接口文档.md)或既有 v13-device-logs 实测。entered-pvp.txt、after-battle.txt 的 #SCREEN 为 PVPCombatState，postbattle-reward.txt 为 ReplayState，choice-day2.txt 为 ChoiceState。未在设备跑过本版。
+- D 表示[接口文档](../接口文档.md)或既有 v13-device-logs 实测。entered-pvp.txt、after-battle.txt 的 #SCREEN 为 PVPCombatState，postbattle-reward.txt 为 ReplayState，choice-day2.txt 为 ChoiceState。未在设备跑过本版。
 
 ## 采集对照
 

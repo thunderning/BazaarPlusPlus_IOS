@@ -91,6 +91,12 @@
 - **Sideloadly / ESign / Feather**：导入干净脱壳版 `.ipa`，在插件/Tweak 注入选项中**同时添加** `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle` 后签名安装。
 - **TrollFools（仅限支持该工具的 iOS 14.0 – 17.0 设备）**：直接在手机端选中《The Bazaar》注入 `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle`。
 
+### 版本升级与数据保留
+
+- **LiveContainer 独立插件模式**：先完全退出游戏和 LiveContainer，解压新版 `plugin.zip` 后，将新的 `BazaarPlusPlus.dylib` 与 `BPPCatalog.bundle` **成对覆盖**原 Tweak 文件夹内的旧文件即可（建议先备份旧两件套）。
+- **桌面注入 / 签名器自签模式**：使用新版插件包重新注入干净脱壳 `.ipa` 并保持相同 Bundle ID 覆盖安装即可。
+- **数据不会丢失**：本地历史对局数据库、收藏与备注、以及 `BazaarPlusPlus` 插件设置均保存在游戏应用沙盒内，正常升级插件不会清空历史记录或个人配置。
+
 ---
 
 ### 局内使用指南
@@ -175,7 +181,7 @@ bash tests/run-native.sh
 
 Windows 可用 LLVM 构建，macOS 可用 Xcode 构建。面板源码一致时，可以复用正式 Release 的 `BPPCatalog.bundle` 打包。GitHub Actions 会独立上传注入工具 ZIP。macOS 作业运行测试、校验 dylib，并在面板兼容时上传插件 ZIP。
 
-本机构建、Release 面板复用及 CI 产物下载步骤见 [iOS 打包流程](docs/iOS打包流程.md)。重新准备面板数据见 [图鉴切片构建](docs/图鉴切片构建.md)。换机所需输入、版本、验签、部署与回滚顺序见 [v0.7.0 构建与交接](docs/v0.7.0本地构建与交接.md)。
+本机构建、Release 面板复用及 CI 产物下载步骤见 [iOS 打包流程](docs/iOS打包流程.md)。重新准备面板数据见 [图鉴切片构建](docs/图鉴切片构建.md)。历史归档交接记录见 [v0.7.0 构建与交接](docs/archive/v0.7.0本地构建与交接.md)。
 
 ---
 
