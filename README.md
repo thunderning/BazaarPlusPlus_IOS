@@ -1,6 +1,6 @@
 # BazaarPlusPlus iOS
 
-[![Version](https://img.shields.io/badge/version-0.9.0-6dd9a0?style=flat-square)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.9.1-6dd9a0?style=flat-square)](VERSION)
 [![License](https://img.shields.io/badge/license-MIT-e8c87a?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B%20arm64-c1875a?style=flat-square)](docs/adr/0003-standalone-dylib-plugin-distribution.md)
 
@@ -41,7 +41,7 @@
 - **技能本局收益 & 详情智能防遮挡**：对局内自动累计技能收益并在悬浮详情与移动端全屏技能弹窗中展示「本局累计」；支持卡牌详情自动左右避让（智能防遮挡、对称滑入滑出）、双语物品名、尚缺类型与任务奖励预览。
 - **大厅排位铭牌与原生收藏筛选**：支持 6 档排位显示（含大厅双徽章铭牌及结算页展示），以及在游戏原生「收藏」页面按「全部 / 未拥有 / 已拥有」筛选并显示匹配计数。
 - **性能、功耗与音频内存调优**：内置帧率优先、原生下拉「帧率模式」（`游戏默认 / 30 / 自动（触控 60·静止 30）/ 60`）、全屏面板与大厅闲置降帧、iOS 低电量/过热自动降 MSAA 与暂缓后台上传、渲染比例（`100% / 80% / 67% / 50%`）、「预览字号」（`75% / 90% / 100%`，同步作用于事件/等级与物品升级/附魔预览）、真实 Unity 渲染 FPS/内存监控浮窗、以及无 Hook FMOD 音频 Bank 闲置回收（VO LRU `8→4` + 大厅安全卸载闲置音乐/教程 Bank）。
-- **统一异步诊断日志与一键导出诊断包**：原生设置页提供「诊断调试日志」开关（默认关闭，关闭时零诊断写盘；开启后统一异步落盘至 `BPPDebug.log` 并按 256 KB 自动轮转与正则脱敏）及紧邻其下的原生 **「导出诊断包」** 按钮（不依赖 WebView/历史面板），一键生成带 8 位 SHA-256 后缀的标准 ZIP（`BPPDiag-v0.9.0-<时间>-<8位SHA>.zip`）并调用 iOS 原生分享面板，方便直接发送至反馈群或保存排查。
+- **统一异步诊断日志与一键导出诊断包**：原生设置页提供「诊断调试日志」开关（默认关闭，关闭时零诊断写盘；开启后统一异步落盘至 `BPPDebug.log` 并按 256 KB 自动轮转与正则脱敏）及紧邻其下的原生 **「导出诊断包」** 按钮（不依赖 WebView/历史面板），一键生成带 8 位 SHA-256 后缀的标准 ZIP（`BPPDiag-v0.9.1-<时间>-<8位SHA>.zip`）并调用 iOS 原生分享面板，方便直接发送至反馈群或保存排查。
 - **战斗状态栏**：锚定在金币宝箱右侧的纯 UIKit 浮层，提供基于模拟帧的 `m:ss.cc` 停表计时、暂停/继续控制以及加载遮罩避让；遵循上游 BazaarPlusPlus 原生设计，**不做加速功能，仅支持减速（`0.5× / 0.67×`）与原速（`1×`）切换**，可在设置中随时开关。
 
 ---
@@ -50,8 +50,8 @@
 
 从 `v0.5.3` 起，GitHub Releases 提供两个独立下载包。
 
-- **`BazaarPlusPlus-iOS-v0.9.0-plugin.zip`** 包含 `BazaarPlusPlus.dylib` 和 `BPPCatalog.bundle`。使用 LiveContainer 或支持直接添加插件的签名器时，只需下载此包。
-- **`BazaarPlusPlus-iOS-v0.9.0-injector.zip`** 包含桌面图形界面、命令行注入器和 Windows 启动脚本。使用桌面工具时需同时下载插件包。
+- **`BazaarPlusPlus-iOS-v0.9.1-plugin.zip`** 包含 `BazaarPlusPlus.dylib` 和 `BPPCatalog.bundle`。使用 LiveContainer 或支持直接添加插件的签名器时，只需下载此包。
+- **`BazaarPlusPlus-iOS-v0.9.1-injector.zip`** 包含桌面图形界面、命令行注入器和 Windows 启动脚本。使用桌面工具时需同时下载插件包。
 
 ### 准备工作
 
@@ -67,7 +67,7 @@
 
 1. 在 iPhone 上侧载安装 [LiveContainer](https://github.com/LiveContainer/LiveContainer)（建议配合 SideStore 实现无线续签）。
 2. 将干净脱壳版《The Bazaar》`.ipa` 导入 LiveContainer。
-3. 解压 `BazaarPlusPlus-iOS-v0.9.0-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
+3. 解压 `BazaarPlusPlus-iOS-v0.9.1-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
    - `BazaarPlusPlus.dylib`
    - `BPPCatalog.bundle`
 4. 在 LiveContainer 的 Apps 列表长按《The Bazaar》→ **Settings** → **Tweak Folder** 选择刚创建的 `BazaarPlusPlus` 文件夹，直接启动游戏即可。
@@ -79,10 +79,10 @@
 适合习惯使用 Sideloadly、AltStore、SideStore、Feather 等工具直接签名安装独立图标的用户。工具需要 **Python 3.11+**，图形界面还需要 Tkinter。
 
 - **Windows 图形界面（推荐）**：
-  1. 解压 `BazaarPlusPlus-iOS-v0.9.0-injector.zip`。插件 ZIP 可以直接选用。
+  1. 解压 `BazaarPlusPlus-iOS-v0.9.1-injector.zip`。插件 ZIP 可以直接选用。
   2. 双击 **`BPP-Injector.bat`**（或直接把干净脱壳 `.ipa` 拖拽到 `BPP-Injector.bat` 上）启动图形界面。
   3. 选择干净脱壳游戏 IPA 和插件 ZIP（或解压后的插件目录），点击「开始注入」。
-  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.9.0.ipa`，使用你常用的侧载工具签名安装即可。
+  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.9.1.ipa`，使用你常用的侧载工具签名安装即可。
 
 - **macOS / Linux / 命令行**：
   ```bash
@@ -90,10 +90,10 @@
   python3 -B inject_ipa_gui.py
 
   # 或在工具目录运行命令行注入
-  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.9.0-plugin.zip
+  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.9.1-plugin.zip
 
   # 可在最后追加输出路径
-  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.9.0-plugin.zip TheBazaar-BPP.ipa
+  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.9.1-plugin.zip TheBazaar-BPP.ipa
   ```
 
 命令中的文件名可替换为实际路径。图形界面也可通过 `--plugin` 预填插件路径。
@@ -144,7 +144,7 @@
 1. 打开游戏原生 **设置 → BazaarPlusPlus**，勾选开启 **「诊断调试日志」**（默认关闭，开启后后台异步写入并在 256 KB 自动轮转，不卡顿游戏）。
 2. 复现一次遇到的问题（即使未开启日志，也可直接导出包含版本、机型与配置状态的基础摘要）。
 3. 回到 **设置 → BazaarPlusPlus**，点击紧邻其下的 **「导出诊断包」** 按钮；等待按钮提示 `已导出 <8位SHA>` 并弹出 iOS 原生分享面板。
-4. 将生成的 `BPPDiag-v0.9.0-<时间>-<8位SHA>.zip`（自带唯一 SHA 后缀，便于群内区分）直接发送到 QQ 群 **`1141866740`** 或存到「文件」附在 Issue 中，并简述**设备型号、iOS 版本、游戏版本、安装方式（如 LiveContainer）与复现步骤**。
+4. 将生成的 `BPPDiag-v0.9.1-<时间>-<8位SHA>.zip`（自带唯一 SHA 后缀，便于群内区分）直接发送到 QQ 群 **`1141866740`** 或存到「文件」附在 Issue 中，并简述**设备型号、iOS 版本、游戏版本、安装方式（如 LiveContainer）与复现步骤**。
 
 > [!NOTE]
 > **隐私说明**：诊断包仅在你主动点击「导出诊断包」时于本地打包生成，绝不静默上传；包内仅包含 `summary.txt`、`BPPDebug.log` 与 `BPPDebug.prev.log`，且已自动脱敏过滤账号凭据、Token、玩家账号 ID、昵称及 URL 查询参数。
@@ -173,7 +173,7 @@
 
 ### 目录结构
 
-- `VERSION`：当前插件版本号（`0.9.0`）。
+- `VERSION`：当前插件版本号（`0.9.1`）。
 - `src/ios/`：iOS 原生 arm64 动态库源码（UIKit 浮层、IL2CPP 缓存互操作、`GameFrameCoordinator`、`CoreWebHost`、`CatalogServer`、`CatalogArtwork`、`GameEncounters`、`ItemPreviewView`、`CombatStatus`、`History`、`BundleUploader`、`PowerGovernorMath`、`AudioBankSupervisor`、`DebugLog`、`DiagnosticExport` 等）。
 - `src/SharedCatalog/`：引用上游 `BazaarPlusPlus.Core` 的共享项目配置与 NFKC 适配。
 - `src/CatalogCore/`：WebAssembly 桥接入口（`Program.cs`、`Encounters.cs`、`ItemPreviews.cs`、`TenWin.cs` 等）与锁定的上游版本文件 `upstream-revision.txt`。
