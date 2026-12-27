@@ -1,6 +1,6 @@
 # BazaarPlusPlus iOS
 
-[![Version](https://img.shields.io/badge/version-0.8.2-6dd9a0?style=flat-square)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.8.3-6dd9a0?style=flat-square)](VERSION)
 [![License](https://img.shields.io/badge/license-MIT-e8c87a?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-iOS%2015%2B%20arm64-c1875a?style=flat-square)](docs/adr/0003-standalone-dylib-plugin-distribution.md)
 
@@ -33,8 +33,8 @@
 
 从 `v0.5.3` 起，GitHub Releases 提供两个独立下载包。
 
-- **`BazaarPlusPlus-iOS-v0.8.2-plugin.zip`** 包含 `BazaarPlusPlus.dylib` 和 `BPPCatalog.bundle`。使用 LiveContainer 或支持直接添加插件的签名器时，只需下载此包。
-- **`BazaarPlusPlus-iOS-v0.8.2-injector.zip`** 包含桌面图形界面、命令行注入器和 Windows 启动脚本。使用桌面工具时需同时下载插件包。
+- **`BazaarPlusPlus-iOS-v0.8.3-plugin.zip`** 包含 `BazaarPlusPlus.dylib` 和 `BPPCatalog.bundle`。使用 LiveContainer 或支持直接添加插件的签名器时，只需下载此包。
+- **`BazaarPlusPlus-iOS-v0.8.3-injector.zip`** 包含桌面图形界面、命令行注入器和 Windows 启动脚本。使用桌面工具时需同时下载插件包。
 
 ### 准备工作
 
@@ -50,7 +50,7 @@
 
 1. 在 iPhone 上侧载安装 [LiveContainer](https://github.com/LiveContainer/LiveContainer)（建议配合 SideStore 实现无线续签）。
 2. 将干净脱壳版《The Bazaar》`.ipa` 导入 LiveContainer。
-3. 解压 `BazaarPlusPlus-iOS-v0.8.2-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
+3. 解压 `BazaarPlusPlus-iOS-v0.8.3-plugin.zip`，在 LiveContainer 的 **Tweaks** 页面新建文件夹（例如 `BazaarPlusPlus`），将以下**两个条目一并放入**该文件夹：
    - `BazaarPlusPlus.dylib`
    - `BPPCatalog.bundle`
 4. 在 LiveContainer 的 Apps 列表长按《The Bazaar》→ **Settings** → **Tweak Folder** 选择刚创建的 `BazaarPlusPlus` 文件夹，直接启动游戏即可。
@@ -62,10 +62,10 @@
 适合习惯使用 Sideloadly、AltStore、SideStore、Feather 等工具直接签名安装独立图标的用户。工具需要 **Python 3.11+**，图形界面还需要 Tkinter。
 
 - **Windows 图形界面（推荐）**：
-  1. 解压 `BazaarPlusPlus-iOS-v0.8.2-injector.zip`。插件 ZIP 可以直接选用。
+  1. 解压 `BazaarPlusPlus-iOS-v0.8.3-injector.zip`。插件 ZIP 可以直接选用。
   2. 双击 **`BPP-Injector.bat`**（或直接把干净脱壳 `.ipa` 拖拽到 `BPP-Injector.bat` 上）启动图形界面。
   3. 选择干净脱壳游戏 IPA 和插件 ZIP（或解压后的插件目录），点击「开始注入」。
-  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.8.2.ipa`，使用你常用的侧载工具签名安装即可。
+  4. 等待注入与完整性校验完成（约 20–40 秒），在原 `.ipa` 同目录生成 `<原文件名>-BPP-v0.8.3.ipa`，使用你常用的侧载工具签名安装即可。
 
 - **macOS / Linux / 命令行**：
   ```bash
@@ -73,10 +73,10 @@
   python3 -B inject_ipa_gui.py
 
   # 或在工具目录运行命令行注入
-  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.8.2-plugin.zip
+  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.8.3-plugin.zip
 
   # 可在最后追加输出路径
-  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.8.2-plugin.zip TheBazaar-BPP.ipa
+  python3 -B inject_ipa.py TheBazaar.ipa BazaarPlusPlus-iOS-v0.8.3-plugin.zip TheBazaar-BPP.ipa
   ```
 
 命令中的文件名可替换为实际路径。图形界面也可通过 `--plugin` 预填插件路径。
@@ -133,7 +133,7 @@
 
 ### 目录结构
 
-- `VERSION`：当前插件版本号（`0.8.2`）。
+- `VERSION`：当前插件版本号（`0.8.3`）。
 - `src/ios/`：iOS 原生 arm64 动态库源码（UIKit 浮层、IL2CPP 缓存互操作、`GameFrameCoordinator`、`CoreWebHost`、`CatalogServer`、`CatalogArtwork`、`GameEncounters`、`ItemPreviewView`、`CombatStatus` 等）。
 - `src/SharedCatalog/`：引用上游 `BazaarPlusPlus.Core` 的共享项目配置与 NFKC 适配。
 - `src/CatalogCore/`：WebAssembly 桥接入口（`Program.cs`、`Encounters.cs`、`ItemPreviews.cs`、`TenWin.cs` 等）与锁定的上游版本文件 `upstream-revision.txt`。
