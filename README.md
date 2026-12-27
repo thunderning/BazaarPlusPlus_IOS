@@ -14,6 +14,22 @@
 
 ---
 
+## 实机效果预览
+
+| 物品全附魔预览 | 事件选项与奖励预览 |
+| :---: | :---: |
+| ![物品附魔预览](docs/images/preview-enchant.jpg) | ![事件选项与奖励预览](docs/images/preview-encounter.jpg) |
+
+| 局内横屏图鉴（含面板自动降帧） | 手选十胜阵容推荐 |
+| :---: | :---: |
+| ![局内横屏图鉴](docs/images/panel-catalog.jpg) | ![手选十胜阵容推荐](docs/images/panel-tenwin.jpg) |
+
+| 本机历史对局面板 | 游戏原生设置页 & 一键导出诊断包 |
+| :---: | :---: |
+| ![本机历史对局面板](docs/images/panel-history.jpg) | ![游戏原生设置页与一键导出诊断包](docs/images/settings-bpp.jpg) |
+
+---
+
 ## 核心功能
 
 - **卡牌图鉴与热更新**：在主菜单与对局内均可一键打开横屏图鉴；只读读取游戏沙盒缓存 `Documents/prod/cache/GameData.db` 与 `translations/zh-CN.bytes`（不可用时回退包内快照），并按需从 Unity Addressables 实时载入卡图，支持全角/半角兼容搜索、全中文机制筛选（含临时摧毁、摧毁免疫光环、音符多重释放及全量关联词）与多品阶数值对比。
