@@ -28,6 +28,7 @@ OBJC_SOURCES = (
     "CatalogServer.m",
     "GameCatalog.m",
     "CatalogArtwork.m",
+    "DebugLog.m",
     "UnityRuntime.m",
     "GameFrameCoordinator.m",
     "AudioBankSupervisor.m",

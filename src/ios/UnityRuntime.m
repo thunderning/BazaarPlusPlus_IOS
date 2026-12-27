@@ -8,59 +8,74 @@
 #include <stdatomic.h>
 
 #ifndef BPP_AUDIO_TEST
-static NSString *const DebugPreference = @"BPPDiagnosticDebugLog";
-static atomic_bool debugEnabled;
+#import "DebugLog.h"
+#import "QoL.h"
 
-BOOL BPPDebugLogIsEnabled(void) {
+static NSString *const DebugPreference = @"BPPDiagnosticDebugLog";
+// -1 before preferences are loaded, 0 when disabled, positive IDs isolate queued sessions.
+static atomic_int debugSession = -1;
+static dispatch_queue_t debugQueue;
+
+static void EnqueueDebug(int session, NSString *tag, NSString *message) {
+    dispatch_async(debugQueue, ^{
+        static int active;
+        static NSMutableDictionary *recent;
+        static NSString *directory;
+        if (session != atomic_load(&debugSession)) return;
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        if (active != session) {
+            directory = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
+                inDomains:NSUserDomainMask].firstObject.path;
+            recent = [NSMutableDictionary dictionary];
+            if (!BPPDebugWrite(YES, directory, @BPP_BUILD_MARKER, recent, now, nil,
+                               session == 1 ? @"start" : @"toggle")) return;
+            active = session;
+            NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+            NSString *settings = [NSString stringWithFormat:@"fpsMode=%d preview=%d scale=%d rank=%d",
+                BPPFramePreference(defaults), BPPPreviewPercent(defaults),
+                ScalePercent([defaults integerForKey:BPPScale]), BPPRankPreference(defaults)];
+            BPPDebugWrite(session == atomic_load(&debugSession), directory, @BPP_BUILD_MARKER,
+                          recent, now, @"settings", settings);
+        }
+        if (tag) BPPDebugWrite(session == atomic_load(&debugSession), directory, @BPP_BUILD_MARKER,
+                               recent, now, tag, message);
+    });
+}
+
+static void BeginDebugSession(int session) {
+    if (!debugQueue) debugQueue = dispatch_queue_create("bpp.diagnostics", DISPATCH_QUEUE_SERIAL);
+    atomic_store(&debugSession, session);
+    EnqueueDebug(session, nil, nil);
+}
+
+static int CurrentDebugSession(void) {
+    int session = atomic_load(&debugSession);
+    if (session >= 0) return session;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        atomic_store(&debugEnabled, [NSUserDefaults.standardUserDefaults boolForKey:DebugPreference]);
+        if ([NSUserDefaults.standardUserDefaults boolForKey:DebugPreference]) BeginDebugSession(1);
+        else atomic_store(&debugSession, 0);
     });
-    return atomic_load(&debugEnabled);
+    return atomic_load(&debugSession);
+}
+
+BOOL BPPDebugLogIsEnabled(void) {
+    return CurrentDebugSession() > 0;
 }
 
 void BPPDebugLogSetEnabled(BOOL enabled) {
-    BPPDebugLogIsEnabled();
-    atomic_store(&debugEnabled, enabled);
-    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:DebugPreference];
+    @synchronized (DebugPreference) {
+        static int nextSession = 2;
+        if (BPPDebugLogIsEnabled() == enabled) return;
+        [NSUserDefaults.standardUserDefaults setBool:enabled forKey:DebugPreference];
+        if (enabled) BeginDebugSession(nextSession++);
+        else atomic_store(&debugSession, 0);
+    }
 }
 
 void BPPDebugLog(NSString *tag, NSString *message) {
-    if (!BPPDebugLogIsEnabled()) return;
-    static dispatch_queue_t queue;
-    static NSMutableDictionary<NSString *, NSString *> *last;
-    static NSMutableDictionary<NSString *, NSNumber *> *times;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        queue = dispatch_queue_create("bpp.diagnostics", DISPATCH_QUEUE_SERIAL);
-        last = [NSMutableDictionary dictionary];
-        times = [NSMutableDictionary dictionary];
-    });
-    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    dispatch_async(queue, ^{
-        if (!BPPDebugLogIsEnabled() || ([last[tag] isEqual:message] && now - times[tag].doubleValue < 30)) return;
-        NSString *line = [NSString stringWithFormat:@"%.3f [%@] %@\n", now, tag, message];
-        const size_t limit = 128 * 1024;
-        size_t bytes = [line lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-        if (bytes > limit) return;
-        NSURL *cache = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-        NSURL *url = [cache URLByAppendingPathComponent:@"BPPDebug.log"];
-        if (!url) return;
-        FILE *file = fopen(url.fileSystemRepresentation, "a");
-        if (!file) return;
-        long offset = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-        if (offset < 0) {
-            fclose(file);
-            return;
-        }
-        if ((size_t)offset + bytes > limit) file = freopen(url.fileSystemRepresentation, "w", file);
-        if (!file) return;
-        if (fputs(line.UTF8String, file) >= 0) {
-            last[tag] = message;
-            times[tag] = @(now);
-        }
-        fclose(file);
-    });
+    int session = CurrentDebugSession();
+    if (session > 0) EnqueueDebug(session, tag, message);
 }
 
 #endif

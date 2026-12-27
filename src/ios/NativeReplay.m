@@ -25,7 +25,6 @@ static NSString *Path(NSString *run,NSString *battle,NSString *suffix) {
         [battle stringByAppendingString:suffix]];
 }
 static double Now(void) { return NSProcessInfo.processInfo.systemUptime; }
-static NSNumber *MS(double start) { return @(round((Now()-start)*10000)/10); }
 
 void NRPrune(sqlite3 *db) {
     if (!NRPruneAt(db,Root())) NSLog(@"BazaarPlusPlus: replay retention could not complete");
@@ -96,7 +95,7 @@ static void Reset(void) {
 }
 
 static void AbortCapture(NSString *reason) {
-    if (battleID) BPPDebugLog(@"capture", reason);
+    if (battleID && BPPDebugLogIsEnabled()) BPPDebugLog(@"capture", reason);
     Reset();
 }
 
@@ -120,22 +119,22 @@ static BOOL RunExists(sqlite3 *db, NSString *run) {
 static void SavePayload(NSArray<NSData *> *parts,NSDictionary *summary) {
     NSString *run=runID,*battle=battleID;
     Reset();
-    if (parts.count!=3 || !summary || !run || !battle) { BPPDebugLog(@"capture", @"abort=encode"); return; }
+    if (parts.count!=3 || !summary || !run || !battle) { if (BPPDebugLogIsEnabled()) BPPDebugLog(@"capture", @"abort=encode"); return; }
     dispatch_async(BPPHistoryQueue(),^{
         sqlite3 *db=BPPHistoryDatabase();
-        if (!RunExists(db,run)) { BPPDebugLog(@"capture", @"abort=missing-run"); return; }
+        if (!RunExists(db,run)) { if (BPPDebugLogIsEnabled()) BPPDebugLog(@"capture", @"abort=missing-run"); return; }
         NSFileManager *files=NSFileManager.defaultManager;
         NSString *path=Path(run,battle,@".mpack.gz");
-        if (!path) { BPPDebugLog(@"capture", @"abort=path"); return; }
+        if (!path) { if (BPPDebugLogIsEnabled()) BPPDebugLog(@"capture", @"abort=path"); return; }
         NSURL *folder=[NSURL fileURLWithPath:path.stringByDeletingLastPathComponent];
         if (![files createDirectoryAtURL:folder withIntermediateDirectories:YES
             attributes:@{NSFileProtectionKey:NSFileProtectionComplete} error:nil] ||
             ![folder setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil]) {
-            BPPDebugLog(@"capture", @"abort=folder");
+            if (BPPDebugLogIsEnabled()) BPPDebugLog(@"capture", @"abort=folder");
             return;
         }
         NSData *meta=[NSJSONSerialization dataWithJSONObject:@{@"summary":summary} options:0 error:nil];
-        if (!meta.length || meta.length>65536) { BPPDebugLog(@"capture", @"abort=metadata"); return; }
+        if (!meta.length || meta.length>65536) { if (BPPDebugLogIsEnabled()) BPPDebugLog(@"capture", @"abort=metadata"); return; }
         NRParts payload={{meta.bytes},{(uint32_t)meta.length}};
         for (int i=0;i<3;i++) {
             payload.data[i+1]=parts[i].bytes;
@@ -143,7 +142,7 @@ static void SavePayload(NSArray<NSData *> *parts,NSDictionary *summary) {
         }
         size_t size=0;
         BOOL saved=NRSave(path.fileSystemRepresentation,battle.UTF8String,&payload,&size);
-        BPPDebugLog(@"capture", saved ? @"saved=1" : @"abort=write");
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"capture", saved ? @"saved=1" : @"abort=write");
         if (saved) NRPrune(db);
     });
 }
@@ -169,7 +168,7 @@ void NRBaseline(GameFrameSnapshot *f) {
 void NRBegin(NSString *run,NSString *bid,GameFrameSnapshot *f) {
     if (!CanRecord() || !UUID(run) || !UUID(bid)) return;
     if (battleID || !baseline || f.now-baseline>15) {
-        BPPDebugLog(@"capture", battleID ? @"abort=busy" : @"abort=baseline");
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"capture", battleID ? @"abort=busy" : @"abort=baseline");
         Reset();
         return;
     }
@@ -288,8 +287,6 @@ static BOOL reading;
 static unsigned long generation;
 static double attempt;
 static NRMenuSamples returned;
-static NSMutableArray<NSString *> *timings;
-static dispatch_queue_t logQueue;
 
 BOOL NativeReplayPlaybackActive(void) { return NRGuarded(&playback); }
 BOOL NativeReplayReducedFrame(void) { return NRReducedFrame(playback.phase); }
@@ -301,28 +298,12 @@ static NSString *Stage(NRPhase phase) {
     return names[phase];
 }
 
-// Only fixed local labels, numeric durations and codec diagnostics. No file
-// contents, exception descriptions, player names, paths or row identifiers.
-static void Note(NSString *message) {
+// Only fixed local labels and durations. Never forward a playback error or path.
+static void Note(NSString *event) {
+    if (!BPPDebugLogIsEnabled()) return;
     double now=Now();
-    NSString *line=[NSString stringWithFormat:@"%.0f %@ %.0fms 总计%.0fms %@\n",
-        NSDate.date.timeIntervalSince1970,Stage(playback.phase),(now-playback.entered)*1000,(now-attempt)*1000,message];
-    if (!logQueue) return;
-    dispatch_async(logQueue,^{
-        NSURL *cache=[NSFileManager.defaultManager URLForDirectory:NSCachesDirectory
-            inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
-        NSURL *log=[cache URLByAppendingPathComponent:@"BPPNativeReplayPlay.log"];
-        if (!log) return;
-        FILE *fp=fopen(log.fileSystemRepresentation,"a");
-        if (!fp) return;
-        if (!fseek(fp,0,SEEK_END) && ftell(fp)>=128*1024) fp=freopen(log.fileSystemRepresentation,"w",fp);
-        if (fp) { fputs(line.UTF8String,fp); fclose(fp); }
-    });
-}
-static void StageTime(NSString *result) {
-    if (timings.count>=40) [timings removeObjectAtIndex:25];
-    [timings addObject:[NSString stringWithFormat:@"%@ %.0fms",Stage(playback.phase),(Now()-playback.entered)*1000]];
-    Note(result);
+    BPPDebugLog(@"replay", [NSString stringWithFormat:@"event=%@ phase=%d phaseMs=%.0f totalMs=%.0f",
+        event, playback.phase, (now-playback.entered)*1000, (now-attempt)*1000]);
 }
 static void StopPlayback(NSString *error);
 static void ReplayAgain(void);
@@ -338,8 +319,8 @@ static void UpdateFallback(void) {
 }
 
 static void Advance(NRPhase next) {
-    StageTime(@"完成");
-    BPPDebugLog(@"playback", Stage(next));
+    Note(@"complete");
+    if (BPPDebugLogIsEnabled()) BPPDebugLog(@"playback", Stage(next));
     NRMove(&playback,next,Now());
     watch=(NRPlaybackWatch){0};
     UpdateFallback();
@@ -353,21 +334,21 @@ static void ReplyLaunch(id result, NSString *error) {
 static void StopPlayback(NSString *error) {
     if (!NRGuarded(&playback) || playback.phase>=NRReturning) return;
     playError=error ? [NSString stringWithFormat:@"%@ · %@",Stage(playback.phase),error] : nil;
-    StageTime(error ?: @"退出");
+    Note(error ? @"failed" : @"exit");
     if (!NRStop(&playback,Now())) return;
     if (NRRestoreCover(&handoff)) {
         [[CoreWebHost sharedHost] endReplayCover];
         ReplyLaunch(@{@"started":@NO, @"reason":playError ?: @"回放启动失败"},nil);
         focus=nil;
-        BPPDebugLog(@"playback", @"cover=restore");
+        if (BPPDebugLogIsEnabled()) BPPDebugLog(@"playback", @"cover=restore");
     }
-    BPPDebugLog(@"playback", error ? @"returning error=1" : @"returning error=0");
+    if (BPPDebugLogIsEnabled()) BPPDebugLog(@"playback", error ? @"returning error=1" : @"returning error=0");
     returned=(NRMenuSamples){0};
     [overlay removeFromSuperview];
     overlay=nil;
     @try { BPPCombatSetSavedReplay(NO); }
     @catch (__unused NSException *exception) { Note(@"恢复速度异常"); }
-    @try { NSString *path=NREngineExit(error!=nil); [timings addObject:path]; Note(path); }
+    @try { NREngineExit(error!=nil); Note(@"engine-exit"); }
     @catch (__unused NSException *exception) { Note(@"退出异常"); }
     NREngineRelease();
 }
@@ -392,10 +373,10 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
                 UIApplication.sharedApplication.applicationState==UIApplicationStateActive && BindUnity() && NREngineLobby();
             NRMenuObserve(&returned,now,lobby);
             BOOL stable=NRMenuStable(&returned,now);
-            if (stable) StageTime(@"大厅稳定");
+            if (stable) Note(@"stable");
             BOOL timeout=NRExpired(&playback,now);
             if (NRRecover(&playback,now,stable)) {
-                BPPDebugLog(@"playback", @"idle");
+                if (BPPDebugLogIsEnabled()) BPPDebugLog(@"playback", @"idle");
                 if (handoff!=NRHandedOff) return;
                 handoff=NRHistory;
                 NSMutableDictionary *position=[focus mutableCopy];
@@ -403,7 +384,7 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
                 [[CoreWebHost sharedHost] openHistoryAfterReplay:position];
                 focus=nil;
             } else if (timeout) {
-                BPPDebugLog(@"playback", @"return-timeout");
+                if (BPPDebugLogIsEnabled()) BPPDebugLog(@"playback", @"return-timeout");
                 Note(@"返回大厅超时，请重启游戏");
                 for (UIWindowScene *scene in UIApplication.sharedApplication.connectedScenes) {
                     if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState!=UISceneActivationStateForegroundActive) continue;
@@ -440,7 +421,7 @@ void NRPlaybackTick(GameFrameSnapshot *frame) {
             ReplyLaunch(@{@"started":@YES},nil);
             [[CoreWebHost sharedHost] endReplayCover];
             [[CoreWebHost sharedHost] closeAll];
-            BPPDebugLog(@"playback", @"cover=handoff");
+            if (BPPDebugLogIsEnabled()) BPPDebugLog(@"playback", @"cover=handoff");
         }
         NRPhase next=NREngineTick(playback.phase,now-playback.entered,frame.isLowFreq,&failure);
         if (failure) StopPlayback(failure);
@@ -476,19 +457,16 @@ NSArray<NSData *> *NRBundleParts(NSString *run, NSString *battle) {
 }
 
 static void ReplyDenied(NRDenial gate, NSString *reason, double begin, void (^reply)(id,NSString *)) {
-    unsigned ms=(unsigned)((Now()-begin)*1000);
-    dispatch_async(BPPHistoryQueue(),^{
-        NSURL *cache=[NSFileManager.defaultManager URLForDirectory:NSCachesDirectory
-            inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
-        NRLogDenial([cache URLByAppendingPathComponent:@"BPPNativeReplayPlay.log"].fileSystemRepresentation,gate,ms,ms);
-    });
+    if (BPPDebugLogIsEnabled()) {
+        unsigned ms=(unsigned)((Now()-begin)*1000);
+        BPPDebugLog(@"replay", [NSString stringWithFormat:@"denied=%d gateMs=%u", gate, ms]);
+    }
     reply(@{@"started":@NO,@"reason":reason},nil);
 }
 
 static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *expected, NSDictionary *opening,
                            double begin, void (^reply)(id,NSString *)) {
     NSString *run=request[@"run"],*bid=request[@"battle"];
-    logQueue=BPPHistoryQueue();
     NSDictionary *position=[request[@"focus"] isKindOfClass:NSDictionary.class] ? request[@"focus"] : @{};
     NSMutableDictionary *returnPosition=[@{@"run":run,@"battle":bid} mutableCopy];
     for (NSString *key in @[@"offset",@"battleOffset",@"runsScroll",@"timelineScroll",@"columnScroll",@"detailScroll"]) {
@@ -499,15 +477,13 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
     focus=[returnPosition copy];
     playError=nil;
     attempt=begin;
-    timings=[NSMutableArray array];
-    [timings addObject:[NSString stringWithFormat:@"门控 %@ms",MS(begin)]];
-    BPPDebugLog(@"playback", Stage(playback.phase));
+    if (BPPDebugLogIsEnabled()) BPPDebugLog(@"playback", Stage(playback.phase));
     Note(@"门控通过");
     AbortCapture(@"abort=playback");
     void (^ownReply)(id,NSString *)=[reply copy];
     launchReply=ownReply;
     [[CoreWebHost sharedHost] beginReplayCover];
-    BPPDebugLog(@"playback", @"cover=begin");
+    if (BPPDebugLogIsEnabled()) BPPDebugLog(@"playback", @"cover=begin");
     recordedFrames=0;
     unsigned long session=++generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20LL * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -520,7 +496,7 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
                 [[CoreWebHost sharedHost] endReplayCover];
                 focus=nil;
                 ReplyLaunch(@{@"started":@NO, @"reason":@"回放已取消"}, nil);
-                BPPDebugLog(@"playback", @"cover=cancel");
+                if (BPPDebugLogIsEnabled()) BPPDebugLog(@"playback", @"cover=cancel");
             }
             return;
         }
@@ -530,7 +506,7 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
             Note(@"校验通过");
             Object *sequence=NULL;
             NSString *why=nil;
-            double decode=Now();
+            double decode=BPPDebugLogIsEnabled() ? Now() : 0;
             NSDictionary *decoded=NRDecodeSequence(parts,expected,YES,&why,&sequence);
             if (!decoded) {
                 // Classify codec failures without forwarding diagnostic strings or payloads.
@@ -544,8 +520,8 @@ static void LaunchPlayback(NSDictionary *request, NSArray *parts, NSDictionary *
                 return;
             }
             recordedFrames=[decoded[@"帧"] unsignedIntValue];
-            [timings addObject:[NSString stringWithFormat:@"解码 %@ms",MS(decode)]];
-            Note(timings.lastObject);
+            if (decode && BPPDebugLogIsEnabled())
+                Note([NSString stringWithFormat:@"decodeMs=%.0f", (Now()-decode)*1000]);
             if (!opening) Note(@"缺少历史开场快照，仅使用开场消息");
             if (!NREnginePrepare(sequence,opening)) { StopPlayback(@"原生服务、棋盘引用或回放泛型不可用"); return; }
             Advance(NRLoadGame);

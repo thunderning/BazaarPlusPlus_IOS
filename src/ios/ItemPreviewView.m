@@ -39,12 +39,6 @@ static BOOL ChildIgnoresLayout(Object *child) {
     return le ? UnityUnboxBool(Get(le, "get_ignoreLayout")) : NO;
 }
 
-static NSString *ManagedObjectName(Object *obj) {
-    if (!obj) return @"?";
-    NSString *name = UnityManagedString(Get(obj, "get_name"));
-    return (name && name.length <= 256) ? name : @"?";
-}
-
 static void ContentHorizontalPadding(Object *content, float *outLeft, float *outRight) {
     if (outLeft) *outLeft = 0;
     if (outRight) *outRight = 0;
@@ -329,11 +323,10 @@ static BOOL ToggleOn(PreviewSwitch control) {
         (PreviewVector){side, .5f}, (PreviewVector){size, size}, (PreviewVector){on ? -padding : padding, 0});
 }
 
-- (float)layoutText:(NSString *)text label:(GCHandle)handle top:(float)top width:(float)width diag:(NSString **)outDiag {
+- (float)layoutText:(NSString *)text label:(GCHandle)handle top:(float)top width:(float)width {
     Object *label = Target(handle);
     SetActive(Get(label, "get_gameObject"), text.length > 0);
     if (!text.length) {
-        if (outDiag) *outDiag = @"0(empty)";
         return 0;
     }
     Object *value = unity.string_new(text.UTF8String);
@@ -386,42 +379,7 @@ static BOOL ToggleOn(PreviewSwitch control) {
     }
     height += _gap;
     StretchAtTop(labelRect, top, _inset, height);
-    if (outDiag) {
-        *outDiag = [NSString stringWithFormat:@"%.1f(fmu=%d,pref=%.1f,ren=%.1f,pH=%.1f,reach=%.1f,box=%.1f)",
-            height, fmuOk, prefH, renderedH, preferredH, boundsReach, boundsBox];
-    }
     return height;
-}
-
-- (NSString *)contentChildrenDiag:(Object *)content {
-    int32_t count = 0;
-    if (!UnityUnboxInt32(Get(content, "get_childCount"), &count) || count <= 0) return @"";
-    const MethodInfo *getChild = Method(unity.object_get_class(content), "GetChild", 1);
-    if (!getChild) return @"";
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
-    for (int32_t i = 0; i < count; i++) {
-        void *args[] = {&i};
-        Object *child = Call(getChild, content, args, NULL);
-        if (!child) continue;
-        NSString *name = ManagedObjectName(Get(child, "get_gameObject"));
-        BOOL active = UnityUnboxBool(Get(Get(child, "get_gameObject"), "get_activeSelf"));
-        BOOL ignore = ChildIgnoresLayout(child);
-        Object *rObj = Get(child, "get_rect");
-        Object *pObj = Get(child, "get_localPosition");
-        Object *sObj = Get(child, "get_localScale");
-        float yTop = 0, yBot = 0, h = 0;
-        if (rObj) {
-            const float *r = (const float *)unity.object_unbox(rObj);
-            h = r[3];
-            float py = pObj ? ((const float *)unity.object_unbox(pObj))[1] : 0;
-            float sy = sObj ? ((const float *)unity.object_unbox(sObj))[1] : 1.0f;
-            yTop = py + (r[1] + r[3]) * sy;
-            yBot = py + r[1] * sy;
-        }
-        [lines addObject:[NSString stringWithFormat:@"c%d(%@) act=%d ign=%d top=%.1f bot=%.1f h=%.1f",
-            i, name, active, ignore, yTop, yBot, h]];
-    }
-    return [lines componentsJoinedByString:@"\n"];
 }
 
 - (void)showUpgrade:(NSString *)upgrade enchantment:(NSString *)enchantment {
@@ -455,14 +413,13 @@ static BOOL ToggleOn(PreviewSwitch control) {
     float padL = 0, padR = 0;
     ContentHorizontalPadding(content, &padL, &padR);
     float effectiveW = (padL + padR > 0 && contentW - padL - padR >= 40) ? (contentW - padL - padR) : contentW;
-    NSString *upDiag = nil, *enDiag = nil;
     float height = 0, actualRootW = 0;
     for (int pass = 0; pass < 2; pass++) {
         StretchAtTop(rootTransform, 0, 0, 1000.0f);
         float textHeight = _topPad + _extraTop;
         float textWidth = fmaxf(1, effectiveW - 2 * _inset);
-        textHeight += [self layoutText:upgrade label:_upgradeLabel top:textHeight width:textWidth diag:&upDiag];
-        textHeight += [self layoutText:enchantment label:_enchantmentLabel top:textHeight width:textWidth diag:&enDiag];
+        textHeight += [self layoutText:upgrade label:_upgradeLabel top:textHeight width:textWidth];
+        textHeight += [self layoutText:enchantment label:_enchantmentLabel top:textHeight width:textWidth];
         [self drawSwitch:_upgrade on:upgradeOn top:textHeight];
         [self drawSwitch:_enchant on:enchantOn top:textHeight + _rowHeight + _gap];
         height = textHeight + _controlsHeight;
@@ -486,15 +443,11 @@ static BOOL ToggleOn(PreviewSwitch control) {
         Get(scroll, "StopMovement");
         SetValue(scroll, "set_verticalNormalizedPosition", &top);
     }
-    NSString *layoutDiag = [NSString stringWithFormat:
-        @"%s\ncontentW=%.1f padL=%.1f padR=%.1f effW=%.1f actualRootW=%.1f font=%.1f topPad=%.1f extraTop=%.1f upLen=%lu enLen=%lu\n"
-        "up=%@\nen=%@\nrootH=%.1f\n%@\n",
-        BPP_BUILD_MARKER, contentW, padL, padR, effectiveW, actualRootW, _fontSize, _topPad, _extraTop,
-        (unsigned long)upgrade.length, (unsigned long)enchantment.length,
-        upDiag ?: @"", enDiag ?: @"", height, [self contentChildrenDiag:content]];
-    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-    [layoutDiag writeToURL:[caches URLByAppendingPathComponent:@"BPPPreviewLayout.txt"]
-        atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    if (BPPDebugLogIsEnabled()) {
+        BPPDebugLog(@"item-preview", [NSString stringWithFormat:
+            @"width=%.1f height=%.1f font=%.1f upgrade=%lu enchant=%lu", effectiveW, height,
+            _fontSize, (unsigned long)upgrade.length, (unsigned long)enchantment.length]);
+    }
 }
 
 - (NSUInteger)siblingSignatureForContent:(Object *)content rootTransform:(Object *)rootTransform overhang:(float *)outOverhang {

@@ -21,6 +21,7 @@ static inline double BPPRenderedFPS(int32_t previous, int32_t current, double el
 static inline int BPPIdleFPS(int target, int preference, int maximum) {
     return target > 0 ? target : preference > 0 ? preference : maximum;
 }
+// The panel settles independently of WebView activity. Context/state transitions reset ownership checks.
 bool BPPIdleDue(BPPIdleState *idle, double now, double touch, BPPDisplayContext context, uintptr_t state);
 // Returns zero for no write. Caller commits ownership only after a successful setter.
 int BPPIntervalRequest(BPPIdleState *idle, bool due, int fps, int current);

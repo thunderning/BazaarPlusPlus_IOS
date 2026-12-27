@@ -1,6 +1,7 @@
 #import "CatalogArtwork.h"
 #import "UnityRuntime.h"
 #include <math.h>
+#include <stdatomic.h>
 
 static Object *HandleCall(Object *handle, const char *method) {
     return handle ? Call(Method(unity.object_get_class(handle), method, 0),
@@ -227,6 +228,12 @@ typedef void (^ArtCompletion)(NSData *image);
 }
 @end
 
+static atomic_int pendingArtwork;
+
+BOOL BPPCatalogArtworkIsBusy(void) {
+    return atomic_load(&pendingArtwork) > 0;
+}
+
 @implementation CatalogArtwork {
     NSCache<NSString *, NSData *> *_images;
     NSMutableDictionary<NSString *, CatalogArtRequest *> *_pending;
@@ -265,6 +272,7 @@ typedef void (^ArtCompletion)(NSData *image);
             request.deadline = NSProcessInfo.processInfo.systemUptime + 9;
             request.callbacks = [NSMutableArray array];
             self->_pending[key] = request;
+            atomic_fetch_add(&pendingArtwork, 1);
             [self->_queue addObject:request];
         }
         [request.callbacks addObject:^(NSData *image) {
@@ -285,6 +293,7 @@ typedef void (^ArtCompletion)(NSData *image);
         [request run:^(NSData *image) {
             if (image) [self->_images setObject:image forKey:request.cacheKey cost:image.length];
             [self->_pending removeObjectForKey:request.cacheKey];
+            atomic_fetch_sub(&pendingArtwork, 1);
             for (ArtCompletion callback in request.callbacks) callback(image);
             self->_running--;
             dispatch_async(dispatch_get_main_queue(), ^{ [self pump]; });
