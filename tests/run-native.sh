@@ -78,7 +78,6 @@ run_c runtime_and_frame src/ios/UnityRuntimeCache.c src/ios/GameFrameSchedule.c
 run_c power_governor src/ios/PowerGovernorMath.c
 run_c tooltip_dock src/ios/TooltipDockMath.c -lm
 run_c tooltip_presentation
-run_c history src/ios/HistoryState.c src/ios/HistoryStore.c -lsqlite3 -lm
 run_c native_replay_gate src/ios/NativeReplayGate.c
 if $macos; then export BPP_BUNDLE_SAMPLE="$output/native.bundle"; fi
 run_objc bundle_v6 src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -lz
@@ -87,6 +86,8 @@ run_objc end_of_run_screenshot src/ios/EndOfRunScreenshot.m src/ios/BundleV6.m s
 run_objc bundle_uploader src/ios/BundleUploader.m src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -lz "${uploader[@]}"
 if $macos; then exit 0; fi
 
+# Apple platforms do not support process-global sqlite3_auto_extension used by history_no_json.h.
+run_c history src/ios/HistoryState.c src/ios/HistoryStore.c -lsqlite3 -lm
 run_c native_replay src/ios/NativeReplayStore.c -lz -lcrypto
 run_objc history_archive src/ios/HistoryArchive.m src/ios/HistoryStore.c
 run_objc history_services src/ios/HistoryServices.m src/ios/HistoryArchive.m src/ios/HistoryStore.c
