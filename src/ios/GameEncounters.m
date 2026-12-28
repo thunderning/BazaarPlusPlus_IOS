@@ -1587,12 +1587,25 @@ static float SettingsFloat(Object *target, const char *getter) {
     return value;
 }
 
-static void VersionLabelProperty(Object *label, const char *setter, const char *type, void *value) {
+static void VersionLabelProperty(Object *label, const char *setter, ClassInfo *expected, void *value) {
+    if (!label || !expected) return;
     const MethodInfo *method = Method(unity.object_get_class(label), setter, 1);
     if (!method || (unity.method_get_flags(method, NULL) & 0x10)) return;
-    ClassInfo *expected = FindClass("System", type);
-    if (expected && unity.class_from_type(unity.method_get_param(method, 0)) == expected)
+    if (unity.class_from_type(unity.method_get_param(method, 0)) == expected)
         Call(method, label, (void *[]){value}, NULL);
+}
+
+static void TightenVersionMargin(Object *label) {
+    ClassInfo *vector = FindClass("UnityEngine", "Vector4");
+    const MethodInfo *getter = Method(unity.object_get_class(label), "get_margin", 0);
+    if (!vector || !getter || (unity.method_get_flags(getter, NULL) & 0x10) ||
+        unity.class_from_type(unity.method_get_return_type(getter)) != vector) return;
+    Object *boxed = Call(getter, label, NULL, NULL);
+    if (!boxed || unity.object_get_class(boxed) != vector) return;
+    float margin[4];
+    memcpy(margin, unity.object_unbox(boxed), sizeof(margin));
+    margin[1] -= 8.f;
+    VersionLabelProperty(label, "set_margin", vector, margin);
 }
 
 static float SettingsNaturalHeight(Object *rect) {
@@ -1805,7 +1818,7 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceD
         float rowMin = dropdown ? choiceHeight : minimum;
         float rowPreferred = dropdown ? choiceHeight : preferred;
         if (rows[i] == versionRow) {
-            rowMin = rowPreferred = fmaxf(minimum * 1.45f, 66.f);
+            rowMin = rowPreferred = fmaxf(minimum * 1.10f, 52.f);
         } else if (rows[i] == exportRow) {
             // Keep the support button's intrinsic size, independent of checkbox hit areas.
             rowMin = rowPreferred = buttonHeight > 0 ? buttonHeight : 44.f;
@@ -2418,14 +2431,33 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         if (_versionRow) {
             SettingsMoveBefore(versionRow, row);
             [self syncVersionRow];
+            ClassInfo *alignment = FindClass("TMPro", "VerticalAlignmentOptions");
+            int32_t top = 256;
+            Object *title = [UnityComponentsInChildren(header, tmp) firstObject].pointerValue;
+            float headerFontSize = SettingsFloat(title, "get_fontSize");
+            float compact = fmaxf(headerFontSize * 1.15f, 36.f);
+            if (isfinite(headerFontSize) && headerFontSize > 0 && SettingsNaturalHeight(header) > compact) {
+                Object *delta = Get(header, "get_sizeDelta");
+                if (delta) {
+                    float dimensions[] = {((const float *)unity.object_unbox(delta))[0], compact};
+                    SetProperty(header, "set_sizeDelta", dimensions);
+                }
+                Object *layout = SettingsComponent(header, "LayoutElement", NO) ?:
+                    SettingsComponent(header, "LayoutElement", YES);
+                SetProperty(layout, "set_minHeight", &compact);
+                SetProperty(layout, "set_preferredHeight", &compact);
+                VersionLabelProperty(title, "set_verticalAlignment", alignment, &top);
+            }
             Object *rowLabel = [UnityComponentsInChildren(row, tmp) firstObject].pointerValue;
             float rowFontSize = SettingsFloat(rowLabel, "get_fontSize");
             float size = fmaxf(rowFontSize * 0.88f, 14.f);
             bool wrap = true;
             for (NSValue *entry in labels) {
                 if (isfinite(rowFontSize) && rowFontSize > 0)
-                    VersionLabelProperty(entry.pointerValue, "set_fontSize", "Single", &size);
-                VersionLabelProperty(entry.pointerValue, "set_enableWordWrapping", "Boolean", &wrap);
+                    VersionLabelProperty(entry.pointerValue, "set_fontSize", FindClass("System", "Single"), &size);
+                VersionLabelProperty(entry.pointerValue, "set_enableWordWrapping", FindClass("System", "Boolean"), &wrap);
+                VersionLabelProperty(entry.pointerValue, "set_verticalAlignment", alignment, &top);
+                TightenVersionMargin(entry.pointerValue);
             }
         } else {
             UnityDestroyImmediate(Get(versionRow, "get_gameObject"));
