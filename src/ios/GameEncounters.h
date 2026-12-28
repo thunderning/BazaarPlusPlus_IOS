@@ -14,3 +14,4 @@ extern NSNotificationName const BPPItemTooltipVisibilityChanged;
 extern NSNotificationName const BPPShortcutHudChanged;
 BOOL BPPDebugPerfHUDIsEnabled(void);
 void BPPDebugPerfHUDSetEnabled(BOOL enabled);
+const char *BPPTooltipFadeHealthStatus(void);

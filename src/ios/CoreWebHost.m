@@ -1,4 +1,6 @@
 #import "CoreWebHost.h"
+#import "VersionCheck.h"
+#import "SessionHealth.h"
 #import "CatalogServer.h"
 #import "History.h"
 #import "GameEncounters.h"
@@ -408,6 +410,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 
 - (void)setInRun:(BOOL)inRun {
     if (inRun) {
+        if (!_inRun) BPPVersionCheckDismissBanner();
         _inRun = YES;
         self.lobbyTransitionAt = 0;
         return;
@@ -753,6 +756,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 }
 
 - (void)beginReplayCover {
+    BPPVersionCheckDismissBanner();
     self.replayCovered = YES;
     self.replayLayout = self.loadingCover.historyLayout;
     [self showLoadingCover:@"正在进入回放…"];
@@ -806,6 +810,7 @@ static CGRect CloseButtonFrame(BPPHostPanel panel, CGRect bounds, UIEdgeInsets s
 }
 
 - (void)memoryWarning:(NSNotification *)notification {
+    BPPSessionHealthRecordMemoryWarning();
     [self.server purgeMemoryCaches];
     if (self.activePanel != BPPHostPanelNone) return;
     if (!self.inRun) {
@@ -920,6 +925,7 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     if (webView != self.webView) return;
+    BPPSessionHealthRecordWebProcessReset();
     BPPHostPanel active = self.activePanel;
     if (active == BPPHostPanelHistory) {
         [self reloadHistoryWithRetryCount:0];

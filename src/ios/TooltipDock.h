@@ -9,3 +9,4 @@ BPPTooltipPositionPreset BPPCycleTooltipPreset(void);
 bool BPPTooltipStageEntrance(Object *controller, Object *rect, float showX, float offset);
 void BPPTooltipDockBeforeRender(void);
 void BPPTooltipDockTick(Object *parent, Object *primary, BOOL visible, double now);
+const char *BPPTooltipDockHealthStatus(void);

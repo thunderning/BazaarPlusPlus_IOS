@@ -31,6 +31,8 @@ run_objc() {
     printf '%s passed\n' "$name"
 }
 
+run_c version_check src/ios/VersionCheckMath.c
+run_objc session_health src/ios/SessionHealth.m
 run_c rank_display src/ios/RankDisplayMath.c
 run_c audio_bank_policy src/ios/AudioBankPolicy.c
 run_objc audio_bank_supervisor -D_GNU_SOURCE src/ios/AudioBankPolicy.c src/ios/UnityRuntimeCache.c

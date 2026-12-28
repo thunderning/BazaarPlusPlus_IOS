@@ -2,6 +2,7 @@
 #import "DisplayTuning.h"
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import "NativeReplayOverlay.h"
+#import "SessionHealth.h"
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
 #import "GameEncounters.h"
@@ -511,6 +512,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 static void BPPInstallPlugin(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        BPPSessionHealthStart();
         static CatalogOverlay *overlay;
         overlay = [CatalogOverlay new];
         [overlay install];

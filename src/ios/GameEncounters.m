@@ -9,6 +9,8 @@
 #import "GameEncounters.h"
 #import "HistoryArchive.h"
 #import "NativeReplay.h"
+#import "NativeReplayGate.h"
+#import "VersionCheck.h"
 #import "HistoryValues.h"
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
@@ -1585,6 +1587,27 @@ static float SettingsFloat(Object *target, const char *getter) {
     return value;
 }
 
+static void VersionLabelProperty(Object *label, const char *setter, ClassInfo *expected, void *value) {
+    if (!label || !expected) return;
+    const MethodInfo *method = Method(unity.object_get_class(label), setter, 1);
+    if (!method || (unity.method_get_flags(method, NULL) & 0x10)) return;
+    if (unity.class_from_type(unity.method_get_param(method, 0)) == expected)
+        Call(method, label, (void *[]){value}, NULL);
+}
+
+static void TightenVersionMargin(Object *label) {
+    ClassInfo *vector = FindClass("UnityEngine", "Vector4");
+    const MethodInfo *getter = Method(unity.object_get_class(label), "get_margin", 0);
+    if (!vector || !getter || (unity.method_get_flags(getter, NULL) & 0x10) ||
+        unity.class_from_type(unity.method_get_return_type(getter)) != vector) return;
+    Object *boxed = Call(getter, label, NULL, NULL);
+    if (!boxed || unity.object_get_class(boxed) != vector) return;
+    float margin[4];
+    memcpy(margin, unity.object_unbox(boxed), sizeof(margin));
+    margin[1] -= 8.f;
+    VersionLabelProperty(label, "set_margin", vector, margin);
+}
+
 static float SettingsNaturalHeight(Object *rect) {
     float h = SettingsHeight(rect);
     if (isfinite(h) && h > 0) return h;
@@ -1765,7 +1788,7 @@ failed:
 
 static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceDonor, Object *choiceSection,
                             Object *section, Object **rows, size_t count, ChoiceGeometry geometry,
-                            Object *exportRow, float buttonHeight) {
+                            Object *versionRow, Object *exportRow, float buttonHeight) {
     Object *source = SettingsComponent(Get(donor, "get_parent"), "VerticalLayoutGroup", NO) ?:
         SettingsComponent(donorSection, "VerticalLayoutGroup", NO);
     Object *group = SettingsComponent(section, "VerticalLayoutGroup", NO);
@@ -1794,7 +1817,9 @@ static float SettingsLayout(Object *donor, Object *donorSection, Object *choiceD
         if (dropdown) dropdownRows[dropdownCount++] = rows[i];
         float rowMin = dropdown ? choiceHeight : minimum;
         float rowPreferred = dropdown ? choiceHeight : preferred;
-        if (rows[i] == exportRow) {
+        if (rows[i] == versionRow) {
+            rowMin = rowPreferred = fmaxf(minimum * 1.10f, 52.f);
+        } else if (rows[i] == exportRow) {
             // Keep the support button's intrinsic size, independent of checkbox hit areas.
             rowMin = rowPreferred = buttonHeight > 0 ? buttonHeight : 44.f;
         }
@@ -2162,6 +2187,8 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 
 @implementation PreviewSettings {
     GCHandle _section;
+    GCHandle _versionRow;
+    NSString *_versionText;
     GCHandle _navigation;
     GCHandle _setting;
     GCHandle _combatSetting;
@@ -2197,16 +2224,19 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_extra[0], &_extra[1], &_extra[2], &_extra[3], &_extra[4], &_extra[BPPModeRow], &_extra[BPPSizeRow], &_modeRow, &_sizeRow, &_rankRow, &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_exportButton, &_exportRow, &_skillSetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_versionRow, &_extra[0], &_extra[1], &_extra[2], &_extra[3], &_extra[4], &_extra[BPPModeRow], &_extra[BPPSizeRow], &_modeRow, &_sizeRow, &_rankRow, &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_exportButton, &_exportRow, &_skillSetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
     }
     memset(_hitRows, 0, sizeof(_hitRows));
+    _versionText = nil;
     _selected = NO;
     _sectionVisible = NO;
     _nativeNavigation = NO;
 }
+
+- (void)dealloc { [self clearHandles]; }
 
 - (void)prepareManualNavigation:(Object *)nav toggle:(Object *)toggle {
     Object *background = [UnityComponentsInChildren(SettingsFindTransform(nav, "Btn_Bg"), FindClass("UnityEngine.UI", "Image")) firstObject].pointerValue;
@@ -2270,6 +2300,16 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     SettingsLabels(unity.gchandle_get_target(_exportRow), title);
 }
 
+- (void)syncVersionRow {
+    if (!_versionRow) return;
+    NSString *text = BPPVersionCheckSettingsSummary(PreviewLanguage());
+    if ([_versionText isEqualToString:text]) return;
+    Object *versionRow = unity.gchandle_get_target(_versionRow);
+    if (!versionRow) return;
+    SettingsLabels(versionRow, text);
+    _versionText = text;
+}
+
 - (void)installInDialog:(Object *)dialog {
     ClassInfo *toggleType = FindClass("UnityEngine.UI", "Toggle");
     ClassInfo *spyType = FindClass("TheBazaar.UI.Components", "ScrollSpyController");
@@ -2319,6 +2359,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         }
     }
     Object *row = header && navToggle ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
+    Object *versionRow = header && row ? UnityCloneInactiveTransform(header, section) : NULL;
     Object *toggle = [UnityComponentsInChildren(row, toggleType) firstObject].pointerValue;
     Object *combatRow = row ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
     Object *combatToggle = [UnityComponentsInChildren(combatRow, toggleType) firstObject].pointerValue;
@@ -2383,6 +2424,46 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         return;
     }
     SettingsLabels(header, @"BazaarPlusPlus");
+    if (versionRow) {
+        ClassInfo *tmp = FindClass("TMPro", "TextMeshProUGUI");
+        NSArray<NSValue *> *labels = UnityComponentsInChildren(versionRow, tmp);
+        if (labels.count) _versionRow = unity.gchandle_new(versionRow, false);
+        if (_versionRow) {
+            SettingsMoveBefore(versionRow, row);
+            [self syncVersionRow];
+            ClassInfo *alignment = FindClass("TMPro", "VerticalAlignmentOptions");
+            int32_t top = 256;
+            Object *title = [UnityComponentsInChildren(header, tmp) firstObject].pointerValue;
+            float headerFontSize = SettingsFloat(title, "get_fontSize");
+            float compact = fmaxf(headerFontSize * 1.15f, 36.f);
+            if (isfinite(headerFontSize) && headerFontSize > 0 && SettingsNaturalHeight(header) > compact) {
+                Object *delta = Get(header, "get_sizeDelta");
+                if (delta) {
+                    float dimensions[] = {((const float *)unity.object_unbox(delta))[0], compact};
+                    SetProperty(header, "set_sizeDelta", dimensions);
+                }
+                Object *layout = SettingsComponent(header, "LayoutElement", NO) ?:
+                    SettingsComponent(header, "LayoutElement", YES);
+                SetProperty(layout, "set_minHeight", &compact);
+                SetProperty(layout, "set_preferredHeight", &compact);
+                VersionLabelProperty(title, "set_verticalAlignment", alignment, &top);
+            }
+            Object *rowLabel = [UnityComponentsInChildren(row, tmp) firstObject].pointerValue;
+            float rowFontSize = SettingsFloat(rowLabel, "get_fontSize");
+            float size = fmaxf(rowFontSize * 0.88f, 14.f);
+            bool wrap = true;
+            for (NSValue *entry in labels) {
+                if (isfinite(rowFontSize) && rowFontSize > 0)
+                    VersionLabelProperty(entry.pointerValue, "set_fontSize", FindClass("System", "Single"), &size);
+                VersionLabelProperty(entry.pointerValue, "set_enableWordWrapping", FindClass("System", "Boolean"), &wrap);
+                VersionLabelProperty(entry.pointerValue, "set_verticalAlignment", alignment, &top);
+                TightenVersionMargin(entry.pointerValue);
+            }
+        } else {
+            UnityDestroyImmediate(Get(versionRow, "get_gameObject"));
+            versionRow = NULL;
+        }
+    }
     SettingsLabels(nav, @"BazaarPlusPlus");
     NSString *language = PreviewLanguage().lowercaseString;
     SettingsLabels(row, [language hasPrefix:@"zh-t"] ? @"物品詳情預設展開附魔預覽" :
@@ -2409,7 +2490,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         if (exportRow) UnityDestroyImmediate(Get(exportRow, "get_gameObject"));
         exportRow = NULL;
     }
-    Object *rows[] = {row, combatRow, perfHudRow, replayRow, debugRow, exportRow, skillRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3], extraRows[4],
+    Object *rows[] = {versionRow, row, combatRow, perfHudRow, replayRow, debugRow, exportRow, skillRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3], extraRows[4],
                       extraRows[BPPModeRow], extraRows[BPPSizeRow]};
     _modeRow = unity.gchandle_new(extraRows[BPPModeRow], false);
     _sizeRow = unity.gchandle_new(extraRows[BPPSizeRow], false);
@@ -2419,7 +2500,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     _scaleRow = unity.gchandle_new(extraRows[2], false);
     Object *choiceSection = choiceDonor ? SettingsChildOf(content, choiceDonor) : NULL;
     _donorHeight = SettingsLayout(donorRoot, donorSection, choiceDonor, choiceSection, section, rows,
-                                  sizeof(rows) / sizeof(rows[0]), geometry, exportRow,
+                                  sizeof(rows) / sizeof(rows[0]), geometry, versionRow, exportRow,
                                   exportRow ? SettingsNaturalHeight(buttonDonor) : 0);
     _replayRecordingSetting = unity.gchandle_new(replayToggle, false);
     _section = unity.gchandle_new(section, false);
@@ -2549,6 +2630,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         return;
     }
     Object *debugToggle = _debugSetting ? unity.gchandle_get_target(_debugSetting) : NULL;
+    [self syncVersionRow]; // Visible low-frequency pass, including reopen and async lookup completion.
     if (!_sectionVisible) {
         _sectionVisible = YES;
         [self syncExportButton:YES];
@@ -3553,6 +3635,12 @@ static void DeferTooltipFade(Object *controller, const MethodInfo *method) {
     }
 }
 
+static _Atomic(const char *) health = "pending";
+
+const char *BPPTooltipFadeHealthStatus(void) {
+    return health;
+}
+
 static BOOL InstallNativeTooltipFade(Object *controller) {
     ClassInfo *type = unity.object_get_class(controller);
     size_t index = 0;
@@ -4343,6 +4431,19 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 - (void)onFrame:(GameFrameSnapshot *)snapshot {
     if (self.presenting) return;
     self.presenting = YES;
+    BOOL lobby = !snapshot.inGameScene && !snapshot.changing && !snapshot.combat &&
+        !snapshot.isReplay && !snapshot.endOfRun && !snapshot.clockInRun && !snapshot.role &&
+        !snapshot.settingsInRun && NRLobbyName(snapshot.activeScene) && !NativeReplayPlaybackActive() &&
+        ![CoreWebHost sharedHost].isAnyPanelVisible;
+    if (lobby && snapshot.isSettingsOpen) {
+        // The settings popup can hide its own lobby anchor.
+        BPPVersionCheckOnSettingsOpened(NO);
+    } else if (lobby && snapshot.settingsAnchorAvailable && !snapshot.hasPopup && !snapshot.inspecting) {
+        if (snapshot.isLowFreq) BPPVersionCheckOnLobbyIdle();
+    } else {
+        BPPVersionCheckDismissBanner();
+    }
+
     GameFrameCoordinator *coordinator = [GameFrameCoordinator sharedCoordinator];
     ClassInfo *data = snapshot.dataClass;
     NSString *role = snapshot.role;
@@ -4359,14 +4460,16 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         if (role && !combat && now >= self.retryAt) [[CoreWebHost sharedHost] ensureHostForRun];
         if (coordinator.hasCanvasCallback && parent) {
             const char *getters[] = {"get_CardTooltipController", "get_SecondaryCardTooltipController", "get_AuxiliaryTooltipController"};
-            BOOL attempted = NO, installed = NO;
+            BOOL attempted = NO, installed = NO, rejected = NO;
             for (size_t i = 0; i < sizeof(getters) / sizeof(getters[0]); i++) {
                 Object *candidate = i == 0 ? snapshot.primaryController : Get(parent, getters[i]);
                 if (!candidate) continue;
                 attempted = YES;
                 if (InstallNativeTooltipFade(candidate)) installed = YES;
+                else rejected = YES;
                 [self gateForController:candidate];
             }
+            if (attempted) health = rejected ? "degraded-guard" : "ok";
             if (attempted && !self.reportedNativeFadeHook) {
                 self.reportedNativeFadeHook = YES;
                 [self record:installed ? @"tooltip-native-fade-hook-ready" : @"tooltip-native-fade-hook-unavailable"];

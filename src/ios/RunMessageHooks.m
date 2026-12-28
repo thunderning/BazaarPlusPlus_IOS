@@ -59,12 +59,22 @@ static bool Framework(const void *pointer) {
     return dladdr(pointer, &image) && strstr(image.dli_fname ?: "", "UnityFramework");
 }
 
+static _Atomic(const char *) health = "pending";
+
+const char *BPPRunMessageHooksHealthStatus(void) {
+    return health;
+}
+
 static bool Compatible(void) {
     NSBundle *app = NSBundle.mainBundle;
     NSString *version = [app objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     NSString *build = [app objectForInfoDictionaryKey:@"CFBundleVersion"];
     if (!(([version isEqual:@"1.0.14"] && [build isEqual:@"13629"]) ||
-          ([version isEqual:@"1.0.15"] && [build isEqual:@"13671"]))) return false;
+          ([version isEqual:@"1.0.15"] && [build isEqual:@"13671"]))) {
+        health = "degraded-unsupported";
+        return false;
+    }
+    health = "degraded-guard";
     const uint8_t *lookup = (const uint8_t *)unity.object_get_virtual_method;
     if (!Framework(lookup) || !Region(lookup, 4, VM_PROT_READ)) return false;
     uint32_t branch;
@@ -105,5 +115,6 @@ void BPPInstallRunMessageHooks(void) {
         __atomic_store_n(&entry->fn, taps[i], __ATOMIC_RELEASE);
         mask |= 1u << i;
     }
+    if (mask == 15) health = "ok";
     if (mask != before) BPPDebugLog(@"run", [NSString stringWithFormat:@"handlers=%u", mask]);
 }

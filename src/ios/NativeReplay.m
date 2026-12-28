@@ -46,7 +46,7 @@ void NRDeleteRun(NSString *run) {
         NSLog(@"BazaarPlusPlus: replay files could not be deleted");
 }
 
-static BOOL SupportedBuild(void) {
+static BOOL ReplayBuildAllowed(void) {
     static BOOL supported;
     static dispatch_once_t once;
     dispatch_once(&once,^{
@@ -58,6 +58,15 @@ static BOOL SupportedBuild(void) {
             ([info[@"CFBundleVersion"] isEqual:@"13671"] &&
              [info[@"CFBundleShortVersionString"] isEqual:@"1.0.15"]);
     });
+    return supported;
+}
+
+const char *BPPNativeReplayHealthStatus(void) {
+    return ReplayBuildAllowed() ? "ok" : "degraded-unsupported";
+}
+
+static BOOL SupportedBuild(void) {
+    BOOL supported = ReplayBuildAllowed();
     if (BPPDebugLogIsEnabled()) {
         static dispatch_once_t logged;
         dispatch_once(&logged, ^{
