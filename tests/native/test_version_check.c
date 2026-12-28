@@ -10,10 +10,31 @@ int main(void) {
     assert(parts[2] == 14 && parts[3] == UINT32_MAX);
     const char *invalid[] = {NULL, "", ".", "1", ".1.2", "1..3", "1.2.", "1.2.3.4.5", "1.2beta",
         "1.-2", "+1.2", " 1.2", "1.2\n", "1.4294967296", "1.00000000000", "1.2.3.4."};
-    for (size_t i = 0; i < sizeof(invalid)/sizeof(*invalid); ++i)
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(*invalid); ++i) {
         assert(!BPPVersionParse(invalid[i], NULL));
+        assert(!BPPVersionParseTag(invalid[i]));
+    }
+    assert(!BPPVersionParse("v0.9.1", NULL));
+    assert(!strcmp(BPPVersionParseTag("v0.9.1"), "0.9.1"));
+    assert(!strcmp(BPPVersionParseTag("V1.2.3.4"), "1.2.3.4"));
+    assert(!strcmp(BPPVersionParseTag("0.9"), "0.9"));
+    const char *badTags[] = {"v", "V", "vv1.0", "Vv1.0", "v 1.0", "v1.0-rc1", "v1.0+1",
+        "v1.0\n", "v1.00000000000", "v4294967296.0", "v1.2.3.4.5"};
+    for (size_t i = 0; i < sizeof(badTags)/sizeof(*badTags); ++i) assert(!BPPVersionParseTag(badTags[i]));
+    assert(BPPVersionEvaluatePlugin(NULL, "0.9") == BPPPluginAdviceUnknown);
+    assert(BPPVersionEvaluatePlugin("0.9", "0.9.x") == BPPPluginAdviceUnknown);
+    assert(BPPVersionEvaluatePlugin("0.9.1", "0.9.1.0") == BPPPluginAdviceUpToDate);
+    assert(BPPVersionEvaluatePlugin("1.0", "0.9.9") == BPPPluginAdviceUpToDate);
+    assert(BPPVersionEvaluatePlugin("0.9.9", BPPVersionParseTag("v0.9.10")) == BPPPluginAdviceUpdateAvailable);
+    assert(!strcmp(BPPPluginAdviceLabel(BPPPluginAdviceUnknown), "unknown"));
+    assert(!strcmp(BPPPluginAdviceLabel(BPPPluginAdviceUpToDate), "up-to-date"));
+    assert(!strcmp(BPPPluginAdviceLabel(BPPPluginAdviceUpdateAvailable), "update-available"));
     const char *limit = BPP_SUPPORTED_MAX_GAME_VERSION;
     assert(!strcmp(limit, "1.0.15"));
+    assert(!BPPVersionExceedsSupportLimit(NULL));
+    assert(!BPPVersionExceedsSupportLimit("1.0.15.0"));
+    assert(BPPVersionExceedsSupportLimit("1.0.16"));
+    assert(BPPVersionEvaluate("1.0.16", "1.0.16", limit) == BPPVersionAdviceUpToDate);
     assert(BPPVersionEvaluate(NULL, "1.0", limit) == BPPVersionAdviceUnknown);
     assert(BPPVersionEvaluate("1.0", "1.", limit) == BPPVersionAdviceUnknown);
     assert(BPPVersionEvaluate("1.0", "2.0", "") == BPPVersionAdviceUnknown);

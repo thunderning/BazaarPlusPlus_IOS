@@ -115,6 +115,7 @@ int main(void) {
             @"CFBundleVersion":@"https://x/?token=SECRET", @"hw.machine":@"playerName",
             @"iOS":@"Authorization", @"fpsMode":@"SECRET", @"other":@"SECRET",
             @"storeVersion":@"1.2\nSECRET", @"supportedMaxVersion":@"player_name", @"versionAdvice":@"Bearer",
+            @"latestPluginVersion":@"0.9.2\nSECRET", @"pluginAdvice":@"accessToken",
             @"hookReplay":@"accessToken", @"hookRunMsg":@"account_id", @"hookTooltipDock":@"Authorization",
             @"hookTooltipFade":@"../SECRET", @"memWarnings":@"SECRET", @"prevPeakMB":@"SECRET",
             @"prevInBackground":@"SECRET"};
@@ -126,7 +127,7 @@ int main(void) {
         assert([summary containsString:@"logEnabled=0"] && [summary containsString:@"BPPDebug.log exists=0"]);
         for (NSString *key in @[@"storeVersion", @"supportedMaxVersion", @"versionAdvice", @"hookReplay",
                                 @"hookRunMsg", @"hookTooltipDock", @"hookTooltipFade", @"memWarnings", @"prevPeakMB",
-                                @"prevInBackground"])
+                                @"prevInBackground", @"latestPluginVersion", @"pluginAdvice"])
             assert([summary containsString:[key stringByAppendingString:@"=unknown\n"]]);
         for (NSString *word in @[@"accountid", @"bearer", @"token", @"authorization", @"playername", @"?", @"secret"])
             assert(![summary.lowercaseString containsString:word]);
@@ -157,6 +158,7 @@ int main(void) {
         NSDictionary *fields = @{@"pluginVersion":@"1.2.3", @"BPP_BUILD_MARKER":@"bpp-ios-ci",
             @"hw.machine":@"iPhone15,2", @"historyRuns":@42, @"pending":@7,
             @"storeVersion":@"1.0.16", @"supportedMaxVersion":@"1.0.15", @"versionAdvice":@"wait-plugin",
+            @"latestPluginVersion":@"1.2.4", @"pluginAdvice":@"update-available",
             @"hookReplay":@"ok", @"hookRunMsg":@"degraded-unsupported", @"hookTooltipDock":@"pending",
             @"hookTooltipFade":@"degraded-guard", @"prevSessionClean":@0, @"prevInBackground":@1, @"prevMemWarnings":@2,
             @"prevWebResets":@1, @"prevPeakMB":@987, @"memWarnings":@3, @"webResets":@4, @"footprintMB":@654};
@@ -169,6 +171,7 @@ int main(void) {
         summary = Summary(entries);
         for (NSString *item in @[@"historyRuns=42", @"pending=7", @"hw.machine=iPhone15,2", @"BPP_BUILD_MARKER=bpp-ios-ci",
                                 @"storeVersion=1.0.16", @"supportedMaxVersion=1.0.15", @"versionAdvice=wait-plugin",
+                                @"latestPluginVersion=1.2.4", @"pluginAdvice=update-available",
                                 @"hookReplay=ok", @"hookRunMsg=degraded-unsupported", @"hookTooltipDock=pending",
                                 @"hookTooltipFade=degraded-guard", @"prevSessionClean=0", @"prevInBackground=1", @"prevMemWarnings=2",
                                 @"prevWebResets=1", @"prevPeakMB=987", @"memWarnings=3", @"webResets=4", @"footprintMB=654",

@@ -23,10 +23,36 @@ bool BPPVersionParse(const char *text, uint32_t parts[4]) {
     return false;
 }
 
+const char *BPPVersionParseTag(const char *tag) {
+    if (tag && (*tag == 'v' || *tag == 'V')) ++tag;
+    return BPPVersionParse(tag, NULL) ? tag : NULL;
+}
+
 static int Compare(const uint32_t a[4], const uint32_t b[4]) {
     for (unsigned i = 0; i < 4; ++i)
         if (a[i] != b[i]) return a[i] > b[i] ? 1 : -1;
     return 0;
+}
+
+BPPPluginAdvice BPPVersionEvaluatePlugin(const char *current, const char *latest) {
+    uint32_t installed[4], available[4];
+    if (!BPPVersionParse(current, installed) || !BPPVersionParse(latest, available))
+        return BPPPluginAdviceUnknown;
+    return Compare(available, installed) > 0 ? BPPPluginAdviceUpdateAvailable : BPPPluginAdviceUpToDate;
+}
+
+const char *BPPPluginAdviceLabel(BPPPluginAdvice advice) {
+    switch (advice) {
+        case BPPPluginAdviceUpToDate: return "up-to-date";
+        case BPPPluginAdviceUpdateAvailable: return "update-available";
+        default: return "unknown";
+    }
+}
+
+bool BPPVersionExceedsSupportLimit(const char *game) {
+    uint32_t version[4], limit[4];
+    return BPPVersionParse(game, version) && BPPVersionParse(BPP_SUPPORTED_MAX_GAME_VERSION, limit) &&
+        Compare(version, limit) > 0;
 }
 
 BPPVersionAdvice BPPVersionEvaluate(const char *local, const char *store, const char *supportedMax) {

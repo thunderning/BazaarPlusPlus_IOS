@@ -6,6 +6,9 @@ static NSString *const storeKey = @"BPPVersionCheckStoreVersion";
 static NSString *const successKey = @"BPPVersionCheckLastSuccessAt";
 static NSString *const failureKey = @"BPPVersionCheckLastFailureAt";
 static NSString *const notifiedKey = @"BPPVersionCheckLastNotifiedVersion";
+static NSString *const pluginKey = @"BPPVersionCheckPluginVersion";
+static NSString *const pluginSuccessKey = @"BPPVersionCheckPluginLastSuccessAt";
+static NSString *const pluginFailureKey = @"BPPVersionCheckPluginLastFailureAt";
 
 static NSString *ValidVersion(id value) {
     if (![value isKindOfClass:NSString.class] || [value length] > 43) return nil;
@@ -13,23 +16,71 @@ static NSString *ValidVersion(id value) {
     return BPPVersionParse(bytes, NULL) && strlen(bytes) == [value length] ? value : nil;
 }
 
+static NSString *GameVersion(void) {
+    return ValidVersion([NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
+}
+
 static BPPVersionAdvice Advice(NSString *store) {
-    NSString *local = ValidVersion([NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
-    return BPPVersionEvaluate(local.UTF8String, store.UTF8String, BPP_SUPPORTED_MAX_GAME_VERSION);
+    return BPPVersionEvaluate(GameVersion().UTF8String, store.UTF8String, BPP_SUPPORTED_MAX_GAME_VERSION);
 }
 
 NSDictionary *BPPVersionCheckDiagnosticFields(void) {
-    NSString *store = ValidVersion([NSUserDefaults.standardUserDefaults objectForKey:storeKey]);
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *store = ValidVersion([defaults objectForKey:storeKey]);
+    NSString *plugin = ValidVersion([defaults objectForKey:pluginKey]);
     return @{@"storeVersion":store ?: @"unknown", @"supportedMaxVersion":@BPP_SUPPORTED_MAX_GAME_VERSION,
-             @"versionAdvice":@(BPPVersionAdviceLabel(Advice(store)))};
+             @"versionAdvice":@(BPPVersionAdviceLabel(Advice(store))), @"latestPluginVersion":plugin ?: @"unknown",
+             @"pluginAdvice":@(BPPPluginAdviceLabel(BPPVersionEvaluatePlugin(BPP_PLUGIN_VERSION, plugin.UTF8String)))};
+}
+
+static BOOL Traditional(NSString *language) {
+    return [language hasPrefix:@"zh-hant"] || [language hasPrefix:@"zh-tw"] ||
+           [language hasPrefix:@"zh-hk"] || [language hasPrefix:@"zh-mo"];
+}
+
+NSString *BPPVersionCheckSettingsSummary(NSString *language) {
+    NSString *lang = language.lowercaseString;
+    BOOL zh = !lang.length || [lang hasPrefix:@"zh"], trad = Traditional(lang);
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *plugin = ValidVersion([defaults objectForKey:pluginKey]);
+    NSString *store = ValidVersion([defaults objectForKey:storeKey]);
+    NSString *game = GameVersion();
+    NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+    BOOL update = BPPVersionEvaluatePlugin(BPP_PLUGIN_VERSION, plugin.UTF8String) == BPPPluginAdviceUpdateAvailable;
+    NSString *pluginFormat = zh ? (update ? @"%@：%@ → 最新：%@" : @"%@：%@（最新：%@）")
+                                : (update ? @"%@ %@ → Latest %@" : @"%@ %@ (latest %@)");
+    NSString *first = [NSString stringWithFormat:pluginFormat,
+        zh ? (trad ? @"外掛版本" : @"插件版本") : @"Plugin", @BPP_PLUGIN_VERSION, plugin ?: @"—"];
+    NSString *status = nil;
+    BPPVersionAdvice advice = BPPVersionEvaluate(game.UTF8String, store.UTF8String, BPP_SUPPORTED_MAX_GAME_VERSION);
+    // A sideloaded build can already be newer than the plugin's support limit.
+    if (advice == BPPVersionAdviceUpToDate && BPPVersionExceedsSupportLimit(game.UTF8String))
+        advice = BPPVersionAdviceWaitPlugin;
+    switch (advice) {
+        case BPPVersionAdviceUpToDate:
+            status = zh ? (trad ? @"已適配" : @"已适配") : @"Supported";
+            break;
+        case BPPVersionAdviceUpdateReady:
+            status = zh ? (trad ? @"建議更新脫殼包" : @"建议更新脱壳包") : @"Update decrypted IPA";
+            break;
+        case BPPVersionAdviceWaitPlugin:
+            status = zh ? (trad ? @"等待外掛適配" : @"等待插件适配") : @"Wait for plugin support";
+            break;
+        case BPPVersionAdviceUnknown: break;
+    }
+    NSString *latest = status ? [NSString stringWithFormat:@"%@ · %@", store, status] : (store ?: @"—");
+    return [NSString stringWithFormat:zh ? @"%@\n%@：%@ (%@)（最新：%@）" : @"%@\n%@ %@ (%@) (latest %@)",
+            first, zh ? (trad ? @"遊戲版本" : @"游戏版本") : @"Game", game ?: @"—", build ?: @"—", latest];
 }
 
 // All mutable state is confined to the main queue. A cancelled lookup must
 // neither present over gameplay nor count as a failed network attempt.
-static NSURLSessionDataTask *lookup;
+enum Source { AppStore, PluginRelease, SourceCount };
+static NSURLSessionDataTask *lookups[SourceCount];
+static NSTimeInterval nextCheck[SourceCount];
 static NSUInteger generation;
 static UIButton *banner;
-static NSTimeInterval nextCheck;
+static BOOL settingsOpen;
 
 static void RemoveBanner(void) {
     [banner removeFromSuperview];
@@ -37,13 +88,16 @@ static void RemoveBanner(void) {
 }
 
 void BPPVersionCheckDismissBanner(void) {
-    if (lookup) {
+    if (lookups[AppStore] || lookups[PluginRelease]) {
         ++generation;
-        [lookup cancel];
-        lookup = nil;
+        for (int i = 0; i < SourceCount; ++i) {
+            [lookups[i] cancel];
+            lookups[i] = nil;
+        }
     }
     if (banner) RemoveBanner();
-    nextCheck = 0;
+    settingsOpen = NO;
+    nextCheck[AppStore] = nextCheck[PluginRelease] = 0;
 }
 
 static UIWindow *ActiveWindow(void) {
@@ -65,8 +119,7 @@ static UIWindow *ActiveWindow(void) {
 static NSString *Message(NSString *version, BOOL wait) {
     NSString *language = NSLocale.preferredLanguages.firstObject.lowercaseString;
     NSString *format;
-    if ([language hasPrefix:@"zh-hant"] || [language hasPrefix:@"zh-tw"] ||
-        [language hasPrefix:@"zh-hk"] || [language hasPrefix:@"zh-mo"])
+    if (Traditional(language))
         format = wait ? @"遊戲 %@ 尚未適配，請等外掛更新後再升級" : @"App Store 已發佈遊戲 %@，目前外掛已適配，建議更新脫殼包";
     else if ([language hasPrefix:@"zh"])
         format = wait ? @"游戏 %@ 尚未适配，请等插件更新后再升级" : @"App Store 已发布游戏 %@，当前插件已适配，建议更新脱壳包";
@@ -82,7 +135,7 @@ static void Notify(NSUserDefaults *defaults) {
     if (!BPPVersionShouldNotify(advice, store.UTF8String, last.UTF8String)) return;
     UIWindow *window = ActiveWindow();
     if (!window) {
-        nextCheck = 0;
+        nextCheck[AppStore] = 0;
         return;
     }
     UIButtonConfiguration *style = UIButtonConfiguration.filledButtonConfiguration;
@@ -112,30 +165,36 @@ static void Notify(NSUserDefaults *defaults) {
     });
 }
 
-static NSString *LookupVersion(NSData *data, NSURLResponse *response, NSError *error) {
+static NSString *LookupVersion(enum Source source, NSData *data, NSURLResponse *response, NSError *error) {
     if (error || ![response isKindOfClass:NSHTTPURLResponse.class] ||
         ((NSHTTPURLResponse *)response).statusCode != 200 || !data.length) return nil;
     id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    id results = [root isKindOfClass:NSDictionary.class] ? root[@"results"] : nil;
+    if (![root isKindOfClass:NSDictionary.class]) return nil;
+    if (source == PluginRelease) {
+        if (![root[@"draft"] isEqual:@NO] || ![root[@"prerelease"] isEqual:@NO]) return nil;
+        NSString *tag = root[@"tag_name"];
+        if (![tag isKindOfClass:NSString.class] || tag.length > 44) return nil;
+        const char *bytes = tag.UTF8String;
+        if (!bytes || strlen(bytes) != tag.length) return nil;
+        const char *version = BPPVersionParseTag(bytes);
+        return version ? @(version) : nil;
+    }
+    id results = root[@"results"];
     id first = [results isKindOfClass:NSArray.class] ? [results firstObject] : nil;
     return [first isKindOfClass:NSDictionary.class] ? ValidVersion(first[@"version"]) : nil;
 }
 
-void BPPVersionCheckOnLobbyIdle(void) {
-    if (lookup || banner) return;
-    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    if (now < nextCheck || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification
-            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { BPPVersionCheckDismissBanner(); }];
-    });
+static void CheckSource(enum Source source, NSTimeInterval now) {
+    if (lookups[source] || now < nextCheck[source]) return;
+    BOOL plugin = source == PluginRelease;
+    NSString *successAt = plugin ? pluginSuccessKey : successKey;
+    NSString *failureAt = plugin ? pluginFailureKey : failureKey;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    double success = [defaults doubleForKey:successKey], failure = [defaults doubleForKey:failureKey];
+    double success = [defaults doubleForKey:successAt], failure = [defaults doubleForKey:failureAt];
     if (!BPPVersionShouldFetch(now, success, failure)) {
-        nextCheck = MAX(success <= now ? success + BPP_VERSION_CACHE_SECONDS : 0,
-                        failure <= now ? failure + BPP_VERSION_BACKOFF_SECONDS : 0);
-        if (success > 0 && success >= failure) Notify(defaults);
+        nextCheck[source] = MAX(success <= now ? success + BPP_VERSION_CACHE_SECONDS : 0,
+                                failure <= now ? failure + BPP_VERSION_BACKOFF_SECONDS : 0);
+        if (!plugin && !settingsOpen && !banner && success > 0 && success >= failure) Notify(defaults);
         return;
     }
 
@@ -146,20 +205,53 @@ void BPPVersionCheckOnLobbyIdle(void) {
     config.HTTPCookieStorage = nil;
     config.URLCredentialStorage = nil;
     config.URLCache = nil;
-    config.HTTPAdditionalHeaders = @{@"User-Agent":@"VersionCheck", @"Accept-Language":@"en-US"};
+    config.HTTPAdditionalHeaders = plugin
+        ? @{@"User-Agent":@"BazaarPlusPlus-iOS", @"Accept":@"application/vnd.github+json"}
+        : @{@"User-Agent":@"VersionCheck", @"Accept-Language":@"en-US"};
     NSURLSession *session = [NSURLSession sessionWithConfiguration:config];
-    NSURL *url = [NSURL URLWithString:@"https://itunes.apple.com/lookup?bundleId=com.playthebazaar.TheBazaar&country=us"];
-    NSUInteger ticket = ++generation;
-    lookup = [session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSString *version = LookupVersion(data, response, error);
+    NSURL *url = [NSURL URLWithString:plugin
+        ? @"https://api.github.com/repos/thunderning/BazaarPlusPlus_IOS/releases/latest"
+        : @"https://itunes.apple.com/lookup?bundleId=com.playthebazaar.TheBazaar&country=us"];
+    // Invalidate both tickets only on cancellation. Either source may finish first.
+    NSUInteger ticket = generation;
+    lookups[source] = [session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSString *version = LookupVersion(source, data, response, error);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (ticket != generation) return;
-            lookup = nil;
-            if (version) [defaults setObject:version forKey:storeKey];
-            [defaults setDouble:NSDate.date.timeIntervalSince1970 forKey:version ? successKey : failureKey];
+            lookups[source] = nil;
+            if (version) [defaults setObject:version forKey:plugin ? pluginKey : storeKey];
+            [defaults setDouble:NSDate.date.timeIntervalSince1970 forKey:version ? successAt : failureAt];
             // The next idle frame revalidates the lobby before displaying anything.
         });
     }];
-    [lookup resume];
+    [lookups[source] resume];
     [session finishTasksAndInvalidate];
+}
+
+static void CheckVersions(BOOL settings) {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { BPPVersionCheckDismissBanner(); }];
+    });
+    if (settingsOpen && !settings) nextCheck[AppStore] = 0; // Recheck cached advice on return to lobby.
+    settingsOpen = settings;
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    CheckSource(AppStore, now);
+    CheckSource(PluginRelease, now);
+}
+
+void BPPVersionCheckOnLobbyIdle(void) {
+    CheckVersions(NO);
+}
+
+void BPPVersionCheckOnSettingsOpened(BOOL inRun) {
+    if (inRun) {
+        BPPVersionCheckDismissBanner();
+        return;
+    }
+    if (settingsOpen) return;
+    if (banner) RemoveBanner();
+    CheckVersions(YES);
 }

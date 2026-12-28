@@ -13,8 +13,19 @@ typedef enum {
     BPPVersionAdviceWaitPlugin
 } BPPVersionAdvice;
 
+typedef enum {
+    BPPPluginAdviceUnknown,
+    BPPPluginAdviceUpToDate,
+    BPPPluginAdviceUpdateAvailable
+} BPPPluginAdvice;
+
 // Missing trailing components compare as zero. Pass NULL to validate only.
 bool BPPVersionParse(const char *text, uint32_t parts[4]);
+// Returns the validated version inside tag, without an optional v/V, or NULL.
+const char *BPPVersionParseTag(const char *tag);
+BPPPluginAdvice BPPVersionEvaluatePlugin(const char *current, const char *latest);
+const char *BPPPluginAdviceLabel(BPPPluginAdvice advice);
+bool BPPVersionExceedsSupportLimit(const char *game);
 BPPVersionAdvice BPPVersionEvaluate(const char *local, const char *store, const char *supportedMax);
 const char *BPPVersionAdviceLabel(BPPVersionAdvice advice);
 bool BPPVersionShouldFetch(double now, double lastSuccess, double lastFailure);

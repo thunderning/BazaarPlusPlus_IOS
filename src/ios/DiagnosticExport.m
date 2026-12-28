@@ -143,7 +143,7 @@ static NSString *Summary(NSDictionary *snapshot, NSDictionary *fields, NSString 
         utc, local, [[snapshot objectForKey:@"enabled"] boolValue]];
     for (NSString *key in @[@"pluginVersion", @"BPP_BUILD_MARKER", @"CFBundleShortVersionString",
                             @"CFBundleVersion", @"iOS", @"hw.machine",
-                            @"storeVersion", @"supportedMaxVersion", @"versionAdvice",
+                            @"storeVersion", @"supportedMaxVersion", @"versionAdvice", @"latestPluginVersion", @"pluginAdvice",
                             @"hookReplay", @"hookRunMsg", @"hookTooltipDock", @"hookTooltipFade"])
         [text appendFormat:@"%@=%@\n", key, Label([fields objectForKey:key])];
     for (NSString *key in @[@"fpsMode", @"framePriority", @"previewAlways", @"previewFontPercent",
