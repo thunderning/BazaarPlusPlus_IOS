@@ -14,11 +14,15 @@ import build_plugin  # noqa: E402
 
 
 class ShortcutLayoutTests(unittest.TestCase):
-    def test_ten_win_below_catalog_only_inside_safe_area(self):
+    def test_launcher_uses_compiled_shortcut_layout(self):
+        # Pixel positions and safe-area containment are exercised in test_overlay_layout.c.
+        self.assertIn("OverlayLayoutMath.c", build_plugin.C_SOURCES)
         source = (ROOT / "src/ios/Launcher.m").read_text(encoding="utf8")
-        self.assertIn("twX = CGRectGetMinX(catFrame)", source)
-        self.assertIn("twY = CGRectGetMaxY(catFrame) + gap", source)
-        self.assertIn("showTenWin = showTenWin && CGRectContainsRect(safe, twFrame)", source)
+        self.assertIn("BPPComputeShortcutsLayout(", source)
+        self.assertIn("CatalogShortcutTarget, self.hudInRun", source)
+        self.assertIn("BOOL showTenWin = layout.showTenWin", source)
+        self.assertIn("if (showTenWin) self.tenWinEntry.frame = ViewRect(layout.tenWin)", source)
+        self.assertIn("self.tenWinEntry.hidden = !showTenWin", source)
 
 
 class InjectorPackageTests(unittest.TestCase):

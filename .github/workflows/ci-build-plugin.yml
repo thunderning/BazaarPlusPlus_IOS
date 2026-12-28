@@ -79,51 +79,7 @@ jobs:
         run: node --test tests/catalog-data.test.mjs tests/history-rank.test.mjs
 
       - name: Run native C11 tests
-        run: |
-          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -O2 \
-            tests/native/test_runtime_and_frame.c src/ios/UnityRuntimeCache.c \
-            src/ios/GameFrameSchedule.c -o "$RUNNER_TEMP/test_native"
-          "$RUNNER_TEMP/test_native"
-          xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
-            tests/native/test_audio_bank_policy.c src/ios/AudioBankPolicy.c -o "$RUNNER_TEMP/test_audio_bank_policy"
-          "$RUNNER_TEMP/test_audio_bank_policy"
-          xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -Isrc/ios tests/native/test_version_check.c src/ios/VersionCheckMath.c -o "$RUNNER_TEMP/test_version_check"
-          "$RUNNER_TEMP/test_version_check"
-          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_session_health.m src/ios/SessionHealth.m -framework Foundation -o "$RUNNER_TEMP/test_session_health"
-          "$RUNNER_TEMP/test_session_health"
-          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_audio_bank_supervisor.m \
-            src/ios/AudioBankPolicy.c src/ios/UnityRuntimeCache.c -framework Foundation -o "$RUNNER_TEMP/test_audio_bank_supervisor"
-          "$RUNNER_TEMP/test_audio_bank_supervisor"
-          xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
-            tests/native/test_tooltip_presentation.c -o "$RUNNER_TEMP/test_tooltip_presentation"
-          "$RUNNER_TEMP/test_tooltip_presentation"
-          for pair in rank_display:RankDisplay collection_filter:CollectionFilter; do
-            xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
-              "tests/native/test_${pair%:*}.c" "src/ios/${pair#*:}Math.c" -o "$RUNNER_TEMP/test_${pair%:*}"
-            "$RUNNER_TEMP/test_${pair%:*}"
-          done
-          xcrun --sdk macosx clang -Isrc/ios -std=c11 -Wall -Wextra -Werror -O2 \
-            tests/native/test_power_governor.c src/ios/PowerGovernorMath.c -o "$RUNNER_TEMP/test_power_governor"
-          "$RUNNER_TEMP/test_power_governor"
-          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_qol.m src/ios/QoL.m -framework Foundation -o "$RUNNER_TEMP/test_qol"
-          "$RUNNER_TEMP/test_qol"
-          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_debug_log.m src/ios/DebugLog.m -framework Foundation -o "$RUNNER_TEMP/test_debug_log"
-          "$RUNNER_TEMP/test_debug_log"
-          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_diagnostic_export.m src/ios/DiagnosticExport.m -framework Foundation -lz -o "$RUNNER_TEMP/test_diagnostic_export"
-          "$RUNNER_TEMP/test_diagnostic_export"
-          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_run_skill.m src/ios/RunSkillStore.m -framework Foundation -o "$RUNNER_TEMP/test_run_skill"
-          "$RUNNER_TEMP/test_run_skill"
-
-          xcrun --sdk macosx clang -fobjc-arc -Isrc/ios tests/native/test_bundle_v6.m src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -framework Foundation -lz -o "$RUNNER_TEMP/test_bundle_v6"
-          export BPP_BUNDLE_SAMPLE="$RUNNER_TEMP/native.bundle"
-          "$RUNNER_TEMP/test_bundle_v6"
-          python -B tests/test_bundle_v6_interop.py
-          xcrun --sdk macosx clang -fobjc-arc -fblocks -Isrc/ios tests/native/test_end_of_run_screenshot.m \
-            src/ios/EndOfRunScreenshot.m src/ios/BundleV6.m src/ios/BundleV6MsgPack.c \
-            -framework Foundation -framework ImageIO -framework CoreGraphics -lz -o "$RUNNER_TEMP/test_end_of_run_screenshot"
-          "$RUNNER_TEMP/test_end_of_run_screenshot"
-          xcrun --sdk macosx clang -fobjc-arc -fblocks -DBPP_UPLOAD_TEST -Isrc/ios tests/native/test_bundle_uploader.m src/ios/BundleUploader.m src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -framework Foundation -lz -o "$RUNNER_TEMP/test_bundle_uploader"
-          "$RUNNER_TEMP/test_bundle_uploader"
+        run: bash tests/run-native.sh --macos-ci
 
       - name: Build and verify the standalone iOS dylib
         run: |
