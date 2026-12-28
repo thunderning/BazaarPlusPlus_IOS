@@ -16,3 +16,4 @@ void NRObserve(GameFrameSnapshot *frame,BOOL interrupted);
 BOOL NativeReplayPlaybackActive(void);
 BOOL NativeReplayReducedFrame(void);
 void NRPlaybackTick(GameFrameSnapshot *frame);
+const char *BPPNativeReplayHealthStatus(void);

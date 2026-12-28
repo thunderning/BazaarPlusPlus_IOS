@@ -9,6 +9,8 @@
 #import "GameEncounters.h"
 #import "HistoryArchive.h"
 #import "NativeReplay.h"
+#import "NativeReplayGate.h"
+#import "VersionCheck.h"
 #import "HistoryValues.h"
 #import "CombatStatus.h"
 #import "CoreWebHost.h"
@@ -3553,6 +3555,12 @@ static void DeferTooltipFade(Object *controller, const MethodInfo *method) {
     }
 }
 
+static _Atomic(const char *) health = "pending";
+
+const char *BPPTooltipFadeHealthStatus(void) {
+    return health;
+}
+
 static BOOL InstallNativeTooltipFade(Object *controller) {
     ClassInfo *type = unity.object_get_class(controller);
     size_t index = 0;
@@ -4343,6 +4351,14 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
 - (void)onFrame:(GameFrameSnapshot *)snapshot {
     if (self.presenting) return;
     self.presenting = YES;
+    BOOL idleLobby = !snapshot.inGameScene && !snapshot.changing && !snapshot.combat &&
+        !snapshot.isReplay && !snapshot.endOfRun && !snapshot.clockInRun && !snapshot.role &&
+        snapshot.settingsAnchorAvailable && !snapshot.settingsInRun && !snapshot.hasPopup &&
+        !snapshot.inspecting && NRLobbyName(snapshot.activeScene) && !NativeReplayPlaybackActive() &&
+        ![CoreWebHost sharedHost].isAnyPanelVisible;
+    if (!idleLobby) BPPVersionCheckDismissBanner();
+    else if (snapshot.isLowFreq) BPPVersionCheckOnLobbyIdle();
+
     GameFrameCoordinator *coordinator = [GameFrameCoordinator sharedCoordinator];
     ClassInfo *data = snapshot.dataClass;
     NSString *role = snapshot.role;
@@ -4359,14 +4375,16 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
         if (role && !combat && now >= self.retryAt) [[CoreWebHost sharedHost] ensureHostForRun];
         if (coordinator.hasCanvasCallback && parent) {
             const char *getters[] = {"get_CardTooltipController", "get_SecondaryCardTooltipController", "get_AuxiliaryTooltipController"};
-            BOOL attempted = NO, installed = NO;
+            BOOL attempted = NO, installed = NO, rejected = NO;
             for (size_t i = 0; i < sizeof(getters) / sizeof(getters[0]); i++) {
                 Object *candidate = i == 0 ? snapshot.primaryController : Get(parent, getters[i]);
                 if (!candidate) continue;
                 attempted = YES;
                 if (InstallNativeTooltipFade(candidate)) installed = YES;
+                else rejected = YES;
                 [self gateForController:candidate];
             }
+            if (attempted) health = rejected ? "degraded-guard" : "ok";
             if (attempted && !self.reportedNativeFadeHook) {
                 self.reportedNativeFadeHook = YES;
                 [self record:installed ? @"tooltip-native-fade-hook-ready" : @"tooltip-native-fade-hook-unavailable"];

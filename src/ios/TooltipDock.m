@@ -542,12 +542,22 @@ static bool Framework(const void *pointer) {
     return dladdr(pointer, &image) && strstr(image.dli_fname ?: "", "UnityFramework");
 }
 
+static _Atomic(const char *) health = "pending";
+
+const char *BPPTooltipDockHealthStatus(void) {
+    return health;
+}
+
 static bool Compatible(void) {
     NSBundle *app = NSBundle.mainBundle;
     NSString *version = [app objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     NSString *build = [app objectForInfoDictionaryKey:@"CFBundleVersion"];
     if (!(([version isEqual:@"1.0.14"] && [build isEqual:@"13629"]) ||
-          ([version isEqual:@"1.0.15"] && [build isEqual:@"13671"]))) return false;
+          ([version isEqual:@"1.0.15"] && [build isEqual:@"13671"]))) {
+        health = "degraded-unsupported";
+        return false;
+    }
+    health = "degraded-guard";
     const uint8_t *lookup = (const uint8_t *)unity.object_get_virtual_method;
     if (!Framework(lookup) || !Region(lookup, 4, VM_PROT_READ)) return false;
     uint32_t branch;
@@ -601,6 +611,7 @@ static void Hooks(Object *controller, double now) {
         attempts = 5;
     }
     installed = mask == (1 << HookCount) - 1;
+    if (installed) health = "ok";
     if (mask != previous) BPPDebugLog(@"dock", [NSString stringWithFormat:@"hooks=%d", mask]);
     previous = mask;
 }

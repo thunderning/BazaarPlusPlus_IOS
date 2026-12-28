@@ -142,11 +142,15 @@ static NSString *Summary(NSDictionary *snapshot, NSDictionary *fields, NSString 
     NSMutableString *text = [NSMutableString stringWithFormat:@"utc=%@\nlocal=%@\nlogEnabled=%d\n",
         utc, local, [[snapshot objectForKey:@"enabled"] boolValue]];
     for (NSString *key in @[@"pluginVersion", @"BPP_BUILD_MARKER", @"CFBundleShortVersionString",
-                            @"CFBundleVersion", @"iOS", @"hw.machine"])
+                            @"CFBundleVersion", @"iOS", @"hw.machine",
+                            @"storeVersion", @"supportedMaxVersion", @"versionAdvice",
+                            @"hookReplay", @"hookRunMsg", @"hookTooltipDock", @"hookTooltipFade"])
         [text appendFormat:@"%@=%@\n", key, Label([fields objectForKey:key])];
     for (NSString *key in @[@"fpsMode", @"framePriority", @"previewAlways", @"previewFontPercent",
                             @"scalePercent", @"rankMode", @"bilingual", @"skillImpact",
-                            @"historyRuns", @"pending", @"sending", @"done", @"failed"]) {
+                            @"historyRuns", @"pending", @"sending", @"done", @"failed",
+                            @"prevSessionClean", @"prevMemWarnings", @"prevWebResets", @"prevPeakMB",
+                            @"memWarnings", @"webResets", @"footprintMB"]) {
         id number = [fields objectForKey:key];
         if ([number isKindOfClass:NSNumber.class]) [text appendFormat:@"%@=%lld\n", key, [number longLongValue]];
         else [text appendFormat:@"%@=unknown\n", key];
@@ -264,6 +268,12 @@ NSDictionary *BPPDiagnosticExport(NSString *cache, NSDictionary *snapshot, NSDic
 #import <UIKit/UIKit.h>
 #import "DisplayTuning.h"
 #import "History.h"
+#import "GameEncounters.h"
+#import "NativeReplay.h"
+#import "RunMessageHooks.h"
+#import "TooltipDock.h"
+#import "SessionHealth.h"
+#import "VersionCheck.h"
 #import "QoL.h"
 #include <sys/sysctl.h>
 
@@ -300,6 +310,12 @@ static NSDictionary *DiagnosticFields(NSDictionary *counts) {
         @"skillImpact":@(BPPRunSkillPreference(defaults))
     } mutableCopy];
     [fields addEntriesFromDictionary:counts];
+    [fields addEntriesFromDictionary:BPPVersionCheckDiagnosticFields()];
+    [fields addEntriesFromDictionary:BPPSessionHealthDiagnosticFields()];
+    fields[@"hookReplay"] = @(BPPNativeReplayHealthStatus());
+    fields[@"hookRunMsg"] = @(BPPRunMessageHooksHealthStatus());
+    fields[@"hookTooltipDock"] = @(BPPTooltipDockHealthStatus());
+    fields[@"hookTooltipFade"] = @(BPPTooltipFadeHealthStatus());
     return fields;
 }
 

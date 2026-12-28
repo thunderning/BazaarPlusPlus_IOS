@@ -113,13 +113,19 @@ int main(void) {
         assert([fm createDirectoryAtPath:cache withIntermediateDirectories:YES attributes:nil error:NULL]);
         NSDictionary *unsafe = @{@"pluginVersion":@"../accountId", @"BPP_BUILD_MARKER":@"Bearer",
             @"CFBundleVersion":@"https://x/?token=SECRET", @"hw.machine":@"playerName",
-            @"iOS":@"Authorization", @"fpsMode":@"SECRET", @"other":@"SECRET"};
+            @"iOS":@"Authorization", @"fpsMode":@"SECRET", @"other":@"SECRET",
+            @"storeVersion":@"1.2\nSECRET", @"supportedMaxVersion":@"player_name", @"versionAdvice":@"Bearer",
+            @"hookReplay":@"accessToken", @"hookRunMsg":@"account_id", @"hookTooltipDock":@"Authorization",
+            @"hookTooltipFade":@"../SECRET", @"memWarnings":@"SECRET", @"prevPeakMB":@"SECRET"};
         NSDictionary *result = BPPDiagnosticExport(cache, BPPDiagnosticSnapshot(cache, NO, YES), unsafe);
         NSDictionary *entries = Extract(cache, result);
         assert(entries.count == 1 && ![[result objectForKey:@"hasLogs"] boolValue]);
         assert([[result objectForKey:@"filename"] hasPrefix:@"BPPDiag-vunknown-"]);
         NSString *summary = Summary(entries);
         assert([summary containsString:@"logEnabled=0"] && [summary containsString:@"BPPDebug.log exists=0"]);
+        for (NSString *key in @[@"storeVersion", @"supportedMaxVersion", @"versionAdvice", @"hookReplay",
+                                @"hookRunMsg", @"hookTooltipDock", @"hookTooltipFade", @"memWarnings", @"prevPeakMB"])
+            assert([summary containsString:[key stringByAppendingString:@"=unknown\n"]]);
         for (NSString *word in @[@"accountid", @"bearer", @"token", @"authorization", @"playername", @"?", @"secret"])
             assert(![summary.lowercaseString containsString:word]);
         assert([[NSData data] writeToFile:log atomically:YES]);
@@ -138,7 +144,11 @@ int main(void) {
         NSDictionary *snapshot = BPPDiagnosticSnapshot(cache, YES, YES);
         assert([before writeToFile:log atomically:YES]); // snapshot survives subsequent writes
         NSDictionary *fields = @{@"pluginVersion":@"1.2.3", @"BPP_BUILD_MARKER":@"bpp-ios-ci",
-            @"hw.machine":@"iPhone15,2", @"historyRuns":@42, @"pending":@7};
+            @"hw.machine":@"iPhone15,2", @"historyRuns":@42, @"pending":@7,
+            @"storeVersion":@"1.0.16", @"supportedMaxVersion":@"1.0.15", @"versionAdvice":@"wait-plugin",
+            @"hookReplay":@"ok", @"hookRunMsg":@"degraded-unsupported", @"hookTooltipDock":@"pending",
+            @"hookTooltipFade":@"degraded-guard", @"prevSessionClean":@0, @"prevMemWarnings":@2,
+            @"prevWebResets":@1, @"prevPeakMB":@987, @"memWarnings":@3, @"webResets":@4, @"footprintMB":@654};
         result = BPPDiagnosticExport(cache, snapshot, fields);
         entries = Extract(cache, result);
         assert([[result objectForKey:@"filename"] hasPrefix:@"BPPDiag-v1.2.3-"]);
@@ -147,6 +157,10 @@ int main(void) {
         assert([[entries objectForKey:@"BPPDebug.log"] isEqual:[large subdataWithRange:NSMakeRange(7, 524288)]]);
         summary = Summary(entries);
         for (NSString *item in @[@"historyRuns=42", @"pending=7", @"hw.machine=iPhone15,2", @"BPP_BUILD_MARKER=bpp-ios-ci",
+                                @"storeVersion=1.0.16", @"supportedMaxVersion=1.0.15", @"versionAdvice=wait-plugin",
+                                @"hookReplay=ok", @"hookRunMsg=degraded-unsupported", @"hookTooltipDock=pending",
+                                @"hookTooltipFade=degraded-guard", @"prevSessionClean=0", @"prevMemWarnings=2",
+                                @"prevWebResets=1", @"prevPeakMB=987", @"memWarnings=3", @"webResets=4", @"footprintMB=654",
                                 @"bytes=524295 truncated=1", @"utc=", @"Z\nlocal="])
             assert([summary containsString:item]);
         NSString *sample = [NSProcessInfo.processInfo.environment objectForKey:@"BPP_DIAGNOSTIC_SAMPLE"];
