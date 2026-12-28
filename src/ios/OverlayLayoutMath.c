@@ -39,10 +39,13 @@ BPPCombatClockLayoutResult BPPComputeCombatClockLayout(BPPRect vaultNorm, BPPRec
     double left = clamp(preferred, area.x, right(area) - width);
     double plaqueBottom = fmin(bottom(vault) + 4, bottom(bounds) - 6);
     double top = fmax(area.y, fmin(vault.y + 2, plaqueBottom - 92));
-    double plaqueHeight = fmin(area.height, fmax(plaqueBottom - top, 78));
-    // Shift the plaque only if it would cross the safe bottom edge.
-    top = clamp(top, area.y, bottom(area) - plaqueHeight);
-    return (BPPCombatClockLayoutResult){true, {left, top, width, bottom(area) - top}, plaqueHeight};
+    double maxHeight = fmax(0.0, bottom(bounds) - 6 - area.y);
+    double plaqueHeight = fmin(maxHeight, fmax(plaqueBottom - top, 78));
+    // The plaque keeps a six-point margin while the hit area reaches the window bottom.
+    if (top + plaqueHeight > bottom(bounds) - 6)
+        top = fmax(area.y, bottom(bounds) - 6 - plaqueHeight);
+    double viewHeight = fmax(plaqueHeight, bottom(bounds) - top);
+    return (BPPCombatClockLayoutResult){true, {left, top, width, viewHeight}, plaqueHeight};
 }
 
 BPPShortcutsLayoutResult BPPComputeShortcutsLayout(BPPRect gearNorm, BPPRect bounds,

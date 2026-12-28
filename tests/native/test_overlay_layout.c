@@ -12,14 +12,30 @@ static void exact(BPPRect r, double x, double y, double w, double h) {
     assert(r.x == x && r.y == y && r.width == w && r.height == h);
 }
 
+static BPPCombatClockLayoutResult checkLegacyClock(BPPRect norm) {
+    BPPCombatClockLayoutResult clock = BPPComputeCombatClockLayout(norm, phone, safe);
+    double y = norm.y * phone.height;
+    double bottom = fmin(y + norm.height * phone.height + 4, phone.height - 6);
+    double top = fmax(safe.top, fmin(y + 2, bottom - 92));
+    double plaqueHeight = fmax(bottom - top, 78);
+    assert(clock.valid && clock.frame.y == top);
+    assert(clock.plaqueHeight == plaqueHeight);
+    assert(clock.frame.height == fmax(plaqueHeight, phone.height - top));
+    return clock;
+}
+
 static void baseline(void) {
-    BPPCombatClockLayoutResult clock = BPPComputeCombatClockLayout(vault, phone, safe);
-    assert(clock.valid && clock.plaqueHeight == 109.5);
-    exact(clock.frame, 762.25, 109.5, 110.75, 299.5);
+    BPPCombatClockLayoutResult clock = checkLegacyClock(vault);
+    assert(clock.plaqueHeight == 109.5);
+    exact(clock.frame, 762.25, 109.5, 110.75, 320.5);
     // Saved replay uses a synthetic vault at the upper right.
-    clock = BPPComputeCombatClockLayout((BPPRect){0.98, 0.02, 0.02, 0.22}, phone, safe);
-    exact(clock.frame, 777, 10.6, 96, 398.4);
+    clock = checkLegacyClock((BPPRect){0.98, 0.02, 0.02, 0.22});
+    exact(clock.frame, 777, 10.6, 96, 419.4);
     assert(fabs(clock.plaqueHeight - 96.6) < 1e-9);
+
+    clock = checkLegacyClock((BPPRect){0.75, 0.875, 0.0625, 0.125});
+    exact(clock.frame, 762.25, 332, 110.75, 98);
+    assert(clock.plaqueHeight == 92 && clock.frame.y + clock.plaqueHeight == 424);
 
     BPPShortcutsLayoutResult buttons = BPPComputeShortcutsLayout(gear, phone, safe, 44, true);
     assert(buttons.valid && buttons.showTenWin);
@@ -48,7 +64,11 @@ static void device(BPPRect bounds, BPPEdgeInsets insets, bool tiny) {
     BPPRect corner = {0.96, 0.96, 0.04, 0.04};
     BPPCombatClockLayoutResult clock = BPPComputeCombatClockLayout(corner, bounds, insets);
     assert(clock.valid && clock.plaqueHeight > 0 && clock.plaqueHeight <= clock.frame.height);
-    inside(clock.frame, bounds, insets);
+    BPPEdgeInsets clockInsets = insets;
+    clockInsets.bottom = 0;
+    inside(clock.frame, bounds, clockInsets);
+    assert(clock.frame.y + clock.plaqueHeight <= bounds.height - 6);
+    assert(clock.frame.y + clock.frame.height == bounds.height);
     BPPShortcutsLayoutResult buttons = BPPComputeShortcutsLayout(corner, bounds, insets, 44, true);
     assert(buttons.valid && !buttons.showTenWin);
     inside(buttons.catalog, bounds, insets);
