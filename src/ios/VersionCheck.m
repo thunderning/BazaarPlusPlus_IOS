@@ -67,11 +67,11 @@ static NSString *Message(NSString *version, BOOL wait) {
     NSString *format;
     if ([language hasPrefix:@"zh-hant"] || [language hasPrefix:@"zh-tw"] ||
         [language hasPrefix:@"zh-hk"] || [language hasPrefix:@"zh-mo"])
-        format = wait ? @"遊戲 %@ 尚未適配，請等外掛更新後再升級" : @"外掛已支援遊戲 %@，可前往 App Store 更新";
+        format = wait ? @"遊戲 %@ 尚未適配，請等外掛更新後再升級" : @"App Store 已發佈遊戲 %@，目前外掛已適配，建議更新脫殼包";
     else if ([language hasPrefix:@"zh"])
-        format = wait ? @"游戏 %@ 尚未适配，请等插件更新后再升级" : @"插件已支持游戏 %@，可前往 App Store 更新";
+        format = wait ? @"游戏 %@ 尚未适配，请等插件更新后再升级" : @"App Store 已发布游戏 %@，当前插件已适配，建议更新脱壳包";
     else
-        format = wait ? @"Wait for a plugin update before installing game %@." : @"Game %@ is supported. Update in the App Store.";
+        format = wait ? @"Wait for a plugin update before installing game %@." : @"Game %@ is out and supported; update your decrypted IPA.";
     return [NSString stringWithFormat:format, version];
 }
 
@@ -128,7 +128,7 @@ void BPPVersionCheckOnLobbyIdle(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification
-            object:nil queue:nil usingBlock:^(NSNotification *note) { BPPVersionCheckDismissBanner(); }];
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { BPPVersionCheckDismissBanner(); }];
     });
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     double success = [defaults doubleForKey:successKey], failure = [defaults doubleForKey:failureKey];

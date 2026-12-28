@@ -149,7 +149,7 @@ static NSString *Summary(NSDictionary *snapshot, NSDictionary *fields, NSString 
     for (NSString *key in @[@"fpsMode", @"framePriority", @"previewAlways", @"previewFontPercent",
                             @"scalePercent", @"rankMode", @"bilingual", @"skillImpact",
                             @"historyRuns", @"pending", @"sending", @"done", @"failed",
-                            @"prevSessionClean", @"prevMemWarnings", @"prevWebResets", @"prevPeakMB",
+                            @"prevSessionClean", @"prevInBackground", @"prevMemWarnings", @"prevWebResets", @"prevPeakMB",
                             @"memWarnings", @"webResets", @"footprintMB"]) {
         id number = [fields objectForKey:key];
         if ([number isKindOfClass:NSNumber.class]) [text appendFormat:@"%@=%lld\n", key, [number longLongValue]];

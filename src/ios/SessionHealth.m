@@ -18,6 +18,7 @@ NSUInteger BPPSessionHealthSampleFootprint(void) {
 }
 
 static NSString *const cleanKey = @"BPPSessionHealthClean";
+static NSString *const backgroundKey = @"BPPSessionHealthInBackground";
 static NSString *const warningsKey = @"BPPSessionHealthMemWarnings";
 static NSString *const resetsKey = @"BPPSessionHealthWebResets";
 static NSString *const peakKey = @"BPPSessionHealthPeakMB";
@@ -29,6 +30,7 @@ static NSString *const peakKey = @"BPPSessionHealthPeakMB";
         // A fresh install has no evidence of an interrupted session.
         BOOL clean = ![defaults objectForKey:cleanKey] || [defaults boolForKey:cleanKey];
         _previous = [@{@"prevSessionClean":@(clean),
+                       @"prevInBackground":@([defaults boolForKey:backgroundKey]),
                        @"prevMemWarnings":@([defaults integerForKey:warningsKey]),
                        @"prevWebResets":@([defaults integerForKey:resetsKey]),
                        @"prevPeakMB":@([defaults integerForKey:peakKey])} copy];
@@ -41,6 +43,7 @@ static NSString *const peakKey = @"BPPSessionHealthPeakMB";
     NSUInteger current = BPPSessionHealthSampleFootprint();
     _peak = MAX(_peak, current);
     [_defaults setBool:_clean forKey:cleanKey];
+    [_defaults setBool:_inBackground forKey:backgroundKey];
     [_defaults setInteger:_warnings forKey:warningsKey];
     [_defaults setInteger:_resets forKey:resetsKey];
     [_defaults setInteger:_peak forKey:peakKey];
@@ -49,6 +52,12 @@ static NSString *const peakKey = @"BPPSessionHealthPeakMB";
 - (void)setClean:(BOOL)clean {
     @synchronized (self) {
         _clean = clean;
+        [self persist];
+    }
+}
+- (void)setInBackground:(BOOL)inBackground {
+    @synchronized (self) {
+        _inBackground = inBackground;
         [self persist];
     }
 }
@@ -74,7 +83,9 @@ static NSString *const peakKey = @"BPPSessionHealthPeakMB";
 }
 #if TARGET_OS_IPHONE
 - (void)lifecycle:(NSNotification *)note {
-    [self setClean:![note.name isEqual:UIApplicationWillEnterForegroundNotification]];
+    if ([note.name isEqual:UIApplicationWillTerminateNotification]) [self setClean:YES];
+    else if ([note.name isEqual:UIApplicationDidEnterBackgroundNotification]) [self setInBackground:YES];
+    else if ([note.name isEqual:UIApplicationWillEnterForegroundNotification]) [self setInBackground:NO];
 }
 #endif
 @end
@@ -96,4 +107,4 @@ void BPPSessionHealthStart(void) {
 
 void BPPSessionHealthRecordMemoryWarning(void) { [session recordMemoryWarning]; }
 void BPPSessionHealthRecordWebProcessReset(void) { [session recordWebProcessReset]; }
-NSDictionary *BPPSessionHealthDiagnosticFields(void) { return [session diagnosticFields]; }
+NSDictionary *BPPSessionHealthDiagnosticFields(void) { return [session diagnosticFields] ?: @{}; }

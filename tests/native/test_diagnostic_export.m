@@ -116,7 +116,8 @@ int main(void) {
             @"iOS":@"Authorization", @"fpsMode":@"SECRET", @"other":@"SECRET",
             @"storeVersion":@"1.2\nSECRET", @"supportedMaxVersion":@"player_name", @"versionAdvice":@"Bearer",
             @"hookReplay":@"accessToken", @"hookRunMsg":@"account_id", @"hookTooltipDock":@"Authorization",
-            @"hookTooltipFade":@"../SECRET", @"memWarnings":@"SECRET", @"prevPeakMB":@"SECRET"};
+            @"hookTooltipFade":@"../SECRET", @"memWarnings":@"SECRET", @"prevPeakMB":@"SECRET",
+            @"prevInBackground":@"SECRET"};
         NSDictionary *result = BPPDiagnosticExport(cache, BPPDiagnosticSnapshot(cache, NO, YES), unsafe);
         NSDictionary *entries = Extract(cache, result);
         assert(entries.count == 1 && ![[result objectForKey:@"hasLogs"] boolValue]);
@@ -124,13 +125,23 @@ int main(void) {
         NSString *summary = Summary(entries);
         assert([summary containsString:@"logEnabled=0"] && [summary containsString:@"BPPDebug.log exists=0"]);
         for (NSString *key in @[@"storeVersion", @"supportedMaxVersion", @"versionAdvice", @"hookReplay",
-                                @"hookRunMsg", @"hookTooltipDock", @"hookTooltipFade", @"memWarnings", @"prevPeakMB"])
+                                @"hookRunMsg", @"hookTooltipDock", @"hookTooltipFade", @"memWarnings", @"prevPeakMB",
+                                @"prevInBackground"])
             assert([summary containsString:[key stringByAppendingString:@"=unknown\n"]]);
         for (NSString *word in @[@"accountid", @"bearer", @"token", @"authorization", @"playername", @"?", @"secret"])
             assert(![summary.lowercaseString containsString:word]);
         assert([[NSData data] writeToFile:log atomically:YES]);
         entries = Extract(cache, BPPDiagnosticExport(cache, BPPDiagnosticSnapshot(cache, NO, YES), @{}));
         assert(entries.count == 1 && [Summary(entries) containsString:@"BPPDebug.log exists=1 bytes=0 truncated=0"]);
+
+        // Foreground interruption, background interruption and explicit termination.
+        for (NSArray *flags in @[@[@0, @0], @[@0, @1], @[@1, @1]]) {
+            NSNumber *clean = [flags objectAtIndex:0], *background = [flags objectAtIndex:1];
+            NSDictionary *state = @{@"prevSessionClean":clean, @"prevInBackground":background};
+            NSString *text = Summary(Extract(cache, BPPDiagnosticExport(cache, BPPDiagnosticSnapshot(cache, NO, YES), state)));
+            NSString *expected = [NSString stringWithFormat:@"prevSessionClean=%@\nprevInBackground=%@\n", clean, background];
+            assert([text containsString:expected]);
+        }
 
         NSMutableData *large = [NSMutableData dataWithLength:512 * 1024 + 7];
         memset(large.mutableBytes, 'a', large.length);
@@ -147,7 +158,7 @@ int main(void) {
             @"hw.machine":@"iPhone15,2", @"historyRuns":@42, @"pending":@7,
             @"storeVersion":@"1.0.16", @"supportedMaxVersion":@"1.0.15", @"versionAdvice":@"wait-plugin",
             @"hookReplay":@"ok", @"hookRunMsg":@"degraded-unsupported", @"hookTooltipDock":@"pending",
-            @"hookTooltipFade":@"degraded-guard", @"prevSessionClean":@0, @"prevMemWarnings":@2,
+            @"hookTooltipFade":@"degraded-guard", @"prevSessionClean":@0, @"prevInBackground":@1, @"prevMemWarnings":@2,
             @"prevWebResets":@1, @"prevPeakMB":@987, @"memWarnings":@3, @"webResets":@4, @"footprintMB":@654};
         result = BPPDiagnosticExport(cache, snapshot, fields);
         entries = Extract(cache, result);
@@ -159,7 +170,7 @@ int main(void) {
         for (NSString *item in @[@"historyRuns=42", @"pending=7", @"hw.machine=iPhone15,2", @"BPP_BUILD_MARKER=bpp-ios-ci",
                                 @"storeVersion=1.0.16", @"supportedMaxVersion=1.0.15", @"versionAdvice=wait-plugin",
                                 @"hookReplay=ok", @"hookRunMsg=degraded-unsupported", @"hookTooltipDock=pending",
-                                @"hookTooltipFade=degraded-guard", @"prevSessionClean=0", @"prevMemWarnings=2",
+                                @"hookTooltipFade=degraded-guard", @"prevSessionClean=0", @"prevInBackground=1", @"prevMemWarnings=2",
                                 @"prevWebResets=1", @"prevPeakMB=987", @"memWarnings=3", @"webResets=4", @"footprintMB=654",
                                 @"bytes=524295 truncated=1", @"utc=", @"Z\nlocal="])
             assert([summary containsString:item]);

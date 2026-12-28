@@ -14,12 +14,13 @@
 }
 @end
 
-static void Check(BPPSessionHealth *session, int clean, int prevWarnings, int prevResets,
-                  int warnings, int resets) {
+static void Check(BPPSessionHealth *session, int clean, int background, int prevWarnings,
+                  int prevResets, int warnings, int resets) {
     NSDictionary *fields = [session diagnosticFields];
-    assert(fields.count == 7);
+    assert(fields.count == 8);
     for (id value in fields.allValues) assert([value isKindOfClass:NSNumber.class]);
     assert([[fields objectForKey:@"prevSessionClean"] intValue] == clean);
+    assert([[fields objectForKey:@"prevInBackground"] intValue] == background);
     assert([[fields objectForKey:@"prevMemWarnings"] intValue] == prevWarnings);
     assert([[fields objectForKey:@"prevWebResets"] intValue] == prevResets);
     assert([[fields objectForKey:@"memWarnings"] intValue] == warnings);
@@ -31,6 +32,7 @@ static void Check(BPPSessionHealth *session, int clean, int prevWarnings, int pr
 
 int main(void) {
     @autoreleasepool {
+        assert([BPPSessionHealthDiagnosticFields() isEqual:@{}]);
 #ifdef __APPLE__
         NSString *suite = NSUUID.UUID.UUIDString;
         NSUserDefaults *store = [[NSUserDefaults alloc] initWithSuiteName:suite];
@@ -38,23 +40,29 @@ int main(void) {
         NSUserDefaults *store = [MemoryDefaults new];
 #endif
         BPPSessionHealth *first = [[BPPSessionHealth alloc] initWithDefaults:store];
-        Check(first, 1, 0, 0, 0, 0);
+        Check(first, 1, 0, 0, 0, 0, 0);
         [first recordMemoryWarning];
         [first recordMemoryWarning];
         [first recordWebProcessReset];
-        Check(first, 1, 0, 0, 2, 1);
+        Check(first, 1, 0, 0, 0, 2, 1);
         // Simulate an abrupt foreground exit without lifecycle callbacks.
         [store setInteger:345 forKey:@"BPPSessionHealthPeakMB"];
         BPPSessionHealth *second = [[BPPSessionHealth alloc] initWithDefaults:store];
-        Check(second, 0, 2, 1, 0, 0);
+        Check(second, 0, 0, 2, 1, 0, 0);
         assert([[[second diagnosticFields] objectForKey:@"prevPeakMB"] intValue] == 345);
-        [second setClean:YES];
+        // A background reset must not turn an interrupted session into a clean exit.
+        [second setInBackground:YES];
         [second recordWebProcessReset];
         BPPSessionHealth *third = [[BPPSessionHealth alloc] initWithDefaults:store];
-        Check(third, 1, 0, 1, 0, 0);
-        [third setClean:YES];
-        [third setClean:NO];
-        Check([[BPPSessionHealth alloc] initWithDefaults:store], 0, 0, 0, 0, 0);
+        Check(third, 0, 1, 0, 1, 0, 0);
+        assert(![store boolForKey:@"BPPSessionHealthInBackground"]);
+        [third setInBackground:YES];
+        [third setInBackground:NO];
+        BPPSessionHealth *fourth = [[BPPSessionHealth alloc] initWithDefaults:store];
+        Check(fourth, 0, 0, 0, 0, 0, 0);
+        [fourth setInBackground:YES];
+        [fourth setClean:YES];
+        Check([[BPPSessionHealth alloc] initWithDefaults:store], 1, 1, 0, 0, 0, 0);
 #ifdef __APPLE__
         [store removePersistentDomainForName:suite];
 #endif
