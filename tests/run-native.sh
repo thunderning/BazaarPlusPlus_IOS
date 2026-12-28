@@ -1,18 +1,41 @@
 #!/usr/bin/env bash
-# Run GNUstep-based native fixtures on Linux with Clang.
+# Run Linux GNUstep fixtures by default, or the macOS CI suite with Xcode.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 output="$(mktemp -d)"
 trap 'rm -rf "$output"' EXIT
 
-read -r -a cc <<< "${CC:-clang}"
-read -r -a includes <<< "${CPPFLAGS:-}"
-read -r -a links <<< "${LDFLAGS:-}"
-read -r -a objc <<< "${BPP_OBJC_FLAGS:-$(gnustep-config --objc-flags)}"
-read -r -a foundation <<< "${BPP_OBJC_LIBS:-$(gnustep-config --base-libs)}"
+if [[ $# == 1 && $1 == --macos-ci ]]; then
+    macos=true
+    cc=(xcrun --sdk macosx clang)
+    includes=(-D_DARWIN_C_SOURCE)
+    objc=(-fobjc-arc)
+    foundation=(-framework Foundation)
+    links=(-O2)
+    screenshot=(-fblocks -framework ImageIO -framework CoreGraphics)
+    uploader=(-DBPP_UPLOAD_TEST -fblocks)
+elif [[ $# == 0 ]]; then
+    macos=false
+    read -r -a cc <<< "${CC:-clang}"
+    read -r -a includes <<< "${CPPFLAGS:-}"
+    read -r -a links <<< "${LDFLAGS:-}"
+    read -r -a objc <<< "${BPP_OBJC_FLAGS:-$(gnustep-config --objc-flags)}"
+    read -r -a foundation <<< "${BPP_OBJC_LIBS:-$(gnustep-config --base-libs)}"
 
-# Clang may not discover GCC's Objective-C runtime headers on Ubuntu.
-if command -v gcc >/dev/null; then includes+=("-I$(gcc -print-file-name=include)"); fi
+    # Clang may not discover GCC's Objective-C runtime headers on Ubuntu.
+    if command -v gcc >/dev/null; then includes+=("-I$(gcc -print-file-name=include)"); fi
+
+    objc+=(-include tests/native/replay_compat.h)
+    foundation+=(-ldl -lsqlite3 -lcrypto -lm)
+    screenshot=()
+    # GNUstep includes objc/blocks_runtime.h, packaged as Block.h on Debian.
+    mkdir -p "$output/objc"
+    printf '#include <Block.h>\n' > "$output/objc/blocks_runtime.h"
+    uploader=(-fblocks -I"$output" -lBlocksRuntime)
+else
+    echo "Usage: $0 [--macos-ci]" >&2
+    exit 2
+fi
 
 run_c() {
     local name="$1"; shift
@@ -25,12 +48,13 @@ run_c() {
 run_objc() {
     local name="$1"; shift
     "${cc[@]}" "${includes[@]}" "${objc[@]}" -Isrc/ios -fexceptions -fobjc-exceptions \
-        -include tests/native/replay_compat.h "tests/native/test_$name.m" "$@" \
-        "${links[@]}" "${foundation[@]}" -ldl -lsqlite3 -lcrypto -lm -o "$output/$name"
+        "tests/native/test_$name.m" "$@" \
+        "${links[@]}" "${foundation[@]}" -o "$output/$name"
     "$output/$name"
     printf '%s passed\n' "$name"
 }
 
+run_c overlay_layout src/ios/OverlayLayoutMath.c -lm
 run_c version_check src/ios/VersionCheckMath.c
 run_objc session_health src/ios/SessionHealth.m
 run_c rank_display src/ios/RankDisplayMath.c
@@ -54,17 +78,19 @@ run_c runtime_and_frame src/ios/UnityRuntimeCache.c src/ios/GameFrameSchedule.c
 run_c power_governor src/ios/PowerGovernorMath.c
 run_c tooltip_dock src/ios/TooltipDockMath.c -lm
 run_c tooltip_presentation
+run_c native_replay_gate src/ios/NativeReplayGate.c
+if $macos; then export BPP_BUNDLE_SAMPLE="$output/native.bundle"; fi
+run_objc bundle_v6 src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -lz
+if $macos; then python3 -B tests/test_bundle_v6_interop.py; fi
+run_objc end_of_run_screenshot src/ios/EndOfRunScreenshot.m src/ios/BundleV6.m src/ios/BundleV6MsgPack.c -lz "${screenshot[@]}"
+run_objc bundle_uploader src/ios/BundleUploader.m src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -lz "${uploader[@]}"
+if $macos; then exit 0; fi
+
+# Apple platforms do not support process-global sqlite3_auto_extension used by history_no_json.h.
 run_c history src/ios/HistoryState.c src/ios/HistoryStore.c -lsqlite3 -lm
 run_c native_replay src/ios/NativeReplayStore.c -lz -lcrypto
-run_c native_replay_gate src/ios/NativeReplayGate.c
 run_objc history_archive src/ios/HistoryArchive.m src/ios/HistoryStore.c
 run_objc history_services src/ios/HistoryServices.m src/ios/HistoryArchive.m src/ios/HistoryStore.c
-run_objc bundle_v6 src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -lz
-run_objc end_of_run_screenshot src/ios/EndOfRunScreenshot.m src/ios/BundleV6.m src/ios/BundleV6MsgPack.c -lz
-# GNUstep includes objc/blocks_runtime.h, packaged as Block.h on Debian.
-mkdir -p "$output/objc"
-printf '#include <Block.h>\n' > "$output/objc/blocks_runtime.h"
-run_objc bundle_uploader -fblocks -I"$output" src/ios/BundleUploader.m src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -lz -lBlocksRuntime
 run_objc history_values src/ios/HistoryValues.m
 run_objc history_probe src/ios/HistoryProbe.m
 run_objc native_replay_cleanup src/ios/NativeReplayCleanup.m src/ios/HistoryStore.c

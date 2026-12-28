@@ -1,4 +1,5 @@
 #import "CombatClockView.h"
+#import "OverlayLayoutMath.h"
 #import <math.h>
 
 @implementation CombatClockView {
@@ -194,7 +195,6 @@
 - (void)layoutForVaultNormRect:(CGRect)vaultNorm
                       inBounds:(CGRect)bounds
                       safeArea:(UIEdgeInsets)safe {
-    if (CGRectIsEmpty(vaultNorm) || CGRectIsEmpty(bounds)) return;
     if (CGRectEqualToRect(_lastVaultNorm, vaultNorm) &&
         CGRectEqualToRect(_lastBounds, bounds) &&
         UIEdgeInsetsEqualToEdgeInsets(_lastSafe, safe)) {
@@ -204,26 +204,22 @@
     _lastBounds = bounds;
     _lastSafe = safe;
 
+    BPPCombatClockLayoutResult layout = BPPComputeCombatClockLayout(
+        (BPPRect){vaultNorm.origin.x, vaultNorm.origin.y, vaultNorm.size.width, vaultNorm.size.height},
+        (BPPRect){bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height},
+        (BPPEdgeInsets){safe.top, safe.left, safe.bottom, safe.right});
+    // Keep room for the 18pt icon plus padding in the lower 42% of the plaque.
+    BOOL fits = layout.valid && layout.frame.width >= 44 && layout.plaqueHeight >= 52;
+    _plaque.hidden = _speedButton.hidden = _pauseButton.hidden = !fits;
+    if (!fits) {
+        self.frame = CGRectZero;
+        return;
+    }
     const CGFloat padding = 4.0;
-    const CGFloat gap = 5.0;
-
-    CGRect vault = CGRectMake(
-        vaultNorm.origin.x * bounds.size.width,
-        vaultNorm.origin.y * bounds.size.height,
-        vaultNorm.size.width * bounds.size.width,
-        vaultNorm.size.height * bounds.size.height
-    );
-    CGRect safeRect = UIEdgeInsetsInsetRect(bounds, safe);
-    CGFloat availWidth = CGRectGetMaxX(safeRect) - (CGRectGetMaxX(vault) + gap);
-    CGFloat width = MIN(116.0, MAX(96.0, availWidth));
-    CGFloat left = MIN(MAX(CGRectGetMaxX(vault) + gap, CGRectGetMinX(safeRect)),
-        CGRectGetMaxX(safeRect) - width);
-    CGFloat plaqueBottom = MIN(CGRectGetMaxY(vault) + 4.0, CGRectGetMaxY(bounds) - 6.0);
-    CGFloat plaqueTop = MAX(CGRectGetMinY(safeRect), MIN(CGRectGetMinY(vault) + 2.0, plaqueBottom - 92.0));
-    CGFloat plaqueHeight = MAX(plaqueBottom - plaqueTop, 78.0);
-    CGFloat viewHeight = MAX(plaqueHeight, CGRectGetMaxY(bounds) - plaqueTop);
-
-    self.frame = CGRectMake(left, plaqueTop, width, viewHeight);
+    CGFloat width = layout.frame.width;
+    CGFloat viewHeight = layout.frame.height;
+    CGFloat plaqueHeight = layout.plaqueHeight;
+    self.frame = CGRectMake(layout.frame.x, layout.frame.y, width, viewHeight);
     _plaque.frame = CGRectMake(0.0, 0.0, width, plaqueHeight);
 
     CGFloat innerLeft = padding;
@@ -239,7 +235,7 @@
     _vDivider.frame = CGRectMake(width * 0.5 - 0.25, controlsTop + padding, 0.5,
         MAX(controlsHeight - 2.0 * padding, 1.0));
 
-    CGFloat hitHeight = MAX(viewHeight - controlsTop, 44.0);
+    CGFloat hitHeight = viewHeight - controlsTop;
     _speedButton.frame = CGRectMake(0.0, controlsTop, width * 0.5, hitHeight);
     _pauseButton.frame = CGRectMake(width * 0.5, controlsTop, width * 0.5, hitHeight);
 

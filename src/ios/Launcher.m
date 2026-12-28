@@ -1,4 +1,5 @@
 #import "CombatClockView.h"
+#import "OverlayLayoutMath.h"
 #import "DisplayTuning.h"
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import "NativeReplayOverlay.h"
@@ -14,6 +15,18 @@
 #import <math.h>
 #import <os/log.h>
 #import <os/proc.h>
+
+static BPPRect LayoutRect(CGRect rect) {
+    return (BPPRect){rect.origin.x, rect.origin.y, rect.size.width, rect.size.height};
+}
+
+static BPPEdgeInsets LayoutInsets(UIEdgeInsets safe) {
+    return (BPPEdgeInsets){safe.top, safe.left, safe.bottom, safe.right};
+}
+
+static CGRect ViewRect(BPPRect rect) {
+    return CGRectMake(rect.x, rect.y, rect.width, rect.height);
+}
 
 static const CGFloat CatalogShortcutTarget = 44;
 static const CGFloat CatalogShortcutArtwork = 32;
@@ -327,15 +340,10 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     self.historyEntry.hidden = YES;
     if (!self.window || CGRectIsEmpty(self.fightRect) || self.itemTooltipVisible ||
         [CoreWebHost sharedHost].isAnyPanelVisible) return;
-    CGRect bounds = self.window.bounds;
-    CGRect safe = UIEdgeInsetsInsetRect(bounds, self.window.safeAreaInsets);
-    CGRect resume = CGRectApplyAffineTransform(self.fightRect,
-        CGAffineTransformMakeScale(bounds.size.width, bounds.size.height));
-    // Leave the native menu column untouched, including its original hit targets.
-    CGRect frame = CGRectMake(CGRectGetMaxX(resume) + 12, CGRectGetMidY(resume) - 22, 94, 44);
-    if (!CGRectContainsRect(safe, frame)) frame.origin.x = CGRectGetMinX(resume) - 106;
-    if (!CGRectContainsRect(safe, frame)) return;
-    self.historyEntry.frame = frame;
+    BPPFightHistoryLayoutResult layout = BPPComputeFightHistoryLayout(
+        LayoutRect(self.fightRect), LayoutRect(self.window.bounds), LayoutInsets(self.window.safeAreaInsets));
+    if (!layout.visible) return;
+    self.historyEntry.frame = ViewRect(layout.frame);
     self.historyEntry.hidden = NO;
     [self.window bringSubviewToFront:self.historyEntry];
 }
@@ -347,32 +355,20 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 - (void)updateShortcuts {
     [self updateFightHistory];
     BOOL panelOpen = [CoreWebHost sharedHost].isAnyPanelVisible;
-    BOOL showCatalog = self.window && self.hudVisible && !self.itemTooltipVisible &&
+    BOOL eligible = self.window && self.hudVisible && !self.itemTooltipVisible &&
         !panelOpen && !CGRectIsEmpty(self.gearNormRect);
 
     [UIView performWithoutAnimation:^{
-        BOOL showTenWin = showCatalog && self.hudInRun;
-        if (showCatalog) {
-            CGRect bounds = self.window.bounds;
-            CGRect gear = CGRectMake(
-                self.gearNormRect.origin.x * bounds.size.width,
-                self.gearNormRect.origin.y * bounds.size.height,
-                self.gearNormRect.size.width * bounds.size.width,
-                self.gearNormRect.size.height * bounds.size.height);
-            CGRect safe = UIEdgeInsetsInsetRect(bounds, self.window.safeAreaInsets);
-            CGFloat target = MAX(CatalogShortcutTarget, MAX(gear.size.width, gear.size.height));
-            CGFloat gap = 4.0;
-            CGFloat catX = MIN(MAX(CGRectGetMidX(gear) - target * 0.5, CGRectGetMinX(safe)),
-                CGRectGetMaxX(safe) - target);
-            CGFloat catY = MAX(CGRectGetMinY(safe), CGRectGetMaxY(gear) + gap);
-            CGRect catFrame = CGRectMake(catX, catY, target, target);
-            CGFloat twX = CGRectGetMinX(catFrame);
-            CGFloat twY = CGRectGetMaxY(catFrame) + gap;
-            CGRect twFrame = CGRectMake(twX, twY, target, target);
-            self.entry.frame = catFrame;
-            showTenWin = showTenWin && CGRectContainsRect(safe, twFrame);
-            if (showTenWin) self.tenWinEntry.frame = twFrame;
+        BPPShortcutsLayoutResult layout = {0};
+        if (eligible) {
+            layout = BPPComputeShortcutsLayout(LayoutRect(self.gearNormRect),
+                LayoutRect(self.window.bounds), LayoutInsets(self.window.safeAreaInsets),
+                CatalogShortcutTarget, self.hudInRun);
         }
+        BOOL showCatalog = layout.valid;
+        BOOL showTenWin = layout.showTenWin;
+        if (showCatalog) self.entry.frame = ViewRect(layout.catalog);
+        if (showTenWin) self.tenWinEntry.frame = ViewRect(layout.tenWin);
         self.entry.hidden = !showCatalog;
         self.tenWinEntry.hidden = !showTenWin;
         if (showCatalog && !panelOpen) {
