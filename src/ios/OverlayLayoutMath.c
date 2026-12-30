@@ -73,3 +73,28 @@ BPPFightHistoryLayoutResult BPPComputeFightHistoryLayout(BPPRect fightNorm, BPPR
     if (!contains(area, frame)) return (BPPFightHistoryLayoutResult){0};
     return (BPPFightHistoryLayoutResult){true, frame};
 }
+
+BPPLatencyLayout BPPComputeLatencyLayout(BPPRect gearNorm, BPPRect clockNorm, bool inRun,
+    BPPRect bounds, BPPEdgeInsets safe, BPPShortcutsLayoutResult shortcuts) {
+    BPPRect gear, area, clock, unused;
+    if (!geometry(gearNorm, bounds, safe, &gear, &area) || area.width < 160 || area.height < 136)
+        return (BPPLatencyLayout){0};
+    double edge = gear.x, center = gear.y + gear.height / 2;
+    if (inRun && geometry(clockNorm, bounds, safe, &clock, &unused) && clock.x < edge &&
+        fabs(clock.y + clock.height / 2 - center) <= gear.height) {
+        edge = clock.x;
+        center = clock.y + clock.height / 2;
+    }
+    // The visible bars occupy the left 24 points of a 32-point target.
+    BPPRect hit = {fmin(edge, right(area)) - 32, clamp(center - 16, area.y, bottom(area) - 32), 32, 32};
+    if (shortcuts.valid && bottom(hit) > shortcuts.catalog.y && hit.y < bottom(shortcuts.catalog))
+        hit.x = fmin(hit.x, shortcuts.catalog.x - hit.width);
+    if (!contains(area, hit)) return (BPPLatencyLayout){0};
+    double width = fmin(216, area.width);
+    double anchor = shortcuts.valid ? fmin(right(hit) - 8, shortcuts.catalog.x - 4) : right(hit) - 8;
+    BPPRect card = {clamp(anchor - width, area.x, right(area) - width),
+                    fmin(bottom(hit) + 8, bottom(area) - 92), width, 92};
+    if (card.y < bottom(hit) || (shortcuts.valid && right(card) > shortcuts.catalog.x))
+        return (BPPLatencyLayout){0};
+    return (BPPLatencyLayout){true, hit, card};
+}

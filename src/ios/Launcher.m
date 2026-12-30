@@ -1,4 +1,6 @@
 #import "CombatClockView.h"
+#import "NetworkLatencyView.h"
+#import "QoL.h"
 #import "OverlayLayoutMath.h"
 #import "DisplayTuning.h"
 #import <UIKit/UIGestureRecognizerSubclass.h>
@@ -212,6 +214,10 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 @property(nonatomic) BOOL hudVisible;
 @property(nonatomic) BOOL hudInRun;
 @property(nonatomic) CGRect gearNormRect;
+@property(nonatomic) CGRect wallClockRect;
+@property(nonatomic) NSString *hudLanguage;
+@property(nonatomic) BPPNetworkLatencyView *latency;
+@property(nonatomic) BOOL resigning;
 @property(nonatomic) CombatClockView *combatClock;
 @property(nonatomic) BOOL clockVisible;
 @property(nonatomic) BOOL clockSavedReplay;
@@ -228,6 +234,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 - (void)install {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(keyWindowChanged:) name:UIWindowDidBecomeKeyNotification object:nil];
+    [center addObserver:self selector:@selector(resign:) name:UIApplicationWillResignActiveNotification object:nil];
+    [center addObserver:self selector:@selector(latencyChanged:) name:BPPNetworkLatencyKey object:nil];
     [center addObserver:self selector:@selector(activated:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [center addObserver:self selector:@selector(itemTooltipVisibilityChanged:) name:BPPItemTooltipVisibilityChanged object:nil];
     [center addObserver:self selector:@selector(shortcutHudChanged:) name:BPPShortcutHudChanged object:nil];
@@ -248,6 +256,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     NSDictionary *info = notification.userInfo;
     self.hudVisible = [info[@"visible"] boolValue];
     self.hudInRun = [info[@"inRun"] boolValue];
+    self.wallClockRect = [info[@"wallClock"] CGRectValue];
+    self.hudLanguage = info[@"language"];
     self.fightRect = [info[@"fightRect"] CGRectValue];
     NSValue *rectValue = info[@"gearRect"];
     self.gearNormRect = [rectValue isKindOfClass:NSValue.class] ? rectValue.CGRectValue : CGRectZero;
@@ -298,7 +308,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     if (index == NSNotFound) return NO;
     for (NSUInteger i = index + 1; i < subviews.count; i++) {
         UIView *above = subviews[i];
-        if (above != self.entry && above != self.tenWinEntry && above != self.historyEntry && above != self.combatClock && above != self.debugPerfHUD &&
+        if (above != self.latency && above != self.entry && above != self.tenWinEntry && above != self.historyEntry && above != self.combatClock && above != self.debugPerfHUD &&
             ![above isKindOfClass:NRReplayOverlay.class]) {
             return NO;
         }
@@ -365,6 +375,17 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
                 LayoutRect(self.window.bounds), LayoutInsets(self.window.safeAreaInsets),
                 CatalogShortcutTarget, self.hudInRun);
         }
+        BPPLatencyLayout latency = {0};
+        if (eligible && !self.resigning && UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+            BPPLatencyPreference(NSUserDefaults.standardUserDefaults)) {
+            latency = BPPComputeLatencyLayout(LayoutRect(self.gearNormRect), LayoutRect(self.wallClockRect),
+                self.hudInRun, LayoutRect(self.window.bounds), LayoutInsets(self.window.safeAreaInsets), layout);
+            if (latency.valid && !self.latency) {
+                self.latency = [BPPNetworkLatencyView new];
+                [self.window addSubview:self.latency];
+            }
+        }
+        [self.latency showLayout:latency language:self.hudLanguage];
         BOOL showCatalog = layout.valid;
         BOOL showTenWin = layout.showTenWin;
         if (showCatalog) self.entry.frame = ViewRect(layout.catalog);
@@ -388,7 +409,17 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     return window && window.windowLevel == UIWindowLevelNormal && window.rootViewController != nil;
 }
 
+- (void)latencyChanged:(NSNotification *)notification {
+    [self updateShortcuts];
+}
+
+- (void)resign:(NSNotification *)notification {
+    self.resigning = YES;
+    [self.latency showLayout:(BPPLatencyLayout){0} language:nil];
+}
+
 - (void)activated:(NSNotification *)notification {
+    self.resigning = NO;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         if (scene.activationState != UISceneActivationStateForegroundActive) continue;
@@ -465,6 +496,9 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
         return;
     }
     [[CoreWebHost sharedHost] attachWindow:window];
+    [self.latency showLayout:(BPPLatencyLayout){0} language:nil];
+    [self.latency removeFromSuperview];
+    self.latency = nil;
     [self.entry removeFromSuperview];
     [self.tenWinEntry removeFromSuperview];
     [self.historyEntry removeFromSuperview];

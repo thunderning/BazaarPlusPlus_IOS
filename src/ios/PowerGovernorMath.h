@@ -28,3 +28,11 @@ int BPPIntervalRequest(BPPIdleState *idle, bool due, int fps, int current);
 
 typedef struct { int original; bool held; } BPPSampleOverride;
 int BPPSampleRequest(BPPSampleOverride *saved, bool limited, int current, int minimum);
+
+typedef enum {
+    BPPUploadBuffer, BPPMipmapLimit, BPPShadows, BPPShadowDistance, BPPSSAO, BPPUpscaling
+} BPPQualityOption;
+typedef struct { double original, written; bool held; } BPPQualityOverride;
+// Commit the updated snapshot only if the corresponding write succeeds.
+double BPPQualityRequest(BPPQualityOverride *saved, BPPQualityOption option, double current,
+                         bool limited, bool priority, int scale, int linear);

@@ -1,4 +1,5 @@
 #import "DisplayTuning.h"
+#import "NetworkLatency.h"
 #import "AudioBankSupervisor.h"
 #import "NativeReplayGate.h"
 #import "TooltipDock.h"
@@ -237,7 +238,7 @@ static BOOL WorldToScreen2D(Object *camera, ClassInfo *vec3Type, float x, float 
     return YES;
 }
 
-static CGRect NormalizedScreenRect(Object *component) {
+static CGRect ProjectScreenRect(Object *component, BOOL textBounds) {
     if (!component) return CGRectZero;
     ClassInfo *rectType = FindClass("UnityEngine", "RectTransform");
     ClassInfo *compType = FindClass("UnityEngine", "Component");
@@ -318,6 +319,20 @@ static CGRect NormalizedScreenRect(Object *component) {
         return CGRectZero;
     }
 
+    if (textBounds) {
+        Object *bounds = Get(component, "get_textBounds"), *local = Get(rect, "get_rect");
+        ClassInfo *bt = FindClass("UnityEngine", "Bounds"), *rt = FindClass("UnityEngine", "Rect");
+        if (!UnityIsKind(bounds, bt) || !UnityIsKind(local, rt) ||
+            unity.class_value_size(bt, &align) != 24 || unity.class_value_size(rt, &align) != 16) return CGRectZero;
+        const float *b = unity.object_unbox(bounds), *r = unity.object_unbox(local);
+        if (!(r[2] > 0 && r[3] > 0 && b[3] > 0 && b[4] > 0)) return CGRectZero;
+        // TMP bounds are center/extents in the same local space as RectTransform.rect.
+        float sx = (trX - blX) / r[2], sy = (trY - blY) / r[3];
+        trX = blX + (b[0] + b[3] - r[0]) * sx;
+        trY = blY + (b[1] + b[4] - r[1]) * sy;
+        blX += (b[0] - b[3] - r[0]) * sx;
+        blY += (b[1] - b[4] - r[1]) * sy;
+    }
     CGFloat nx = blX / (CGFloat)w;
     CGFloat ny = ((CGFloat)h - trY) / (CGFloat)h;
     CGFloat nw = (trX - blX) / (CGFloat)w;
@@ -327,6 +342,28 @@ static CGRect NormalizedScreenRect(Object *component) {
     CGFloat cx = nx + nw * 0.5, cy = ny + nh * 0.5;
     if (cx < 0 || cx > 1 || cy < 0 || cy > 1) return CGRectZero;
     return CGRectMake(nx, ny, nw, nh);
+}
+
+static CGRect NormalizedScreenRect(Object *component) {
+    return ProjectScreenRect(component, NO);
+}
+
+static CGRect WallClockTextRect(void) {
+    ClassInfo *clock = FindClassIn2("", "TheBazaar", "RealWorldClockView");
+    ClassInfo *tmp = FindClass("TMPro", "TextMeshProUGUI");
+    if (!clock || !tmp) return CGRectZero;
+    for (NSValue *entry in FindAllObjects(clock)) {
+        Object *view = entry.pointerValue;
+        if (!UnityIsActiveInHierarchy(view) || !UnityUnboxBool(Get(view, "get_isActiveAndEnabled"))) continue;
+        for (NSValue *item in UnityComponentsInChildren(view, tmp)) {
+            Object *label = item.pointerValue;
+            if (!UnityUnboxBool(Get(label, "get_isActiveAndEnabled")) ||
+                !UnityManagedString(Get(label, "get_text")).length) continue;
+            CGRect text = ProjectScreenRect(label, YES);
+            if (!CGRectIsEmpty(text)) return text;
+        }
+    }
+    return CGRectZero;
 }
 
 @interface GameFrameCoordinator ()
@@ -354,6 +391,10 @@ static CGRect NormalizedScreenRect(Object *component) {
 @property(nonatomic) BOOL lastHudVisible;
 @property(nonatomic) BOOL lastHudInRun;
 @property(nonatomic) CGRect lastGearRect;
+@property(nonatomic) CGRect wallClock;
+@property(nonatomic) BOOL clockMiss;
+@property(nonatomic) double nextClock;
+@property(nonatomic) NSString *hudLanguage;
 @property(nonatomic) GameFrameSnapshot *snapshot;
 - (void)tickFromCanvas:(BOOL)fromCanvas;
 @end
@@ -675,6 +716,31 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         ? NormalizedScreenRect(anchor) : CGRectZero;
     BOOL visible = !CGRectIsEmpty(gearRect);
     BOOL inRun = visible && self.settingsInRun;
+    BOOL latencyChanged = NO;
+    if (visible && BPPLatencyVisible()) {
+        BPPLatencyHeartbeat();
+        if (snapshot.now >= self.nextClock || inRun != self.lastHudInRun) {
+            self.nextClock = snapshot.now + .5;
+            Object *prefs = UnityStaticProperty(FindClassIn2("", "TheBazaar", "PlayerPreferences"), "Data");
+            NSString *language = UnityManagedString(Get(prefs, "get_LanguageCode")) ?: @"";
+            latencyChanged = ![language isEqual:self.hudLanguage];
+            self.hudLanguage = language;
+            CGRect clock = inRun ? WallClockTextRect() : CGRectZero;
+            BOOL missed = inRun && CGRectIsEmpty(clock) && !CGRectIsEmpty(self.wallClock);
+            if ((!missed || self.clockMiss) && (CGRectIsEmpty(clock) != CGRectIsEmpty(self.wallClock) ||
+                fabs(CGRectGetMinX(clock) - CGRectGetMinX(self.wallClock)) > .002 ||
+                fabs(CGRectGetMidY(clock) - CGRectGetMidY(self.wallClock)) > .002)) {
+                self.wallClock = clock;
+                latencyChanged = YES;
+            }
+            self.clockMiss = missed;
+        }
+    } else if (self.nextClock) {
+        self.nextClock = 0;
+        self.clockMiss = NO;
+        self.wallClock = CGRectZero;
+        latencyChanged = YES;
+    }
 
     if (BPPDebugLogIsEnabled()) {
         BPPDebugLog(@"hud", [NSString stringWithFormat:
@@ -687,7 +753,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         fabs(gearRect.origin.y - self.lastGearRect.origin.y) > 0.002 ||
         fabs(gearRect.size.width - self.lastGearRect.size.width) > 0.002 ||
         fabs(gearRect.size.height - self.lastGearRect.size.height) > 0.002;
-    if (!self.hudPosted || visible != self.lastHudVisible || inRun != self.lastHudInRun || rectChanged) {
+    if (latencyChanged || !self.hudPosted || visible != self.lastHudVisible || inRun != self.lastHudInRun || rectChanged) {
         self.hudPosted = YES;
         self.lastHudVisible = visible;
         self.lastHudInRun = inRun;
@@ -697,6 +763,8 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
             @"visible": @(visible),
             @"inRun": @(inRun),
             @"fightRect": [NSValue valueWithCGRect:fightRect],
+            @"wallClock": [NSValue valueWithCGRect:self.wallClock],
+            @"language": self.hudLanguage ?: @"",
             @"gearRect": [NSValue valueWithCGRect:gearRect],
         };
         [NSNotificationCenter.defaultCenter postNotificationName:BPPShortcutHudChanged object:nil userInfo:info];

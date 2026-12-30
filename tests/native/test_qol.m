@@ -151,6 +151,11 @@ int main(void) {
         assert(BPPHandleFromNumber(@(handle)) == 0x0000000123456780ULL);
         assert(BPPHandleFromNumber(nil) == 0 && BPPHandleFromNumber(@0) == 0);
         NSUserDefaults *defaults = [QoLTestDefaults new];
+        assert(BPPLatencyPreference(defaults));
+        [defaults setBool:NO forKey:BPPNetworkLatencyKey];
+        assert(!BPPLatencyPreference(defaults));
+        [defaults setBool:YES forKey:BPPNetworkLatencyKey];
+        assert(BPPLatencyPreference(defaults));
         assert(BPPRankPreference(defaults) == 0 && ![defaults objectForKey:BPPRankDisplayMode]);
         assert(BPPDropdownGroupHeight(70, 5, 3) == 220);
         assert([[BPPChoiceOptions(4, @"zh-Hant") lastObject] isEqual:@"戰力爆表"]);

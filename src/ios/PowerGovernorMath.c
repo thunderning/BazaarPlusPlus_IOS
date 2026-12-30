@@ -43,3 +43,26 @@ int BPPSampleRequest(BPPSampleOverride *saved, bool limited, int current, int mi
     }
     return !limited && saved->held ? saved->original : current;
 }
+
+double BPPQualityRequest(BPPQualityOverride *saved, BPPQualityOption option, double current,
+                         bool limited, bool priority, int scale, int linear) {
+    bool active = option == BPPUpscaling ? scale < 100 : limited || priority;
+    if (!active) {
+        bool restore = saved->held && current == saved->written;
+        saved->held = false;
+        return restore ? saved->original : current;
+    }
+    double target = 0;
+    switch (option) {
+        case BPPUploadBuffer: target = current > 8 ? 8 : current; break;
+        case BPPMipmapLimit: target = current < 1 ? 1 : current; break;
+        case BPPUpscaling: target = linear; break;
+        case BPPShadows: case BPPShadowDistance: case BPPSSAO: break;
+    }
+    if (target != current) {
+        if (!saved->held) saved->original = current;
+        saved->held = true;
+        saved->written = target;
+    }
+    return target;
+}

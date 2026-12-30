@@ -1,7 +1,33 @@
 #include "PowerGovernorMath.h"
 #include <assert.h>
 
+static void test_quality(void) {
+    BPPQualityOverride state = {0};
+    assert(BPPQualityRequest(&state, BPPUpscaling, 0, true, true, 100, 1) == 0 && !state.held);
+    assert(BPPQualityRequest(&state, BPPUpscaling, 0, false, false, 50, 1) == 1 && state.held);
+    assert(BPPQualityRequest(&state, BPPUpscaling, 1, false, false, 80, 1) == 1);
+    assert(BPPQualityRequest(&state, BPPUpscaling, 1, true, true, 100, 1) == 0 && !state.held);
+    assert(BPPQualityRequest(&state, BPPUpscaling, 2, false, false, 67, 7) == 7);
+    assert(BPPQualityRequest(&state, BPPUpscaling, 7, false, false, 100, 7) == 2);
+    for (int i = 0; i < 3; i++) {
+        bool limited = i != 0, priority = i != 1;
+        assert(BPPQualityRequest(&state, BPPUploadBuffer, 4, limited, priority, 100, 0) == 4 && !state.held);
+        assert(BPPQualityRequest(&state, BPPMipmapLimit, 3, limited, priority, 100, 0) == 3 && !state.held);
+        assert(BPPQualityRequest(&state, BPPSSAO, 0, limited, priority, 100, 0) == 0 && !state.held);
+        double original[] = {32, 0, 2, 32.75, 1}, reduced[] = {8, 1, 0, 0, 0};
+        for (int j = BPPUploadBuffer; j <= BPPSSAO; j++) {
+            assert(BPPQualityRequest(&state, j, original[j], limited, priority, 100, 0) == reduced[j]);
+            assert(state.held && state.original == original[j]);
+            assert(BPPQualityRequest(&state, j, reduced[j], limited, priority, 100, 0) == reduced[j]);
+            assert(BPPQualityRequest(&state, j, reduced[j], false, false, 50, 0) == original[j] && !state.held);
+        }
+    }
+    assert(BPPQualityRequest(&state, BPPUploadBuffer, 16, true, false, 100, 0) == 8);
+    assert(BPPQualityRequest(&state, BPPUploadBuffer, 4, false, false, 100, 0) == 4 && !state.held);
+}
+
 int main(void) {
+    test_quality();
     assert(BPPRenderedFPS(100, 115, .5) == 30);
     assert(BPPRenderedFPS(100, 145, .75) == 60);
     assert(BPPRenderedFPS(100, 100, .5) == 0);

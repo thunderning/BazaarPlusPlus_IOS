@@ -1,6 +1,8 @@
 #include <math.h>
 #import <Foundation/Foundation.h>
 
+#define BPPNetworkLatencyKey @"BPPNetworkLatency"
+BOOL BPPLatencyPreference(NSUserDefaults *defaults);
 #define EnableRunSkillImpact @"EnableRunSkillImpact"
 BOOL BPPRunSkillPreference(NSUserDefaults *defaults);
 #define BPPNames @"BPPBilingualNames"
