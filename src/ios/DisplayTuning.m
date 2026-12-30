@@ -280,8 +280,18 @@ static void TuneProperty(BPPQualityOverride *saved, BPPQualityOption option, Obj
     *saved = next;
 }
 
+// A GC handle keeps the managed wrapper alive after Unity destroys its native object.
+static BOOL PipelineObjectAlive(Object *object) {
+    if (!object) return NO;
+    Object *ptr = UnityFieldObject(object, "m_CachedPtr") ?: Get(object, "GetCachedPtr");
+    if (UnityIsClass(ptr, "IntPtr")) return *(uintptr_t *)unity.object_unbox(ptr) != 0;
+    ClassInfo *base = FindClass("UnityEngine", "Object");
+    const MethodInfo *alive = Overload(base, "op_Implicit", 1, 0, base);
+    return TypedAccessor(alive, YES, FindClass("System", "Boolean"), NO) &&
+        UnityUnboxBool(Call(alive, NULL, (void *[]){object}, NULL));
+}
+
 static void TuneFeature(Object *feature, NSMutableDictionary<NSValue *, NSNumber *> *held, BOOL reduce) {
-    if (!feature) return;
     NSValue *key = [NSValue valueWithPointer:feature];
     GCHandle handle = BPPHandleFromNumber(held[key]);
     ClassInfo *cls = unity.object_get_class(feature), *boolean = FindClass("System", "Boolean");
@@ -317,19 +327,29 @@ static void TunePipeline(BOOL reduce, int scale) {
     if (!owner && !reduce && scale == 100) return;
     Object *asset = UnityStaticGetter(FindClass("UnityEngine.Rendering", "GraphicsSettings"),
                                       "get_currentRenderPipeline");
-    if (!UnityIsKind(asset, FindClass(urpNamespace, "UniversalRenderPipelineAsset"))) asset = NULL;
+    if (!UnityIsKind(asset, FindClass(urpNamespace, "UniversalRenderPipelineAsset")) ||
+        !PipelineObjectAlive(asset)) asset = NULL;
     Object *previous = owner ? unity.gchandle_get_target(owner) : NULL;
-    BOOL changed = previous != asset;
+    BOOL changed = previous != asset || (owner && !previous);
     NSUInteger count = features.count;
     if (changed || !reduce) {
         for (NSValue *key in features.allKeys) {
             GCHandle h = BPPHandleFromNumber(features[key]);
-            TuneFeature(unity.gchandle_get_target(h), features, NO);
+            Object *feature = h ? unity.gchandle_get_target(h) : NULL;
+            if (PipelineObjectAlive(feature)) {
+                TuneFeature(feature, features, NO);
+            } else {
+                if (h) unity.gchandle_free(h);
+                [features removeObjectForKey:key];
+            }
         }
     }
     ClassInfo *type = FindClass(urpNamespace, "UpscalingFilterSelection");
-    if (previous && filter.held && (changed || scale == 100))
-        TuneProperty(&filter, BPPUpscaling, previous, type, "get_upscalingFilter", "set_upscalingFilter", NO, 100, 0);
+    if (filter.held && (changed || scale == 100)) {
+        if (PipelineObjectAlive(previous))
+            TuneProperty(&filter, BPPUpscaling, previous, type, "get_upscalingFilter", "set_upscalingFilter", NO, 100, 0);
+        else filter.held = false;
+    }
     if (owner && (changed || (!reduce && scale == 100))) {
         if (features.count || filter.held) return;
         unity.gchandle_free(owner);
@@ -353,7 +373,8 @@ static void TunePipeline(BOOL reduce, int scale) {
             for (NSValue *row in UnityObjectsInList(UnityFieldObject(asset, "m_RendererDataList"), data)) {
                 Object *list = UnityFieldObject(row.pointerValue, "m_RendererFeatures");
                 for (NSValue *entry in UnityObjectsInList(list, base))
-                    if (UnityIsKind(entry.pointerValue, ssao)) TuneFeature(entry.pointerValue, features, YES);
+                    if (UnityIsKind(entry.pointerValue, ssao) && PipelineObjectAlive(entry.pointerValue))
+                        TuneFeature(entry.pointerValue, features, YES);
             }
         }
     }

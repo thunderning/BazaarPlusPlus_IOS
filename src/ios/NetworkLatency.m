@@ -4,12 +4,24 @@
 
 static __weak BPPNetworkLatency *activeProbe;
 
-@interface BPPNetworkLatency () <NSURLSessionTaskDelegate>
+@interface BPPNetworkLatency ()
 - (void)tick:(BOOL)pathChanged;
 @end
 
 BOOL BPPLatencyVisible(void) { return activeProbe != nil; }
 void BPPLatencyHeartbeat(void) { [activeProbe tick:NO]; }
+
+// NSURLSession retains its delegate until invalidation. Keep the probe out of that cycle.
+@interface BPPLatencyRedirectDelegate : NSObject <NSURLSessionTaskDelegate>
+@end
+
+@implementation BPPLatencyRedirectDelegate
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+        willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+        completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    completionHandler(nil);
+}
+@end
 
 @implementation BPPNetworkLatency {
     NSURLSession *_session;
@@ -20,10 +32,9 @@ void BPPLatencyHeartbeat(void) { [activeProbe tick:NO]; }
     BOOL _stale;
 }
 
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
-        willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
-        completionHandler:(void (^)(NSURLRequest *))completionHandler {
-    completionHandler(nil);
+- (void)dealloc {
+    if (_monitor) nw_path_monitor_cancel(_monitor);
+    [_session invalidateAndCancel];
 }
 
 - (void)setVisible:(BOOL)visible {
@@ -36,7 +47,7 @@ void BPPLatencyHeartbeat(void) { [activeProbe tick:NO]; }
         config.HTTPCookieStorage = nil;
         config.HTTPShouldSetCookies = NO;
         config.timeoutIntervalForRequest = config.timeoutIntervalForResource = 5;
-        _session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
+        _session = [NSURLSession sessionWithConfiguration:config delegate:[BPPLatencyRedirectDelegate new] delegateQueue:nil];
         _monitor = nw_path_monitor_create();
         nw_path_monitor_set_queue(_monitor, dispatch_get_main_queue());
         __weak typeof(self) weakSelf = self;

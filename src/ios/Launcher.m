@@ -440,8 +440,11 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
         UIWindow *delegateWindow = delegate.window;
         if ([self isGameWindow:delegateWindow]) {
             [self attach:delegateWindow];
+            return;
         }
     }
+    // attach: refreshes both new and existing windows. A scene may still be transitioning.
+    [self updateShortcuts];
 }
 
 - (void)keyWindowChanged:(NSNotification *)notification {
