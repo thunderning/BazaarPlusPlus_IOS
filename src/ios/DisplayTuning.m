@@ -251,19 +251,25 @@ static BOOL TypedAccessor(const MethodInfo *method, BOOL isStatic, ClassInfo *ty
 }
 
 // Only the scalar properties below use this path. Never pass an unverified enum layout to IL2CPP.
-static void TuneProperty(BPPQualityOverride *saved, BPPQualityOption option, Object *owner,
-                         ClassInfo *type, const char *getter, const char *setter,
-                         BOOL reduce, int scale, int linear) {
+static NSString *TuneProperty(BPPQualityOverride *saved, BPPQualityOption option, Object *owner,
+                              ClassInfo *type, const char *getter, const char *setter,
+                              BOOL reduce, int scale, int linear) {
     ClassInfo *cls = owner ? unity.object_get_class(owner) : FindClass("UnityEngine", "QualitySettings");
     uint32_t alignment;
-    if (!cls || !type || !unity.class_is_valuetype(type) || unity.class_value_size(type, &alignment) != 4) return;
+    if (!cls || !type) return @"miss-type";
+    if (!unity.class_is_valuetype(type) || unity.class_value_size(type, &alignment) != 4) return @"type-size";
     const MethodInfo *get = Method(cls, getter, 0), *set = Method(cls, setter, 1);
-    if (!TypedAccessor(get, !owner, type, NO) || !TypedAccessor(set, !owner, type, YES)) return;
+    if (!get) return @"miss-get";
+    if (!TypedAccessor(get, !owner, type, NO)) return @"type-get";
+    if (!owner && !unity.class_is_inited(cls) && Method(cls, ".cctor", 0)) return @"cold";
     Object *boxed = owner ? Get(owner, getter) : UnityStaticGetter(cls, getter);
-    if (!boxed || unity.object_get_class(boxed) != type) return;
+    if (!boxed) return @"read-failed";
+    if (unity.object_get_class(boxed) != type) return @"type-box";
     BOOL distance = option == BPPShadowDistance;
     double current = distance ? (double)*(float *)unity.object_unbox(boxed) : *(int32_t *)unity.object_unbox(boxed);
-    if (!isfinite(current) || current < 0) return;
+    if (!isfinite(current) || current < 0) return @"invalid";
+    if (!TypedAccessor(set, !owner, type, YES))
+        return BPPDebugLogIsEnabled() ? [NSString stringWithFormat:@"%g(%@)", current, set ? @"type-set" : @"miss-set"] : nil;
     BPPQualityOverride next = *saved;
     double wanted = BPPQualityRequest(&next, option, current, reduce, false, scale, linear);
     if (wanted != current) {
@@ -273,11 +279,20 @@ static void TuneProperty(BPPQualityOverride *saved, BPPQualityOption option, Obj
         BOOL ok = NO;
         if (owner) Call(set, owner, &arg, &ok);
         else ok = UnityStaticSetter1(cls, setter, arg);
-        if (!ok) return;
+        if (!ok) return BPPDebugLogIsEnabled() ? [NSString stringWithFormat:@"%g(write-failed)", current] : nil;
     }
     if (next.held != saved->held && BPPDebugLogIsEnabled())
         BPPDebugLog(@"display", [NSString stringWithFormat:@"%s held=%d", getter + 4, next.held]);
     *saved = next;
+    if (owner || !BPPDebugLogIsEnabled()) return nil;
+    // A successful invocation alone does not confirm that Unity kept the requested value.
+    if (wanted != current) {
+        Object *actual = UnityStaticGetter(cls, getter);
+        if (!actual || unity.object_get_class(actual) != type) return @"readback-failed";
+        current = distance ? (double)*(float *)unity.object_unbox(actual) : *(int32_t *)unity.object_unbox(actual);
+        if (current != wanted) return [NSString stringWithFormat:@"%g(wanted=%g)", current, wanted];
+    }
+    return next.held ? [NSString stringWithFormat:@"%g->%g(held)", next.original, current] : @(current).stringValue;
 }
 
 // A GC handle keeps the managed wrapper alive after Unity destroys its native object.
@@ -291,26 +306,27 @@ static BOOL PipelineObjectAlive(Object *object) {
         UnityUnboxBool(Call(alive, NULL, (void *[]){object}, NULL));
 }
 
-static void TuneFeature(Object *feature, NSMutableDictionary<NSValue *, NSNumber *> *held, BOOL reduce) {
+static NSString *TuneFeature(Object *feature, NSMutableDictionary<NSValue *, NSNumber *> *held, BOOL reduce) {
     NSValue *key = [NSValue valueWithPointer:feature];
     GCHandle handle = BPPHandleFromNumber(held[key]);
     ClassInfo *cls = unity.object_get_class(feature), *boolean = FindClass("System", "Boolean");
     const MethodInfo *get = Method(cls, "get_isActive", 0), *set = Method(cls, "SetActive", 1);
-    if (!TypedAccessor(get, NO, boolean, NO) || !TypedAccessor(set, NO, boolean, YES)) return;
+    if (!get || !set) return @"miss-accessor";
+    if (!TypedAccessor(get, NO, boolean, NO) || !TypedAccessor(set, NO, boolean, YES)) return @"type";
     Object *value = Get(feature, "get_isActive");
-    if (!UnityIsClass(value, "Boolean")) return;
+    if (!UnityIsClass(value, "Boolean")) return @"read-failed";
     bool current = UnityUnboxBool(value);
     // Only active features are acquired, so each saved handle represents an original true value.
     BPPQualityOverride saved = {.original = 1, .held = handle != 0};
     bool wanted = BPPQualityRequest(&saved, BPPSSAO, current, reduce, false, 100, 0);
     if (wanted != current) {
         GCHandle acquired = reduce && !handle ? unity.gchandle_new(feature, false) : 0;
-        if (reduce && !handle && !acquired) return;
+        if (reduce && !handle && !acquired) return @"handle-failed";
         BOOL ok = NO;
         Call(set, feature, (void *[]){&wanted}, &ok);
         if (!ok) {
             if (acquired) unity.gchandle_free(acquired);
-            return;
+            return @"write-failed";
         }
         if (acquired) held[key] = @(acquired);
     }
@@ -318,13 +334,15 @@ static void TuneFeature(Object *feature, NSMutableDictionary<NSValue *, NSNumber
         unity.gchandle_free(handle);
         [held removeObjectForKey:key];
     }
+    return nil;
 }
 
-static void TunePipeline(BOOL reduce, int scale) {
+static NSString *TunePipeline(BOOL reduce, int scale) {
     static GCHandle owner;
     static BPPQualityOverride filter;
     static NSMutableDictionary<NSValue *, NSNumber *> *features;
-    if (!owner && !reduce && scale == 100) return;
+    if (!owner && !reduce && scale == 100) return @"off";
+    NSString *status = reduce ? @"miss-asset" : @"off";
     Object *asset = UnityStaticGetter(FindClass("UnityEngine.Rendering", "GraphicsSettings"),
                                       "get_currentRenderPipeline");
     if (!UnityIsKind(asset, FindClass(urpNamespace, "UniversalRenderPipelineAsset")) ||
@@ -351,13 +369,13 @@ static void TunePipeline(BOOL reduce, int scale) {
         else filter.held = false;
     }
     if (owner && (changed || (!reduce && scale == 100))) {
-        if (features.count || filter.held) return;
+        if (features.count || filter.held) return @"restore-pending";
         unity.gchandle_free(owner);
         owner = 0;
     }
     if (asset && (reduce || scale < 100)) {
         if (!owner) owner = unity.gchandle_new(asset, false);
-        if (!owner) return;
+        if (!owner) return @"handle-failed";
         if (scale < 100 && type) {
             uint32_t alignment;
             Object *linear = unity.class_get_parent(type) == FindClass("System", "Enum") &&
@@ -366,36 +384,58 @@ static void TunePipeline(BOOL reduce, int scale) {
                 "set_upscalingFilter", NO, scale, *(int32_t *)unity.object_unbox(linear));
         }
         ClassInfo *ssao = reduce ? FindClass(urpNamespace, "ScreenSpaceAmbientOcclusion") : NULL;
+        if (reduce && !ssao) status = @"miss-type";
         if (ssao) {
             if (!features) features = [NSMutableDictionary dictionary];
             ClassInfo *data = FindClass(urpNamespace, "ScriptableRendererData");
             ClassInfo *base = FindClass(urpNamespace, "ScriptableRendererFeature");
-            for (NSValue *row in UnityObjectsInList(UnityFieldObject(asset, "m_RendererDataList"), data)) {
+            NSArray *renderers = UnityObjectsInList(UnityFieldObject(asset, "m_RendererDataList"), data);
+            NSUInteger found = 0;
+            status = renderers ? nil : @"miss-data";
+            for (NSValue *row in renderers) {
                 Object *list = UnityFieldObject(row.pointerValue, "m_RendererFeatures");
-                for (NSValue *entry in UnityObjectsInList(list, base))
-                    if (UnityIsKind(entry.pointerValue, ssao) && PipelineObjectAlive(entry.pointerValue))
-                        TuneFeature(entry.pointerValue, features, YES);
+                NSArray *entries = UnityObjectsInList(list, base);
+                if (!entries) status = @"miss-features";
+                for (NSValue *entry in entries) {
+                    if (!UnityIsKind(entry.pointerValue, ssao) || !PipelineObjectAlive(entry.pointerValue)) continue;
+                    found++;
+                    status = TuneFeature(entry.pointerValue, features, YES) ?: status;
+                }
             }
+            if (!status && BPPDebugLogIsEnabled())
+                status = [NSString stringWithFormat:@"%lu(found),%lu(held)", (unsigned long)found, (unsigned long)features.count];
         }
     }
     if (count != features.count && BPPDebugLogIsEnabled())
         BPPDebugLog(@"display", [NSString stringWithFormat:@"ssao held=%lu", (unsigned long)features.count]);
+    return status;
 }
 
 static void TuneQuality(BOOL reduce, int scale) {
     static BPPQualityOverride upload, mip, shadows, distance;
-    if (reduce || upload.held || mip.held || shadows.held || distance.held) {
+    static NSString *lastProbe;
+    BOOL probe = BPPDebugLogIsEnabled();
+    NSString *buffer = nil, *limit = nil, *shadow = nil, *dist = nil;
+    if (probe || reduce || upload.held || mip.held || shadows.held || distance.held) {
         ClassInfo *integer = FindClass("System", "Int32");
-        TuneProperty(&upload, BPPUploadBuffer, NULL, integer, "get_asyncUploadBufferSize",
-                     "set_asyncUploadBufferSize", reduce, scale, 0);
-        TuneProperty(&mip, BPPMipmapLimit, NULL, integer, "get_globalTextureMipmapLimit",
-                     "set_globalTextureMipmapLimit", reduce, scale, 0);
-        TuneProperty(&shadows, BPPShadows, NULL, FindClass("UnityEngine", "ShadowQuality"),
-                     "get_shadows", "set_shadows", reduce, scale, 0);
-        TuneProperty(&distance, BPPShadowDistance, NULL, FindClass("System", "Single"),
-                     "get_shadowDistance", "set_shadowDistance", reduce, scale, 0);
+        buffer = TuneProperty(&upload, BPPUploadBuffer, NULL, integer, "get_asyncUploadBufferSize",
+                              "set_asyncUploadBufferSize", reduce, scale, 0);
+        limit = TuneProperty(&mip, BPPMipmapLimit, NULL, integer, "get_globalTextureMipmapLimit",
+                             "set_globalTextureMipmapLimit", reduce, scale, 0);
+        shadow = TuneProperty(&shadows, BPPShadows, NULL, FindClass("UnityEngine", "ShadowQuality"),
+                              "get_shadows", "set_shadows", reduce, scale, 0);
+        dist = TuneProperty(&distance, BPPShadowDistance, NULL, FindClass("System", "Single"),
+                            "get_shadowDistance", "set_shadowDistance", reduce, scale, 0);
     }
-    TunePipeline(reduce, scale);
+    NSString *ssao = TunePipeline(reduce, scale);
+    if (!probe) { lastProbe = nil; return; }
+    NSString *line = [NSString stringWithFormat:
+        @"quality probe reduce=%d upload=%@ mip=%@ shadows=%@ shadowDist=%@ ssao=%@",
+        reduce, buffer, limit, shadow, dist, ssao];
+    if (![line isEqual:lastProbe]) {
+        BPPDebugLog(@"display", line);
+        lastProbe = line;
+    }
 }
 
 static double lastTouch;

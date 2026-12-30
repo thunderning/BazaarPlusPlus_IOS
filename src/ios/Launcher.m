@@ -215,6 +215,9 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 @property(nonatomic) BOOL hudInRun;
 @property(nonatomic) CGRect gearNormRect;
 @property(nonatomic) CGRect wallClockRect;
+@property(nonatomic) BPPClockState clockState;
+@property(nonatomic) CGFloat currencyLeftNorm;
+@property(nonatomic) NSString *lastLatencyLayout;
 @property(nonatomic) NSString *hudLanguage;
 @property(nonatomic) BPPNetworkLatencyView *latency;
 @property(nonatomic) BOOL resigning;
@@ -257,6 +260,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     self.hudVisible = [info[@"visible"] boolValue];
     self.hudInRun = [info[@"inRun"] boolValue];
     self.wallClockRect = [info[@"wallClock"] CGRectValue];
+    self.clockState = [info[@"clockState"] intValue];
+    self.currencyLeftNorm = [info[@"currencyLeftNorm"] doubleValue];
     self.hudLanguage = info[@"language"];
     self.fightRect = [info[@"fightRect"] CGRectValue];
     NSValue *rectValue = info[@"gearRect"];
@@ -378,8 +383,17 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
         BPPLatencyLayout latency = {0};
         if (eligible && !self.resigning && UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
             BPPLatencyPreference(NSUserDefaults.standardUserDefaults)) {
-            latency = BPPComputeLatencyLayout(LayoutRect(self.gearNormRect), LayoutRect(self.wallClockRect),
-                self.hudInRun, LayoutRect(self.window.bounds), LayoutInsets(self.window.safeAreaInsets), layout);
+            latency = BPPComputeLatencyLayout(LayoutRect(self.gearNormRect), self.hudInRun, self.clockState,
+                LayoutRect(self.wallClockRect), self.currencyLeftNorm, LayoutRect(self.window.bounds),
+                LayoutInsets(self.window.safeAreaInsets), layout);
+            if (BPPDebugLogIsEnabled()) {
+                NSString *line = [NSString stringWithFormat:
+                    @"layout inRun=%d clockState=%@ currency=%d x=%.1f y=%.1f valid=%d", self.hudInRun,
+                    self.clockState == BPPClockVisible ? @"visible" : self.clockState == BPPClockHidden ? @"hidden" : @"unknown",
+                    self.currencyLeftNorm > 0, latency.hit.x, latency.hit.y, latency.valid];
+                if (![line isEqual:self.lastLatencyLayout]) BPPDebugLog(@"latency", line);
+                self.lastLatencyLayout = line;
+            } else self.lastLatencyLayout = nil;
             if (latency.valid && !self.latency) {
                 self.latency = [BPPNetworkLatencyView new];
                 [self.window addSubview:self.latency];

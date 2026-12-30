@@ -1,5 +1,6 @@
 #import "DisplayTuning.h"
 #import "NetworkLatency.h"
+#import "OverlayLayoutMath.h"
 #import "AudioBankSupervisor.h"
 #import "NativeReplayGate.h"
 #import "TooltipDock.h"
@@ -38,7 +39,7 @@ NSString *EncounterRoleForAppState(Object *appState) {
     return nil;
 }
 
-static NSArray<NSValue *> *FindAllObjects(ClassInfo *type) {
+static NSArray<NSValue *> *FindObjectsIncludingInactive(ClassInfo *type, BOOL sceneOnly) {
     if (!type) return nil;
     ClassInfo *unityObj = FindClass("UnityEngine", "Object");
     ClassInfo *sysType = FindClass("System", "Type");
@@ -51,8 +52,10 @@ static NSArray<NSValue *> *FindAllObjects(ClassInfo *type) {
         int32_t sortMode = 0;
         void *args[] = {typeObj, &includeInactive, &sortMode};
         NSArray *res = UnityObjectsInList(Call(find, NULL, args, NULL), type);
-        if (res.count) return res;
+        if (sceneOnly || res.count) return res;
     }
+    // An inactive prefab in Resources is not evidence of a hidden scene clock.
+    if (sceneOnly) return nil;
     ClassInfo *resources = FindClass("UnityEngine", "Resources");
     find = resources ? Overload(resources, "FindObjectsOfTypeAll", 1, 0, sysType) : NULL;
     if (find && (unity.method_get_flags(find, NULL) & 0x10)) {
@@ -66,6 +69,10 @@ static NSArray<NSValue *> *FindAllObjects(ClassInfo *type) {
         return UnityObjectsInList(Call(find, NULL, args, NULL), type);
     }
     return nil;
+}
+
+static NSArray<NSValue *> *FindAllObjects(ClassInfo *type) {
+    return FindObjectsIncludingInactive(type, NO);
 }
 
 static Object *FindSceneObject(ClassInfo *type) {
@@ -348,22 +355,50 @@ static CGRect NormalizedScreenRect(Object *component) {
     return ProjectScreenRect(component, NO);
 }
 
-static CGRect WallClockTextRect(void) {
-    ClassInfo *clock = FindClassIn2("", "TheBazaar", "RealWorldClockView");
-    ClassInfo *tmp = FindClass("TMPro", "TextMeshProUGUI");
-    if (!clock || !tmp) return CGRectZero;
-    for (NSValue *entry in FindAllObjects(clock)) {
+static BPPClockState ReadWallClock(CGRect *rect) {
+    ClassInfo *clock = FindClassIn3("TheBazaar.UI.GamePlayScene", "TheBazaar", "", "RealWorldClockView");
+    ClassInfo *tmp = FindClass("TMPro", "TMP_Text") ?: FindClass("TMPro", "TextMeshProUGUI");
+    BOOL found = NO, unmeasured = NO;
+    for (NSValue *entry in FindObjectsIncludingInactive(clock, YES)) {
         Object *view = entry.pointerValue;
-        if (!UnityIsActiveInHierarchy(view) || !UnityUnboxBool(Get(view, "get_isActiveAndEnabled"))) continue;
-        for (NSValue *item in UnityComponentsInChildren(view, tmp)) {
+        found = YES;
+        if (!UnityIsActiveInHierarchy(view)) continue;
+        NSArray<NSValue *> *labels = UnityComponentsInChildren(view, tmp);
+        if (!labels.count) unmeasured = YES;
+        for (NSValue *item in labels) {
             Object *label = item.pointerValue;
-            if (!UnityUnboxBool(Get(label, "get_isActiveAndEnabled")) ||
-                !UnityManagedString(Get(label, "get_text")).length) continue;
+            Object *enabled = Get(label, "get_isActiveAndEnabled");
+            if (!UnityIsClass(enabled, "Boolean")) { unmeasured = YES; continue; }
+            if (!UnityUnboxBool(enabled)) continue;
+            NSString *value = UnityManagedString(Get(label, "get_text"));
+            if (![value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) continue;
             CGRect text = ProjectScreenRect(label, YES);
-            if (!CGRectIsEmpty(text)) return text;
+            if (!CGRectIsEmpty(text) && CGRectGetMinX(text) >= 0) {
+                *rect = text;
+                return BPPClockVisible;
+            }
+            unmeasured = YES;
         }
     }
-    return CGRectZero;
+    return found && !unmeasured ? BPPClockHidden : BPPClockUnknown;
+}
+
+static CGFloat MainMenuCurrencyLeft(void) {
+    ClassInfo *gem = FindClassIn3("TheBazaar.UI", "TheBazaar", "", "GemHUDViewComponent");
+    ClassInfo *graphic = FindClass("UnityEngine.UI", "Graphic");
+    CGFloat left = CGFLOAT_MAX;
+    for (NSValue *entry in FindAllObjects(gem)) {
+        Object *view = entry.pointerValue;
+        if (!UnityIsActiveInHierarchy(view)) continue;
+        CGRect rect = NormalizedScreenRect(view);
+        if (!CGRectIsEmpty(rect)) left = MIN(left, CGRectGetMinX(rect));
+        for (NSValue *item in UnityComponentsInChildren(view, graphic)) {
+            if (!UnityUnboxBool(Get(item.pointerValue, "get_isActiveAndEnabled"))) continue;
+            rect = NormalizedScreenRect(item.pointerValue);
+            if (!CGRectIsEmpty(rect)) left = MIN(left, CGRectGetMinX(rect));
+        }
+    }
+    return left > 0 && left <= 1 ? left : 0;
 }
 
 @interface GameFrameCoordinator ()
@@ -392,8 +427,10 @@ static CGRect WallClockTextRect(void) {
 @property(nonatomic) BOOL lastHudInRun;
 @property(nonatomic) CGRect lastGearRect;
 @property(nonatomic) CGRect wallClock;
-@property(nonatomic) BOOL clockMiss;
-@property(nonatomic) double nextClock;
+@property(nonatomic) BPPClockState clockState;
+@property(nonatomic) CGFloat currencyLeftNorm;
+@property(nonatomic) BOOL anchorMiss;
+@property(nonatomic) double nextLatencyAnchor;
 @property(nonatomic) NSString *hudLanguage;
 @property(nonatomic) GameFrameSnapshot *snapshot;
 - (void)tickFromCanvas:(BOOL)fromCanvas;
@@ -719,25 +756,34 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     BOOL latencyChanged = NO;
     if (visible && BPPLatencyVisible()) {
         BPPLatencyHeartbeat();
-        if (snapshot.now >= self.nextClock || inRun != self.lastHudInRun) {
-            self.nextClock = snapshot.now + .5;
+        if (snapshot.now >= self.nextLatencyAnchor || inRun != self.lastHudInRun) {
+            self.nextLatencyAnchor = snapshot.now + .5;
             Object *prefs = UnityStaticProperty(FindClassIn2("", "TheBazaar", "PlayerPreferences"), "Data");
             NSString *language = UnityManagedString(Get(prefs, "get_LanguageCode")) ?: @"";
             latencyChanged = ![language isEqual:self.hudLanguage];
             self.hudLanguage = language;
-            CGRect clock = inRun ? WallClockTextRect() : CGRectZero;
-            BOOL missed = inRun && CGRectIsEmpty(clock) && !CGRectIsEmpty(self.wallClock);
-            if ((!missed || self.clockMiss) && (CGRectIsEmpty(clock) != CGRectIsEmpty(self.wallClock) ||
+            CGRect clock = CGRectZero;
+            BPPClockState state = inRun ? ReadWallClock(&clock) : BPPClockUnknown;
+            CGFloat currency = inRun ? 0 : MainMenuCurrencyLeft();
+            BOOL missed = inRun == self.lastHudInRun && (inRun
+                ? state == BPPClockUnknown && self.clockState == BPPClockVisible
+                : !currency && self.currencyLeftNorm > 0);
+            if ((!missed || self.anchorMiss) && (state != self.clockState ||
+                fabs(currency - self.currencyLeftNorm) > .002 ||
                 fabs(CGRectGetMinX(clock) - CGRectGetMinX(self.wallClock)) > .002 ||
                 fabs(CGRectGetMidY(clock) - CGRectGetMidY(self.wallClock)) > .002)) {
+                self.clockState = state;
+                self.currencyLeftNorm = currency;
                 self.wallClock = clock;
                 latencyChanged = YES;
             }
-            self.clockMiss = missed;
+            self.anchorMiss = missed;
         }
-    } else if (self.nextClock) {
-        self.nextClock = 0;
-        self.clockMiss = NO;
+    } else if (self.nextLatencyAnchor) {
+        self.nextLatencyAnchor = 0;
+        self.anchorMiss = NO;
+        self.clockState = BPPClockUnknown;
+        self.currencyLeftNorm = 0;
         self.wallClock = CGRectZero;
         latencyChanged = YES;
     }
@@ -764,6 +810,8 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
             @"inRun": @(inRun),
             @"fightRect": [NSValue valueWithCGRect:fightRect],
             @"wallClock": [NSValue valueWithCGRect:self.wallClock],
+            @"clockState": @(self.clockState),
+            @"currencyLeftNorm": @(self.currencyLeftNorm),
             @"language": self.hudLanguage ?: @"",
             @"gearRect": [NSValue valueWithCGRect:gearRect],
         };

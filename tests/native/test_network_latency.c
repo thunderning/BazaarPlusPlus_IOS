@@ -30,6 +30,9 @@ static void test_edge(void) {
     assert(!strcmp(BPPEdgeCity("nrt", BPPSimplified), "东京"));
     assert(!strcmp(BPPEdgeCity("NRT", BPPTraditional), "東京"));
     assert(!strcmp(BPPEdgeCity("IST", BPPTraditional), "伊斯坦堡"));
+    assert(!strcmp(BPPEdgeCity("LAX", BPPSimplified), "\xe6\xb4\x9b\xe6\x9d\x89\xe7\x9f\xb6"));
+    assert(!strcmp(BPPEdgeCity("LAX", BPPTraditional), "\xe6\xb4\x9b\xe6\x9d\x89\xe7\xa3\xaf"));
+    assert(!strcmp(BPPEdgeCity("GRU", BPPEnglish), "S\xc3\xa3o Paulo"));
     assert(BPPParseCFRay("afe-zzz", code) && !strcmp(code, "ZZZ") && !BPPEdgeCity(code, BPPEnglish));
     assert(!BPPEdgeCity(NULL, BPPEnglish) && !BPPEdgeCity("SIN", (BPPLatencyLocale)-1));
 }
@@ -65,19 +68,35 @@ static void test_layout(void) {
     BPPRect bounds = {0, 0, 1000, 500}, gear = {.9, .02, .04, .08}, clock = {.82, .05, .06, .04};
     BPPEdgeInsets safe = {8, 40, 20, 50};
     BPPShortcutsLayoutResult shortcuts = BPPComputeShortcutsLayout(gear, bounds, safe, 44, true);
-    BPPLatencyLayout l = BPPComputeLatencyLayout(gear, clock, true, bounds, safe, shortcuts);
-    assert(l.valid && l.hit.x + 24 == 812 && l.hit.y + 16 == 35 && l.hit.width >= 32);
+    BPPLatencyLayout l = BPPComputeLatencyLayout(gear, true, BPPClockVisible, clock, 0, bounds, safe, shortcuts);
+    // The centered bars end 4pt inside the tap target.
+    assert(l.valid && l.hit.x + 28 == 812 && l.hit.y + 16 == 35 && l.hit.width == 32);
     assert(l.card.y >= l.hit.y + 32 && l.card.x >= safe.left && l.card.x + l.card.width <= shortcuts.catalog.x);
-    l = BPPComputeLatencyLayout(gear, (BPPRect){0}, true, bounds, safe, shortcuts);
-    assert(l.valid && l.hit.x + 24 == 892 && l.hit.y + 16 == 30);
-    assert(BPPComputeLatencyLayout(gear, clock, false, bounds, safe, shortcuts).hit.x == l.hit.x);
+    clock.y = .5;
+    l = BPPComputeLatencyLayout(gear, true, BPPClockVisible, clock, 0, bounds, safe, shortcuts);
+    assert(l.valid && l.hit.x + 28 == 812 && l.hit.y + 16 == 30);
+    l = BPPComputeLatencyLayout(gear, true, BPPClockHidden, clock, .7, bounds, safe, shortcuts);
+    assert(l.valid && l.hit.x + 28 == 892 && l.hit.y + 16 == 30);
+    l = BPPComputeLatencyLayout(gear, true, BPPClockUnknown, clock, .7, bounds, safe, shortcuts);
+    assert(l.valid && l.hit.x + 28 == 838);
     clock.x = NAN;
-    assert(BPPComputeLatencyLayout(gear, clock, true, bounds, safe, shortcuts).hit.x == l.hit.x);
+    assert(BPPComputeLatencyLayout(gear, true, BPPClockVisible, clock, 0, bounds, safe, shortcuts).hit.x == l.hit.x);
+    gear.width = .03;
+    l = BPPComputeLatencyLayout(gear, true, BPPClockUnknown, clock, 0, bounds, safe, shortcuts);
+    assert(l.valid && l.hit.x + 28 == 842);
+    gear.width = .04;
+    l = BPPComputeLatencyLayout(gear, false, BPPClockHidden, clock, .72, bounds, safe, shortcuts);
+    assert(l.valid && l.hit.x + 28 == 712 && l.hit.y + 16 == 30);
+    l = BPPComputeLatencyLayout(gear, false, BPPClockUnknown, clock, .92, bounds, safe, shortcuts);
+    assert(l.valid && l.hit.x + 28 == 892);
+    l = BPPComputeLatencyLayout(gear, false, BPPClockHidden, clock, 0, bounds, safe, shortcuts);
+    assert(l.valid && l.hit.x + 28 == 746);
+    assert(BPPComputeLatencyLayout(gear, false, BPPClockUnknown, clock, NAN, bounds, safe, shortcuts).hit.x == l.hit.x);
     safe.right = 180;
-    l = BPPComputeLatencyLayout(gear, clock, false, bounds, safe, shortcuts);
+    l = BPPComputeLatencyLayout(gear, false, BPPClockUnknown, clock, .89, bounds, safe, shortcuts);
     assert(l.valid && l.hit.x + 32 <= 820 && l.card.x + l.card.width <= 820);
     safe.left = 800;
-    assert(!BPPComputeLatencyLayout(gear, clock, false, bounds, safe, shortcuts).valid);
+    assert(!BPPComputeLatencyLayout(gear, false, BPPClockUnknown, clock, 0, bounds, safe, shortcuts).valid);
 }
 
 int main(void) {

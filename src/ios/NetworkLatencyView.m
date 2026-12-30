@@ -65,8 +65,9 @@
     _title.text = titles[sample.failure == BPPHttpError ? 5 : BPPLatencyClassify(sample)][_locale];
     _ping.text = sample.ms ? [NSString stringWithFormat:@"%d ms", sample.ms] : errors[sample.failure][_locale];
     const char *city = BPPEdgeCity(sample.pop, _locale);
-    NSString *node = city ? [NSString stringWithFormat:@"%s · %s", city, sample.pop] :
-        (sample.pop[0] ? [NSString stringWithUTF8String:sample.pop] : @"--");
+    NSString *name = city ? [NSString stringWithUTF8String:city] : nil;
+    NSString *pop = sample.pop[0] ? [NSString stringWithUTF8String:sample.pop] : @"--";
+    NSString *node = name ? [NSString stringWithFormat:@"%@ · %@", name, pop] : pop;
     _node.text = [@"Cloudflare   " stringByAppendingString:node];
     self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@, %@", _title.text, _ping.text, _node.text];
 }
@@ -75,9 +76,11 @@
     int bars = BPPLatencyBars(BPPLatencyClassify(_sample));
     UIColor *color = bars == 3 ? UIColor.systemGreenColor : bars == 2 ? UIColor.systemOrangeColor : UIColor.systemRedColor;
     CGContextSetShadowWithColor(UIGraphicsGetCurrentContext(), CGSizeMake(0, 1), 2, UIColor.blackColor.CGColor);
+    CGFloat left = CGRectGetMidX(self.bounds) - 12, bottom = CGRectGetMidY(self.bounds) + 9.5;
     for (int i = 0; i < 3; i++) {
         [(i < bars ? color : [UIColor colorWithWhite:1 alpha:.44]) setFill];
-        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(9 * i, 20 - 6 * i, 6, 7 + 6 * i)
+        CGFloat height = 7 + 6 * i;
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(left + 9 * i, bottom - height, 6, height)
                                     cornerRadius:1.5] fill];
     }
 }
