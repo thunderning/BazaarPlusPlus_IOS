@@ -1,6 +1,8 @@
 import json
 import plistlib
 import sys
+import subprocess
+from unittest.mock import patch
 import tempfile
 import tkinter as tk
 import unittest
@@ -17,9 +19,9 @@ import macho_inject  # noqa: E402
 from test_macho_inject import make_minimal_arm64_exe, verify_adhoc_signature  # noqa: E402
 
 
-def create_mock_ipa(ipa_path):
+def create_mock_ipa(ipa_path, *, plist=None):
     main_bin = make_minimal_arm64_exe(cryptid=0, with_rpath=True, with_code_sig=True)
-    app_plist = plistlib.dumps({
+    app_plist = plist if plist is not None else plistlib.dumps({
         "CFBundleIdentifier": "com.playthebazaar.TheBazaar",
         "CFBundleExecutable": "TheBazaar",
         "CFBundleShortVersionString": "1.0.10",
@@ -73,7 +75,9 @@ class InjectGuiTests(unittest.TestCase):
             self.assertEqual(fractions, sorted(fractions))
             self.assertEqual(fractions[-1], 1.0)
 
-            with ZipFile(out_ipa) as archive:
+            with ZipFile(out_ipa) as archive, ZipFile(stock_ipa) as stock:
+                key = "Payload/TheBazaar.app/Info.plist"
+                self.assertEqual(archive.read(key), stock.read(key))
                 names = set(archive.namelist())
                 self.assertIn("Payload/TheBazaar.app/Frameworks/BazaarPlusPlus.dylib", names)
                 self.assertIn("Payload/TheBazaar.app/BPPCatalog.bundle/host.html", names)
@@ -85,6 +89,36 @@ class InjectGuiTests(unittest.TestCase):
 
             record2 = inject_ipa.inject_ipa(stock_ipa, plugin_dir, out_ipa, overwrite=True)
             self.assertEqual(record2["path"], str(out_ipa.resolve()))
+
+    def test_game_mode_cli_and_integrity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stock, plugin, out = (Path(tmp) / name for name in ("input.ipa", "plugin", "out.ipa"))
+            create_mock_plugin_dir(plugin)
+            create_mock_ipa(stock)
+            subprocess.run([sys.executable, inject_ipa.__file__, stock, plugin, out, "--game-mode"],
+                           check=True, capture_output=True)
+            key = "Payload/TheBazaar.app/Info.plist"
+            with ZipFile(stock) as original, ZipFile(out) as updated:
+                expected = plistlib.loads(original.read(key))
+                expected.update(LSSupportsGameMode=True, LSApplicationCategoryType="public.app-category.games")
+                self.assertEqual(plistlib.loads(updated.read(key)), expected)
+                for name in original.namelist():
+                    if name != key and not name.endswith("/TheBazaar"):
+                        self.assertEqual(updated.read(name), original.read(name))
+
+            # Replace a payload before ZIP compression, so its own ZIP CRC remains valid.
+            previous = out.read_bytes()
+            write = ZipFile.writestr
+            def corrupt(archive, entry, data, **kwargs):
+                return write(archive, entry, b"changed" if entry.filename == key else data, **kwargs)
+            with patch.object(ZipFile, "writestr", corrupt), self.assertRaisesRegex(ValueError, "Game Mode"):
+                inject_ipa.inject_ipa(stock, plugin, out, game_mode=True, overwrite=True)
+            self.assertEqual(out.read_bytes(), previous)
+            for bad in (b"broken", plistlib.dumps([])):
+                create_mock_ipa(stock, plist=bad)
+                with self.assertRaises((plistlib.InvalidFileException, ValueError)):
+                    inject_ipa.inject_ipa(stock, plugin, out, game_mode=True, overwrite=True)
+                self.assertEqual(out.read_bytes(), previous)
 
     def test_gui_app_instantiation(self):
         with tempfile.TemporaryDirectory() as tmp:

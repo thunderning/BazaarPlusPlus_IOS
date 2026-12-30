@@ -1,5 +1,6 @@
 #import "CombatClockView.h"
 #import "NetworkLatencyView.h"
+#import "HapticsObserver.h"
 #import "QoL.h"
 #import "OverlayLayoutMath.h"
 #import "DisplayTuning.h"
@@ -366,6 +367,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 }
 
 - (void)openFightHistory {
+    BPPHapticsTap(HPConfirm);
     [[GameFrameCoordinator sharedCoordinator] requestFightHistory];
 }
 
@@ -431,11 +433,13 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 }
 
 - (void)resign:(NSNotification *)notification {
+    BPPHapticsActivate(NO);
     self.resigning = YES;
     [self.latency showLayout:(BPPLatencyLayout){0} language:nil];
 }
 
 - (void)activated:(NSNotification *)notification {
+    BPPHapticsActivate(YES);
     self.resigning = NO;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -538,8 +542,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     self.historyEntry.translatesAutoresizingMaskIntoConstraints = YES;
     self.combatClock = [CombatClockView new];
     self.combatClock.hidden = YES;
-    self.combatClock.onSpeedTap = ^{ BPPCombatStatusCycleSpeed(); };
-    self.combatClock.onPauseTap = ^{ BPPCombatStatusTogglePause(); };
+    self.combatClock.onSpeedTap = ^{ BPPHapticsTap(HPTick); BPPCombatStatusCycleSpeed(); };
+    self.combatClock.onPauseTap = ^{ BPPHapticsTap(HPConfirm); BPPCombatStatusTogglePause(); };
     self.debugPerfHUD = [BPPDebugPerfHUD new];
     self.debugPerfHUD.hidden = YES;
     [window addSubview:self.entry];
@@ -551,10 +555,12 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 }
 
 - (void)open {
+    BPPHapticsTap(HPConfirm);
     [[CoreWebHost sharedHost] openCatalog];
 }
 
 - (void)openTenWin {
+    BPPHapticsTap(HPConfirm);
     [[CoreWebHost sharedHost] openTenWinWithRun:ReadTenWinRun()];
 }
 @end

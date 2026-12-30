@@ -51,6 +51,10 @@ int BPPRankPreference(NSUserDefaults *defaults) {
 }
 #include <math.h>
 
+BOOL BPPHapticsPreference(NSUserDefaults *defaults) {
+    return ![defaults objectForKey:BPPHapticsKey] || [defaults boolForKey:BPPHapticsKey];
+}
+
 BOOL BPPLatencyPreference(NSUserDefaults *defaults) {
     return ![defaults objectForKey:BPPNetworkLatencyKey] || [defaults boolForKey:BPPNetworkLatencyKey];
 }

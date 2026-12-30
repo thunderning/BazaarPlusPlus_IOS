@@ -91,8 +91,14 @@ def default_output_path(stock_ipa, plugin_source):
     return stock_path.with_name(f"{stock_path.stem}-BPP-v{version}.ipa")
 
 
+def game_mode_plist(original, info):
+    updated = dict(info, LSSupportsGameMode=True, LSApplicationCategoryType="public.app-category.games")
+    fmt = plistlib.FMT_BINARY if original.startswith(b"bplist00") else plistlib.FMT_XML
+    return plistlib.dumps(updated, fmt=fmt, sort_keys=False)
+
+
 def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=False,
-               overwrite=False, progress=None):
+               overwrite=False, progress=None, *, game_mode=False):
     stock_ipa = Path(stock_ipa).resolve()
     if not stock_ipa.is_file():
         raise FileNotFoundError(stock_ipa)
@@ -133,7 +139,12 @@ def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=Fa
         with ZipFile(stock_ipa) as stock:
             names = stock.namelist()
             app_prefix = detect_app_prefix(names)
-            info = plistlib.loads(stock.read(app_prefix + "Info.plist"))
+            plist_path = app_prefix + "Info.plist"
+            original_plist = stock.read(plist_path)
+            info = plistlib.loads(original_plist)
+            if not isinstance(info, dict):
+                raise ValueError("Info.plist 根节点必须是字典")
+            rewritten = game_mode_plist(original_plist, info) if game_mode else None
             bundle_id = info.get("CFBundleIdentifier")
             if not allow_any_bundle_id and bundle_id != "com.playthebazaar.TheBazaar":
                 raise ValueError(f"不支持的 Bundle ID: {bundle_id!r}（预期 com.playthebazaar.TheBazaar）")
@@ -164,6 +175,10 @@ def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=Fa
                     rel = item.relative_to(bundle_dir).as_posix()
                     added_files[f"{app_prefix}{BUNDLE_DIR_NAME}/{rel}"] = item
 
+            replacements = {main_rel: patched_main}
+            if game_mode:
+                replacements[plist_path] = rewritten
+
             total_write_bytes = max(
                 sum(entry.file_size for entry in stock.infolist())
                 + sum(path.stat().st_size for path in added_files.values()),
@@ -180,8 +195,8 @@ def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=Fa
                     for original in stock.infolist():
                         entry = copy.copy(original)
                         entry._compresslevel = 1
-                        if entry.filename == main_rel:
-                            archive.writestr(entry, patched_main, compresslevel=1)
+                        if entry.filename in replacements:
+                            archive.writestr(entry, replacements[entry.filename], compresslevel=1)
                             written_bytes += original.file_size
                             report(0.08 + 0.64 * (written_bytes / total_write_bytes), "正在写入游戏资源与插件包...")
                         else:
@@ -206,6 +221,10 @@ def inject_ipa(stock_ipa, plugin_source, output_ipa=None, allow_any_bundle_id=Fa
                     report(0.86, "正在校验原版资源与新增插件 SHA-256...", force=True)
                     for original in stock.infolist():
                         if original.filename == main_rel:
+                            continue
+                        if game_mode and original.filename == plist_path:
+                            if archive.read(plist_path) != rewritten:
+                                raise ValueError("Game Mode Info.plist 与预期不一致")
                             continue
                         updated = archive.getinfo(original.filename)
                         if (original.CRC, original.file_size) != (updated.CRC, updated.file_size):
@@ -260,6 +279,7 @@ def main():
                         help="输出 .ipa 路径（默认输出到原 IPA 同目录）")
     parser.add_argument("--allow-any-bundle-id", action="store_true",
                         help="允许非 com.playthebazaar.TheBazaar 的 Bundle ID")
+    parser.add_argument("--game-mode", action="store_true", help="在主应用 Info.plist 中启用 iOS 游戏模式")
     parser.add_argument("--overwrite", action="store_true",
                         help="覆盖已存在的输出 .ipa")
     args = parser.parse_args()
@@ -274,6 +294,7 @@ def main():
         args.output,
         allow_any_bundle_id=args.allow_any_bundle_id,
         overwrite=args.overwrite,
+        game_mode=args.game_mode,
     )
     print(json.dumps(record, indent=2), flush=True)
 

@@ -6,4 +6,6 @@ typedef void (*BPPRunObserver)(BPPRunMessage kind, Object *message);
 // Borrowed message. Subscribers must copy values synchronously.
 BOOL BPPSubscribeRunMessages(BPPRunObserver observer);
 void BPPInstallRunMessageHooks(void);
+// Private nonvirtual dispatch only. The caller verifies owner, arity and parameter ABI.
+BOOL BPPInstallPrivateVoidHook(const MethodInfo *method, void *replacement, void **originalSlot);
 const char *BPPRunMessageHooksHealthStatus(void);
