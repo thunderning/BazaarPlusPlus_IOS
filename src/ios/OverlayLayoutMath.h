@@ -30,7 +30,7 @@ BPPFightHistoryLayoutResult BPPComputeFightHistoryLayout(BPPRect fightNorm, BPPR
     BPPEdgeInsets safe);
 
 typedef enum { BPPClockUnknown, BPPClockHidden, BPPClockVisible } BPPClockState;
-typedef struct { bool valid; BPPRect hit, card; } BPPLatencyLayout;
+typedef struct { bool valid; BPPRect hit, card; double iconSize; } BPPLatencyLayout;
 BPPLatencyLayout BPPComputeLatencyLayout(BPPRect gearNorm, bool inRun, BPPClockState clockState,
     BPPRect clockNorm, double currencyLeftNorm, BPPRect bounds, BPPEdgeInsets safe,
     BPPShortcutsLayoutResult shortcuts);

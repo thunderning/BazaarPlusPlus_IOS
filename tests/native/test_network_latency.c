@@ -69,7 +69,7 @@ static void test_layout(void) {
     BPPEdgeInsets safe = {8, 40, 20, 50};
     BPPShortcutsLayoutResult shortcuts = BPPComputeShortcutsLayout(gear, bounds, safe, 44, true);
     BPPLatencyLayout l = BPPComputeLatencyLayout(gear, true, BPPClockVisible, clock, 0, bounds, safe, shortcuts);
-    // The centered bars end 4pt inside the tap target.
+    // The hit anchor stays fixed independently of the icon's visual size.
     assert(l.valid && l.hit.x + 28 == 812 && l.hit.y + 16 == 35 && l.hit.width == 32);
     assert(l.card.y >= l.hit.y + 32 && l.card.x >= safe.left && l.card.x + l.card.width <= shortcuts.catalog.x);
     clock.y = .5;
@@ -99,9 +99,34 @@ static void test_layout(void) {
     assert(!BPPComputeLatencyLayout(gear, false, BPPClockUnknown, clock, 0, bounds, safe, shortcuts).valid);
 }
 
+static void test_signal_size_and_card(void) {
+    BPPRect bounds = {0, 0, 1000, 500}, gear = {.9, .02, .04, .06};
+    BPPEdgeInsets safe = {8, 40, 20, 50};
+    BPPShortcutsLayoutResult none = {0};
+    BPPLatencyLayout l = BPPComputeLatencyLayout(gear, true, BPPClockHidden, (BPPRect){0}, 0, bounds, safe, none);
+    assert(l.valid && l.iconSize == 18 && l.hit.width == 32 && l.hit.height == 32);
+    assert(l.card.width == 216 && l.card.height == 119 && l.card.y == l.hit.y + 40);
+    double x = l.hit.x;
+    gear.height = .1;
+    l = BPPComputeLatencyLayout(gear, true, BPPClockHidden, (BPPRect){0}, 0, bounds, safe, none);
+    assert(l.valid && l.iconSize == 22 && l.hit.x == x);
+    gear.height = .16;
+    l = BPPComputeLatencyLayout(gear, true, BPPClockHidden, (BPPRect){0}, 0, bounds, safe, none);
+    assert(l.valid && l.iconSize == 26 && l.hit.x == x);
+
+    // A tip can appear while the card is open. Reserve headroom for it from the start.
+    safe.bottom = 312;
+    l = BPPComputeLatencyLayout(gear, true, BPPClockHidden, (BPPRect){0}, 0, bounds, safe, none);
+    assert(l.valid && l.card.height == 119 && l.card.y + l.card.height == bounds.height - safe.bottom);
+    assert(l.card.y >= l.hit.y + l.hit.height && l.hit.x == x);
+    safe.bottom = 316;
+    assert(!BPPComputeLatencyLayout(gear, true, BPPClockHidden, (BPPRect){0}, 0, bounds, safe, none).valid);
+}
+
 int main(void) {
     test_samples();
     test_edge();
     test_lifecycle();
     test_layout();
+    test_signal_size_and_card();
 }

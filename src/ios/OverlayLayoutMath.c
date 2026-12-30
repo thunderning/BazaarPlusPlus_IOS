@@ -94,16 +94,17 @@ BPPLatencyLayout BPPComputeLatencyLayout(BPPRect gearNorm, bool inRun, BPPClockS
     } else {
         edge = gear.x - fmax(52, gear.width * 1.4) - 6;
     }
-    // The 24-point icon is centered in the 32-point tap target.
+    // Keep the hit target fixed as the centered artwork scales with the gear.
+    double iconSize = clamp(gear.height * .44, 18, 26);
     BPPRect hit = {fmin(edge + 4, right(area)) - 32, clamp(center - 16, area.y, bottom(area) - 32), 32, 32};
     if (shortcuts.valid && bottom(hit) > shortcuts.catalog.y && hit.y < bottom(shortcuts.catalog))
         hit.x = fmin(hit.x, shortcuts.catalog.x - hit.width);
     if (!contains(area, hit)) return (BPPLatencyLayout){0};
-    double width = fmin(216, area.width);
+    double width = fmin(216, area.width), height = 119;
     double anchor = shortcuts.valid ? fmin(right(hit) - 4, shortcuts.catalog.x - 4) : right(hit) - 4;
     BPPRect card = {clamp(anchor - width, area.x, right(area) - width),
-                    fmin(bottom(hit) + 8, bottom(area) - 92), width, 92};
+                    fmin(bottom(hit) + 8, bottom(area) - height), width, height};
     if (card.y < bottom(hit) || (shortcuts.valid && right(card) > shortcuts.catalog.x))
         return (BPPLatencyLayout){0};
-    return (BPPLatencyLayout){true, hit, card};
+    return (BPPLatencyLayout){true, hit, card, iconSize};
 }
