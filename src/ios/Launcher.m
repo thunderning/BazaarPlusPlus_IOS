@@ -187,6 +187,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 - (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
 - (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    BPPHapticsTouchBegan();
     ItemTooltipTouchBegan();
     if (![CoreWebHost sharedHost].isAnyPanelVisible) BPPDisplayTouch(YES);
 }
@@ -237,6 +238,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 
 @implementation CatalogOverlay
 - (void)install {
+    BPPHapticsRegisterLifecycle();
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(keyWindowChanged:) name:UIWindowDidBecomeKeyNotification object:nil];
     [center addObserver:self selector:@selector(resign:) name:UIApplicationWillResignActiveNotification object:nil];

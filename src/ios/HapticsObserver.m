@@ -7,7 +7,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 static HapticsPolicy policy = {.muted = true};
-static BOOL enabled, active, combat, changing, gamepad, armed, confirmEnable;
+static BOOL enabled, active, touched, combat, changing, gamepad, armed, confirmEnable;
 static NSString *dragID, *section, *socket;
 static uintptr_t hover, focused, pressed;
 static uint64_t pressSequence;
@@ -27,14 +27,20 @@ static void Interrupt(BOOL muted) {
 
 void BPPHapticsActivate(BOOL foreground) {
     active = foreground;
+    touched = NO;
     confirmEnable = NO;
     enabled = BPPHapticsPreference(NSUserDefaults.standardUserDefaults);
     Interrupt(YES);
     BPPHapticsSetActive(active && enabled);
 }
 
+// Only the game window's UIKit observer can unlock feedback for this foreground session.
+void BPPHapticsTouchBegan(void) {
+    if (active && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) touched = YES;
+}
+
 static BOOL Live(void) {
-    return active && enabled && !policy.muted && !NativeReplayPlaybackActive() &&
+    return active && enabled && touched && !policy.muted && !NativeReplayPlaybackActive() &&
         UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
 }
 
@@ -51,7 +57,7 @@ void BPPHapticsSetEnabled(BOOL value) {
     BPPHapticsSetActive(active && enabled);
     // While disabled there is no live frame. Recheck replay/spectator guards before confirming.
     Interrupt(YES);
-    confirmEnable = enabled && active;
+    confirmEnable = enabled && active && touched;
 }
 
 static Object *Singleton(const char *name) {
@@ -336,13 +342,19 @@ static void InstallUI(void) {
 static void ObserveUI(GameFrameSnapshot *frame, Object *board) {
     Object *quick = Get(board, "get_QuickConfirmDragPresenter");
     Object *flag = Get(quick, "get_IsArmed");
+    uintptr_t card = frame.primaryVisible ? (uintptr_t)frame.primaryCurrentCard : 0;
+    if (!touched) {
+        // Seed defaults silently so the first touch cannot replay a loading transition.
+        armed = UnityIsClass(flag, "Boolean") && UnityUnboxBool(flag);
+        focused = card;
+        return;
+    }
     if (UnityIsClass(flag, "Boolean")) QuickChanged(armed, UnityUnboxBool(flag));
     else armed = NO;
     Object *drag = UnityStaticProperty(FindClass("", "CardController"), "DraggedCard");
     uintptr_t slot = (uintptr_t)Get(drag, "get_CardSocketController");
     if (slot && hover && hover != slot) BPPHapticsTap(HPSlot);
     hover = slot;
-    uintptr_t card = frame.primaryVisible ? (uintptr_t)frame.primaryCurrentCard : 0;
     if (card && card != focused && !drag && !combat) Emit(HPFocus(&policy, Now()));
     focused = card;
 
@@ -392,6 +404,7 @@ void BPPHapticsTick(GameFrameSnapshot *frame) {
         }
         if (muted) return;
         ObserveUI(frame, board);
+        if (!touched) return;
         BOOL waiting = policy.banner || policy.deaths;
         BOOL animating = waiting && Flag(Singleton("EndBattleDialog"), "get_IsBannerAnimating");
         BOOL paused = waiting && Flag(Singleton("GameServiceManager"), "get_GamePaused");

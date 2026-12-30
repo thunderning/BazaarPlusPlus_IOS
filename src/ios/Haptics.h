@@ -6,6 +6,7 @@ typedef struct {
     bool supported, running, fallback;
 } BPPHapticsHealth;
 
+void BPPHapticsRegisterLifecycle(void);
 void BPPHapticsSetActive(bool active);
 void BPPHapticsPlay(HPCue cue, bool prepare);
 BPPHapticsHealth BPPHapticsGetHealth(void);

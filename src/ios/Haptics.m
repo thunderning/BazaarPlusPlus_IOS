@@ -1,6 +1,9 @@
 // Waveforms and feedback styles from BazaarPlusPlus ec175a15, runtime/bridge/haptics_ios.m.
 #import "Haptics.h"
+#import "UnityRuntime.h"
+#import <AVFoundation/AVFoundation.h>
 #import <CoreHaptics/CoreHaptics.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 
 static bool active, fallback;
@@ -200,14 +203,29 @@ static CHHapticPattern *bpp_ios_pattern_for(int cue) {
 }
 
 
-static void DiscardEngine(void) {
-    CHHapticEngine *old = g_engine;
-    g_engine = nil;
-    g_engine_started = NO;
-    [old stopWithCompletionHandler:nil];
+void BPPHapticsRegisterLifecycle(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionInterruptionNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                NSDictionary *info = note.userInfo;
+                BPPDebugLog(@"haptics", [NSString stringWithFormat:@"interruption type=%ld options=%ld reason=%ld",
+                    (long)[info[AVAudioSessionInterruptionTypeKey] integerValue],
+                    (long)[info[AVAudioSessionInterruptionOptionKey] integerValue],
+                    (long)[info[AVAudioSessionInterruptionReasonKey] ?: @(-1) integerValue]]);
+            }];
+    });
 }
 
-static CHHapticEngine *bpp_ios_ensure_engine(void) {
+static void LogEngine(NSString *phase, double elapsed, NSError *error) {
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    BPPDebugLog(@"haptics", [NSString stringWithFormat:
+        @"engine=%@ created=%d started=%d ms=%.2f error=%ld category=%@ mode=%@ options=%lu otherPlaying=%d outputVol=%.2f",
+        phase, g_engine != nil, g_engine_started, elapsed, (long)error.code, session.category, session.mode,
+        (unsigned long)session.categoryOptions, session.otherAudioPlaying, session.outputVolume]);
+}
+
+static CHHapticEngine *bpp_ios_ensure_engine(NSError **error) {
     if (!g_core_checked) {
         g_core_checked = YES;
         g_core_supported = [CHHapticEngine capabilitiesForHardware].supportsHaptics;
@@ -215,21 +233,23 @@ static CHHapticEngine *bpp_ios_ensure_engine(void) {
     if (!g_core_supported) return nil;
 
     if (!g_engine) {
-        NSError *err = nil;
-        CHHapticEngine *engine = [[CHHapticEngine alloc] initAndReturnError:&err];
+        CHHapticEngine *engine = [[CHHapticEngine alloc] initAndReturnError:error];
         if (!engine) return nil;
         engine.playsHapticsOnly = YES;
         engine.autoShutdownEnabled = YES;
         __weak CHHapticEngine *owner = engine;
         engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
-            (void)reason;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (owner && owner == g_engine) DiscardEngine();
+                if (!owner || owner != g_engine) return;
+                g_engine_started = NO;
+                BPPDebugLog(@"haptics", [NSString stringWithFormat:@"stopped reason=%ld", (long)reason]);
             });
         };
         engine.resetHandler = ^{
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (owner && owner == g_engine) DiscardEngine();
+                if (!owner || owner != g_engine) return;
+                g_engine_started = NO;
+                BPPDebugLog(@"haptics", @"reset");
             });
         };
         g_engine = engine;
@@ -239,13 +259,19 @@ static CHHapticEngine *bpp_ios_ensure_engine(void) {
 
 static BOOL bpp_ios_try_core_haptics(int cue, BOOL prepare_only) {
     @try {
-        CHHapticEngine *engine = bpp_ios_ensure_engine();
-        if (!engine) return NO;
-
         NSError *err = nil;
+        CHHapticEngine *engine = g_engine;
         if (!g_engine_started) {
-            if (![engine startAndReturnError:&err]) return NO;
-            g_engine_started = YES;
+            BOOL trace = !g_core_checked && BPPDebugLogIsEnabled();
+            if (trace) LogEngine(@"before", 0, nil);
+            double start = trace ? CACurrentMediaTime() : 0;
+            @try {
+                engine = bpp_ios_ensure_engine(&err);
+                g_engine_started = engine && [engine startAndReturnError:&err];
+            } @finally {
+                if (trace) LogEngine(@"after", (CACurrentMediaTime() - start) * 1000, err);
+            }
+            if (!g_engine_started) return NO;
         }
         CHHapticPattern *pattern = bpp_ios_pattern_for(cue);
         if (!pattern) return NO;
@@ -326,18 +352,21 @@ static void bpp_ios_perform_uikit_fallback(int cue, BOOL prepare_only) {
 void BPPHapticsSetActive(bool value) {
     active = value;
     fallback = false;
-    if (!active) DiscardEngine();
-    else BPPHapticsPlay(HPConfirm, true);
+    if (!active) g_engine_started = NO;
 }
 
 void BPPHapticsPlay(HPCue cue, bool prepare) {
     HPPattern pattern = HPWave(cue);
     if (!active || !NSThread.isMainThread || !bpp_ios_app_active() || pattern >= HPPatternCount) return;
-    fallback = !bpp_ios_try_core_haptics(pattern, prepare);
-    if (fallback) {
-        DiscardEngine();
-        bpp_ios_perform_uikit_fallback(pattern, prepare);
+    if (prepare && !g_engine_started) return;
+    if (bpp_ios_try_core_haptics(pattern, prepare)) {
+        fallback = false;
+        return;
     }
+    g_engine_started = NO;
+    if (!fallback) BPPDebugLog(@"haptics", [NSString stringWithFormat:@"fallback pattern=%d supported=%d", pattern, g_core_supported]);
+    fallback = true;
+    bpp_ios_perform_uikit_fallback(pattern, prepare);
 }
 
 BPPHapticsHealth BPPHapticsGetHealth(void) {

@@ -161,7 +161,8 @@ def link_dylib(tools, sdk, out, min_ios, sdk_version, objects):
         "-syslibroot", str(sdk), "-install_name", DYLIB_INSTALL_NAME, "-headerpad_max_install_names",
         "-framework", "Foundation", "-framework", "UIKit", "-framework", "WebKit",
         "-framework", "QuartzCore", "-framework", "CoreGraphics", "-framework", "ImageIO",
-        "-framework", "CoreHaptics", "-framework", "Network", "-framework", "Security", "-lSystem", "-lobjc", "-lsqlite3", "-lz",
+        "-framework", "CoreHaptics", "-framework", "AVFoundation", "-framework", "Network", "-framework", "Security",
+        "-lSystem", "-lobjc", "-lsqlite3", "-lz",
     ]
     if tools.codesign is None:
         command.append("-adhoc_codesign")
