@@ -25,8 +25,27 @@ elif [[ $# == 0 ]]; then
     # Clang may not discover GCC's Objective-C runtime headers on Ubuntu.
     if command -v gcc >/dev/null; then includes+=("-I$(gcc -print-file-name=include)"); fi
 
+    # GNUstep 1.28 returns id for +stringWithFormat:, so Clang cannot type
+    # chained .UTF8String access. Adapt only the test compiler's header view.
+    for flag in "${objc[@]}"; do
+        header="${flag#-I}/Foundation/NSString.h"
+        [[ $flag == -I* && -f $header ]] || continue
+        if grep -Eq '^\+ *\(id\) *stringWithFormat:' "$header"; then
+            mkdir -p "$output/Foundation"
+            sed -E '/^\+ *\(id\) *stringWithFormat:/s/\(id\)/(instancetype)/' \
+                "$header" > "$output/Foundation/NSString.h"
+            objc=(-I"$output" "${objc[@]}")
+        fi
+        break
+    done
     objc+=(-include tests/native/replay_compat.h)
     foundation+=(-ldl -lsqlite3 -lcrypto -lm)
+    # Ubuntu 22.04 predates glibc 2.36, which added arc4random_buf.
+    if ! printf '#include <stdlib.h>\nint main(void) { char b; arc4random_buf(&b, 1); }\n' |
+        "${cc[@]}" -x c - -o "$output/random_probe" 2>/dev/null; then
+        objc+=(-include bsd/stdlib.h)
+        foundation+=(-lbsd)
+    fi
     screenshot=()
     # GNUstep includes objc/blocks_runtime.h, packaged as Block.h on Debian.
     mkdir -p "$output/objc"
@@ -54,6 +73,7 @@ run_objc() {
     printf '%s passed\n' "$name"
 }
 
+run_c network_latency src/ios/NetworkLatencyMath.c src/ios/OverlayLayoutMath.c -lm
 run_c overlay_layout src/ios/OverlayLayoutMath.c -lm
 run_c version_check src/ios/VersionCheckMath.c
 run_objc session_health src/ios/SessionHealth.m
@@ -93,7 +113,18 @@ run_objc history_archive src/ios/HistoryArchive.m src/ios/HistoryStore.c
 run_objc history_services src/ios/HistoryServices.m src/ios/HistoryArchive.m src/ios/HistoryStore.c
 run_objc history_values src/ios/HistoryValues.m
 run_objc history_probe src/ios/HistoryProbe.m
-run_objc native_replay_cleanup src/ios/NativeReplayCleanup.m src/ios/HistoryStore.c
+# GNUstep 1.28 tests NSComparisonResult for exact +/-1 on equal-date
+# tie breaks. Use a sign-only strcmp for this fixture (glibc returns the
+# byte difference). Preserve the same lexical order and all assertions.
+cat > "$output/compare.h" <<'HEADER'
+#include <string.h>
+static inline int BPPCompareSign(const char *a, const char *b) {
+    int order = strcmp(a, b);
+    return (order > 0) - (order < 0);
+}
+#define strcmp BPPCompareSign
+HEADER
+run_objc native_replay_cleanup -include "$output/compare.h" src/ios/NativeReplayCleanup.m src/ios/HistoryStore.c
 run_objc native_replay_cold src/ios/NativeReplayCodec.m
 run_objc native_replay_preflight src/ios/NativeReplayPreflight.m src/ios/NativeReplayGate.c
-run_objc native_replay_engine src/ios/NativeReplayGate.c
+run_objc native_replay_engine -D_GNU_SOURCE src/ios/NativeReplayGate.c

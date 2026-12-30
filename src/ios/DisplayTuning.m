@@ -242,6 +242,202 @@ static void TuneSamples(BOOL limited) {
     if (handle && SetSamples(asset, next)) pipeline.held = true;
 }
 
+static const char *urpNamespace = "UnityEngine.Rendering.Universal";
+
+static BOOL TypedAccessor(const MethodInfo *method, BOOL isStatic, ClassInfo *type, BOOL setter) {
+    if (!method || !type || !!(unity.method_get_flags(method, NULL) & 0x10) != isStatic) return NO;
+    const Type *value = setter ? unity.method_get_param(method, 0) : unity.method_get_return_type(method);
+    return value && unity.class_from_type(value) == type;
+}
+
+// Only the scalar properties below use this path. Never pass an unverified enum layout to IL2CPP.
+static NSString *TuneProperty(BPPQualityOverride *saved, BPPQualityOption option, Object *owner,
+                              ClassInfo *type, const char *getter, const char *setter,
+                              BOOL reduce, int scale, int linear) {
+    ClassInfo *cls = owner ? unity.object_get_class(owner) : FindClass("UnityEngine", "QualitySettings");
+    uint32_t alignment;
+    if (!cls || !type) return @"miss-type";
+    if (!unity.class_is_valuetype(type) || unity.class_value_size(type, &alignment) != 4) return @"type-size";
+    const MethodInfo *get = Method(cls, getter, 0), *set = Method(cls, setter, 1);
+    if (!get) return @"miss-get";
+    if (!TypedAccessor(get, !owner, type, NO)) return @"type-get";
+    if (!owner && !unity.class_is_inited(cls) && Method(cls, ".cctor", 0)) return @"cold";
+    Object *boxed = owner ? Get(owner, getter) : UnityStaticGetter(cls, getter);
+    if (!boxed) return @"read-failed";
+    if (unity.object_get_class(boxed) != type) return @"type-box";
+    BOOL distance = option == BPPShadowDistance;
+    double current = distance ? (double)*(float *)unity.object_unbox(boxed) : *(int32_t *)unity.object_unbox(boxed);
+    if (!isfinite(current) || current < 0) return @"invalid";
+    if (!TypedAccessor(set, !owner, type, YES))
+        return BPPDebugLogIsEnabled() ? [NSString stringWithFormat:@"%g(%@)", current, set ? @"type-set" : @"miss-set"] : nil;
+    BPPQualityOverride next = *saved;
+    double wanted = BPPQualityRequest(&next, option, current, reduce, false, scale, linear);
+    if (wanted != current) {
+        float f = (float)wanted;
+        int32_t n = distance ? 0 : (int32_t)wanted;
+        void *arg = distance ? (void *)&f : (void *)&n;
+        BOOL ok = NO;
+        if (owner) Call(set, owner, &arg, &ok);
+        else ok = UnityStaticSetter1(cls, setter, arg);
+        if (!ok) return BPPDebugLogIsEnabled() ? [NSString stringWithFormat:@"%g(write-failed)", current] : nil;
+    }
+    if (next.held != saved->held && BPPDebugLogIsEnabled())
+        BPPDebugLog(@"display", [NSString stringWithFormat:@"%s held=%d", getter + 4, next.held]);
+    *saved = next;
+    if (owner || !BPPDebugLogIsEnabled()) return nil;
+    // A successful invocation alone does not confirm that Unity kept the requested value.
+    if (wanted != current) {
+        Object *actual = UnityStaticGetter(cls, getter);
+        if (!actual || unity.object_get_class(actual) != type) return @"readback-failed";
+        current = distance ? (double)*(float *)unity.object_unbox(actual) : *(int32_t *)unity.object_unbox(actual);
+        if (current != wanted) return [NSString stringWithFormat:@"%g(wanted=%g)", current, wanted];
+    }
+    return next.held ? [NSString stringWithFormat:@"%g->%g(held)", next.original, current] : @(current).stringValue;
+}
+
+// A GC handle keeps the managed wrapper alive after Unity destroys its native object.
+static BOOL PipelineObjectAlive(Object *object) {
+    if (!object) return NO;
+    Object *ptr = UnityFieldObject(object, "m_CachedPtr") ?: Get(object, "GetCachedPtr");
+    if (UnityIsClass(ptr, "IntPtr")) return *(uintptr_t *)unity.object_unbox(ptr) != 0;
+    ClassInfo *base = FindClass("UnityEngine", "Object");
+    const MethodInfo *alive = Overload(base, "op_Implicit", 1, 0, base);
+    return TypedAccessor(alive, YES, FindClass("System", "Boolean"), NO) &&
+        UnityUnboxBool(Call(alive, NULL, (void *[]){object}, NULL));
+}
+
+static NSString *TuneFeature(Object *feature, NSMutableDictionary<NSValue *, NSNumber *> *held, BOOL reduce) {
+    NSValue *key = [NSValue valueWithPointer:feature];
+    GCHandle handle = BPPHandleFromNumber(held[key]);
+    ClassInfo *cls = unity.object_get_class(feature), *boolean = FindClass("System", "Boolean");
+    const MethodInfo *get = Method(cls, "get_isActive", 0), *set = Method(cls, "SetActive", 1);
+    if (!get || !set) return @"miss-accessor";
+    if (!TypedAccessor(get, NO, boolean, NO) || !TypedAccessor(set, NO, boolean, YES)) return @"type";
+    Object *value = Get(feature, "get_isActive");
+    if (!UnityIsClass(value, "Boolean")) return @"read-failed";
+    bool current = UnityUnboxBool(value);
+    // Only active features are acquired, so each saved handle represents an original true value.
+    BPPQualityOverride saved = {.original = 1, .held = handle != 0};
+    bool wanted = BPPQualityRequest(&saved, BPPSSAO, current, reduce, false, 100, 0);
+    if (wanted != current) {
+        GCHandle acquired = reduce && !handle ? unity.gchandle_new(feature, false) : 0;
+        if (reduce && !handle && !acquired) return @"handle-failed";
+        BOOL ok = NO;
+        Call(set, feature, (void *[]){&wanted}, &ok);
+        if (!ok) {
+            if (acquired) unity.gchandle_free(acquired);
+            return @"write-failed";
+        }
+        if (acquired) held[key] = @(acquired);
+    }
+    if (!reduce && handle) {
+        unity.gchandle_free(handle);
+        [held removeObjectForKey:key];
+    }
+    return nil;
+}
+
+static NSString *TunePipeline(BOOL reduce, int scale) {
+    static GCHandle owner;
+    static BPPQualityOverride filter;
+    static NSMutableDictionary<NSValue *, NSNumber *> *features;
+    if (!owner && !reduce && scale == 100) return @"off";
+    NSString *status = reduce ? @"miss-asset" : @"off";
+    Object *asset = UnityStaticGetter(FindClass("UnityEngine.Rendering", "GraphicsSettings"),
+                                      "get_currentRenderPipeline");
+    if (!UnityIsKind(asset, FindClass(urpNamespace, "UniversalRenderPipelineAsset")) ||
+        !PipelineObjectAlive(asset)) asset = NULL;
+    Object *previous = owner ? unity.gchandle_get_target(owner) : NULL;
+    BOOL changed = previous != asset || (owner && !previous);
+    NSUInteger count = features.count;
+    if (changed || !reduce) {
+        for (NSValue *key in features.allKeys) {
+            GCHandle h = BPPHandleFromNumber(features[key]);
+            Object *feature = h ? unity.gchandle_get_target(h) : NULL;
+            if (PipelineObjectAlive(feature)) {
+                TuneFeature(feature, features, NO);
+            } else {
+                if (h) unity.gchandle_free(h);
+                [features removeObjectForKey:key];
+            }
+        }
+    }
+    ClassInfo *type = FindClass(urpNamespace, "UpscalingFilterSelection");
+    if (filter.held && (changed || scale == 100)) {
+        if (PipelineObjectAlive(previous))
+            TuneProperty(&filter, BPPUpscaling, previous, type, "get_upscalingFilter", "set_upscalingFilter", NO, 100, 0);
+        else filter.held = false;
+    }
+    if (owner && (changed || (!reduce && scale == 100))) {
+        if (features.count || filter.held) return @"restore-pending";
+        unity.gchandle_free(owner);
+        owner = 0;
+    }
+    if (asset && (reduce || scale < 100)) {
+        if (!owner) owner = unity.gchandle_new(asset, false);
+        if (!owner) return @"handle-failed";
+        if (scale < 100 && type) {
+            uint32_t alignment;
+            Object *linear = unity.class_get_parent(type) == FindClass("System", "Enum") &&
+                unity.class_value_size(type, &alignment) == 4 ? UnityNamedEnum(type, "Linear") : NULL;
+            if (linear) TuneProperty(&filter, BPPUpscaling, asset, type, "get_upscalingFilter",
+                "set_upscalingFilter", NO, scale, *(int32_t *)unity.object_unbox(linear));
+        }
+        ClassInfo *ssao = reduce ? FindClass(urpNamespace, "ScreenSpaceAmbientOcclusion") : NULL;
+        if (reduce && !ssao) status = @"miss-type";
+        if (ssao) {
+            if (!features) features = [NSMutableDictionary dictionary];
+            ClassInfo *data = FindClass(urpNamespace, "ScriptableRendererData");
+            ClassInfo *base = FindClass(urpNamespace, "ScriptableRendererFeature");
+            NSArray *renderers = UnityObjectsInList(UnityFieldObject(asset, "m_RendererDataList"), data);
+            NSUInteger found = 0;
+            status = renderers ? nil : @"miss-data";
+            for (NSValue *row in renderers) {
+                Object *list = UnityFieldObject(row.pointerValue, "m_RendererFeatures");
+                NSArray *entries = UnityObjectsInList(list, base);
+                if (!entries) status = @"miss-features";
+                for (NSValue *entry in entries) {
+                    if (!UnityIsKind(entry.pointerValue, ssao) || !PipelineObjectAlive(entry.pointerValue)) continue;
+                    found++;
+                    status = TuneFeature(entry.pointerValue, features, YES) ?: status;
+                }
+            }
+            if (!status && BPPDebugLogIsEnabled())
+                status = [NSString stringWithFormat:@"%lu(found),%lu(held)", (unsigned long)found, (unsigned long)features.count];
+        }
+    }
+    if (count != features.count && BPPDebugLogIsEnabled())
+        BPPDebugLog(@"display", [NSString stringWithFormat:@"ssao held=%lu", (unsigned long)features.count]);
+    return status;
+}
+
+static void TuneQuality(BOOL reduce, int scale) {
+    static BPPQualityOverride upload, mip, shadows, distance;
+    static NSString *lastProbe;
+    BOOL probe = BPPDebugLogIsEnabled();
+    NSString *buffer = nil, *limit = nil, *shadow = nil, *dist = nil;
+    if (probe || reduce || upload.held || mip.held || shadows.held || distance.held) {
+        ClassInfo *integer = FindClass("System", "Int32");
+        buffer = TuneProperty(&upload, BPPUploadBuffer, NULL, integer, "get_asyncUploadBufferSize",
+                              "set_asyncUploadBufferSize", reduce, scale, 0);
+        limit = TuneProperty(&mip, BPPMipmapLimit, NULL, integer, "get_globalTextureMipmapLimit",
+                             "set_globalTextureMipmapLimit", reduce, scale, 0);
+        shadow = TuneProperty(&shadows, BPPShadows, NULL, FindClass("UnityEngine", "ShadowQuality"),
+                              "get_shadows", "set_shadows", reduce, scale, 0);
+        dist = TuneProperty(&distance, BPPShadowDistance, NULL, FindClass("System", "Single"),
+                            "get_shadowDistance", "set_shadowDistance", reduce, scale, 0);
+    }
+    NSString *ssao = TunePipeline(reduce, scale);
+    if (!probe) { lastProbe = nil; return; }
+    NSString *line = [NSString stringWithFormat:
+        @"quality probe reduce=%d upload=%@ mip=%@ shadows=%@ shadowDist=%@ ssao=%@",
+        reduce, buffer, limit, shadow, dist, ssao];
+    if (![line isEqual:lastProbe]) {
+        BPPDebugLog(@"display", line);
+        lastProbe = line;
+    }
+}
+
 static double lastTouch;
 static BOOL touching;
 
@@ -275,7 +471,7 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *), double now,
                     BPPDisplayContext context, uintptr_t state) {
     static double nextPower, nextSettings, nextCheck;
     static BOOL limited, priority;
-    static int mode, previousRequest = -1;
+    static int mode, previousRequest = -1, scale = 100;
     static BPPIdleState idle;
     if (context == BPPPanel) BPPDisplayCancelTouch();
     // Give the newly uncovered game a fresh activity window even after a long panel visit.
@@ -296,7 +492,7 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *), double now,
     if (refresh) {
         nextSettings = now + 1;
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        TuneScale(ScalePercent([defaults integerForKey:BPPScale]));
+        scale = ScalePercent([defaults integerForKey:BPPScale]);
         priority = BPPFramesPreference(defaults);
         mode = BPPFramePreference(defaults);
     }
@@ -307,7 +503,11 @@ void BPPDisplayTick(NSArray<NSValue *> *(*findAll)(ClassInfo *), double now,
         LogFrameTarget(request);
         previousRequest = request;
     }
-    if (powerChanged || tuneFrames) TuneSamples(limited);
+    if (powerChanged || tuneFrames) {
+        TuneScale(scale);
+        TuneSamples(limited);
+        TuneQuality(limited || priority, scale);
+    }
     BOOL due = BPPIdleDue(&idle, now, lastTouch, context, state);
     if (!due || now >= nextCheck) {
         TuneInterval(&idle, due);

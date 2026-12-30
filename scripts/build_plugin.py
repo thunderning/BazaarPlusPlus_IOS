@@ -20,8 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DYLIB_INSTALL_NAME = "@rpath/BazaarPlusPlus.dylib"
 DEFAULT_SDK_VERSION = "26.2.0"
 
-C_SOURCES = ("VersionCheckMath.c", "AudioBankPolicy.c", "RankDisplayMath.c", "CollectionFilterMath.c", "UnityRuntimeCache.c", "GameFrameSchedule.c", "PowerGovernorMath.c", "TooltipDockMath.c", "OverlayLayoutMath.c", "HistoryState.c", "HistoryStore.c", "NativeReplayStore.c", "NativeReplayGate.c", "BundleV6MsgPack.c")
+C_SOURCES = ("NetworkLatencyMath.c", "VersionCheckMath.c", "AudioBankPolicy.c", "RankDisplayMath.c", "CollectionFilterMath.c", "UnityRuntimeCache.c", "GameFrameSchedule.c", "PowerGovernorMath.c", "TooltipDockMath.c", "OverlayLayoutMath.c", "HistoryState.c", "HistoryStore.c", "NativeReplayStore.c", "NativeReplayGate.c", "BundleV6MsgPack.c")
 OBJC_SOURCES = (
+    "NetworkLatency.m", "NetworkLatencyView.m",
     "Launcher.m",
     "PluginBundle.m",
     "CoreWebHost.m",
@@ -159,7 +160,7 @@ def link_dylib(tools, sdk, out, min_ios, sdk_version, objects):
         "-syslibroot", str(sdk), "-install_name", DYLIB_INSTALL_NAME, "-headerpad_max_install_names",
         "-framework", "Foundation", "-framework", "UIKit", "-framework", "WebKit",
         "-framework", "QuartzCore", "-framework", "CoreGraphics", "-framework", "ImageIO",
-        "-framework", "Security", "-lSystem", "-lobjc", "-lsqlite3", "-lz",
+        "-framework", "Network", "-framework", "Security", "-lSystem", "-lobjc", "-lsqlite3", "-lz",
     ]
     if tools.codesign is None:
         command.append("-adhoc_codesign")

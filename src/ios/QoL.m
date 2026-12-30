@@ -51,6 +51,10 @@ int BPPRankPreference(NSUserDefaults *defaults) {
 }
 #include <math.h>
 
+BOOL BPPLatencyPreference(NSUserDefaults *defaults) {
+    return ![defaults objectForKey:BPPNetworkLatencyKey] || [defaults boolForKey:BPPNetworkLatencyKey];
+}
+
 BOOL BPPRunSkillPreference(NSUserDefaults *defaults) {
     return ![defaults objectForKey:EnableRunSkillImpact] || [defaults boolForKey:EnableRunSkillImpact];
 }

@@ -2196,6 +2196,8 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     GCHandle _extra[BPPExtraCount], _modeRow, _sizeRow, _rankRow, _dockRow, _scaleRow;
     BOOL _extraState[BPPExtraCount], _dropdown[BPPExtraCount];
     int _choiceIndex[BPPExtraCount];
+    GCHandle _latencySetting;
+    BOOL _previousLatencySetting;
     GCHandle _skillSetting;
     BOOL _previousSkillSetting;
     GCHandle _debugSetting;
@@ -2203,7 +2205,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     BPPDiagnosticPhase _exportPhase;
     BOOL _previousDebugSetting;
     BOOL _sectionVisible;
-    BPPToggleHitCache _hitRows[6 + BPPExtraCount];
+    BPPToggleHitCache _hitRows[7 + BPPExtraCount];
     float _donorHeight;
     GCHandle _replayRecordingSetting;
     GCHandle _scroll;
@@ -2224,7 +2226,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_versionRow, &_extra[0], &_extra[1], &_extra[2], &_extra[3], &_extra[4], &_extra[BPPModeRow], &_extra[BPPSizeRow], &_modeRow, &_sizeRow, &_rankRow, &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_exportButton, &_exportRow, &_skillSetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_versionRow, &_extra[0], &_extra[1], &_extra[2], &_extra[3], &_extra[4], &_extra[BPPModeRow], &_extra[BPPSizeRow], &_modeRow, &_sizeRow, &_rankRow, &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_exportButton, &_exportRow, &_skillSetting, &_latencySetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -2259,7 +2261,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 
 - (void)syncToggleHitAreas:(Object *)section force:(BOOL)force {
     GCHandle toggles[] = {_setting, _combatSetting, _perfHudSetting, _replayRecordingSetting,
-                          _debugSetting, _skillSetting};
+                          _debugSetting, _skillSetting, _latencySetting};
     _Static_assert(sizeof(_hitRows) / sizeof(_hitRows[0]) == sizeof(toggles) / sizeof(toggles[0]) + BPPExtraCount,
                    "Each settings row needs a geometry cache slot");
     const size_t fixed = sizeof(toggles) / sizeof(toggles[0]);
@@ -2372,6 +2374,9 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     Object *exportRow = debugRow && buttonDonor ? UnityCloneInactiveTransform(buttonDonor, section) : NULL;
     Object *skillRow = debugRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
     Object *skillToggle = [UnityComponentsInChildren(skillRow, toggleType) firstObject].pointerValue;
+    Object *latencyRow = skillRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
+    Object *latencyToggle = [UnityComponentsInChildren(latencyRow, toggleType) firstObject].pointerValue;
+    _previousLatencySetting = BPPLatencyPreference(NSUserDefaults.standardUserDefaults);
     _previousSkillSetting = BPPRunSkillPreference(NSUserDefaults.standardUserDefaults);
     _previousDebugSetting = BPPDebugLogIsEnabled();
     _previousReplayRecordingSetting = NRIsRecordingEnabled();
@@ -2385,6 +2390,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     NSString *replayFailure = SettingsResetToggle(replayToggle, _previousReplayRecordingSetting);
     NSString *debugFailure = SettingsResetToggle(debugToggle, _previousDebugSetting);
     if (!settingFailure) settingFailure = SettingsResetToggle(skillToggle, _previousSkillSetting);
+    if (!settingFailure) settingFailure = SettingsResetToggle(latencyToggle, _previousLatencySetting);
     Object *extraRows[BPPExtraCount] = {}, *extraControls[BPPExtraCount] = {};
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     _extraState[BPPModeRow] = ChoiceIndex(BPPModeRow) != 0;
@@ -2478,6 +2484,10 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         !language.length || [language hasPrefix:@"zh"] ? @"诊断调试日志" : @"Diagnostic debug log");
     SettingsLabels(skillRow, [language hasPrefix:@"zh-t"] ? @"技能本局收益" :
         !language.length || [language hasPrefix:@"zh"] ? @"技能本局收益" : @"Skill gains this run");
+    SettingsLabels(latencyRow, [language hasPrefix:@"zh-t"] || [language hasPrefix:@"zh-hant"] ||
+        [language hasPrefix:@"zh-hk"] ? @"網路延遲" :
+        !language.length || [language hasPrefix:@"zh"] ? @"网络延迟" : @"Network latency");
+    _latencySetting = unity.gchandle_new(latencyToggle, false);
     _skillSetting = unity.gchandle_new(skillToggle, false);
     _debugSetting = unity.gchandle_new(debugToggle, false);
     Object *exportButton = exportRow ? BindExportButton(exportRow) : NULL;
@@ -2490,7 +2500,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         if (exportRow) UnityDestroyImmediate(Get(exportRow, "get_gameObject"));
         exportRow = NULL;
     }
-    Object *rows[] = {versionRow, row, combatRow, perfHudRow, replayRow, debugRow, exportRow, skillRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3], extraRows[4],
+    Object *rows[] = {versionRow, row, combatRow, perfHudRow, replayRow, debugRow, exportRow, skillRow, latencyRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3], extraRows[4],
                       extraRows[BPPModeRow], extraRows[BPPSizeRow]};
     _modeRow = unity.gchandle_new(extraRows[BPPModeRow], false);
     _sizeRow = unity.gchandle_new(extraRows[BPPSizeRow], false);
@@ -2690,6 +2700,13 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
             _previousPerfHudSetting = perfHudOn;
             BPPDebugPerfHUDSetEnabled(perfHudOn);
         }
+    }
+    Object *latencyToggle = _latencySetting ? unity.gchandle_get_target(_latencySetting) : NULL;
+    Object *latencyValue = latencyToggle ? Get(latencyToggle, "get_isOn") : NULL;
+    if (UnityIsClass(latencyValue, "Boolean") && BoxedTrue(latencyValue) != _previousLatencySetting) {
+        _previousLatencySetting = BoxedTrue(latencyValue);
+        [NSUserDefaults.standardUserDefaults setBool:_previousLatencySetting forKey:BPPNetworkLatencyKey];
+        [NSNotificationCenter.defaultCenter postNotificationName:BPPNetworkLatencyKey object:nil];
     }
     Object *skillToggle = _skillSetting ? unity.gchandle_get_target(_skillSetting) : NULL;
     if (skillToggle) {

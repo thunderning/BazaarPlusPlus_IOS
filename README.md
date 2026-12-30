@@ -181,7 +181,7 @@
 - `src/panel/`：打包进 `BPPCatalog.bundle/` 的 WebKit 前端资源（图鉴、历史、十胜面板与单宿主运行时）。
 - `scripts/`：面板导出、WASM 适配、插件构建（`build_plugin.py`）、注入工具打包（`build_injector.py`）、Mach-O 与 IPA 注入工具（`macho_inject.py`、`inject_ipa.py`、`inject_ipa_gui.py`）以及浏览器回归脚本（`smoke.mjs`）。
 - `tests/`：原生 C / Objective-C 单测（26 项套件）、Node 面板与历史测试、Python Mach-O 与 GUI 注入测试。
-- `docs/`：架构决策记录（[ADR 0001](docs/adr/0001-single-core-web-host.md) · [0002](docs/adr/0002-unity-runtime-and-frame-coordinator.md) · [0003](docs/adr/0003-standalone-dylib-plugin-distribution.md)）、[接口文档](docs/接口文档.md)、[iOS 打包流程](docs/iOS打包流程.md) 与 [图鉴切片构建](docs/图鉴切片构建.md)。
+- `docs/`：[上游对齐追踪](docs/上游对齐追踪.md)、架构决策记录（[ADR 0001](docs/adr/0001-single-core-web-host.md) · [0002](docs/adr/0002-unity-runtime-and-frame-coordinator.md) · [0003](docs/adr/0003-standalone-dylib-plugin-distribution.md)）、[接口文档](docs/接口文档.md)、[iOS 打包流程](docs/iOS打包流程.md) 与 [图鉴切片构建](docs/图鉴切片构建.md)。
 
 ### 运行本地自动化测试
 
