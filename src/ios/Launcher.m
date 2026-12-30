@@ -214,6 +214,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
 @property(nonatomic) BOOL hudVisible;
 @property(nonatomic) BOOL hudInRun;
 @property(nonatomic) CGRect gearNormRect;
+@property(nonatomic) BOOL latencyAnchorReady;
 @property(nonatomic) CGRect wallClockRect;
 @property(nonatomic) BPPClockState clockState;
 @property(nonatomic) CGFloat currencyLeftNorm;
@@ -259,6 +260,7 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
     NSDictionary *info = notification.userInfo;
     self.hudVisible = [info[@"visible"] boolValue];
     self.hudInRun = [info[@"inRun"] boolValue];
+    self.latencyAnchorReady = [info[@"latencyAnchorReady"] boolValue];
     self.wallClockRect = [info[@"wallClock"] CGRectValue];
     self.clockState = [info[@"clockState"] intValue];
     self.currencyLeftNorm = [info[@"currencyLeftNorm"] doubleValue];
@@ -381,7 +383,8 @@ void BPPDebugPerfHUDSetEnabled(BOOL enabled) {
                 CatalogShortcutTarget, self.hudInRun);
         }
         BPPLatencyLayout latency = {0};
-        if (eligible && !self.resigning && UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+        if (eligible && self.latencyAnchorReady && !self.resigning &&
+            UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
             BPPLatencyPreference(NSUserDefaults.standardUserDefaults)) {
             latency = BPPComputeLatencyLayout(LayoutRect(self.gearNormRect), self.hudInRun, self.clockState,
                 LayoutRect(self.wallClockRect), self.currencyLeftNorm, LayoutRect(self.window.bounds),

@@ -112,8 +112,8 @@
 }
 
 - (void)showLayout:(BPPLatencyLayout)layout language:(NSString *)language {
-    self.hidden = !layout.valid;
     if (!layout.valid) {
+        self.hidden = YES;
         [self closeCard];
         [_probe setVisible:NO];
         return;
@@ -127,6 +127,7 @@
     _title.frame = CGRectMake(12, 9, card.width - 24, 22);
     _ping.frame = CGRectMake(12, 35, card.width - 24, 22);
     _node.frame = CGRectMake(12, 60, card.width - 24, 22);
+    self.hidden = NO;
     [_probe setVisible:YES];
     [self display:_sample stale:self.alpha < 1];
 }

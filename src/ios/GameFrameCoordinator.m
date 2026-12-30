@@ -1,5 +1,6 @@
 #import "DisplayTuning.h"
 #import "NetworkLatency.h"
+#import "QoL.h"
 #import "OverlayLayoutMath.h"
 #import "AudioBankSupervisor.h"
 #import "NativeReplayGate.h"
@@ -752,20 +753,26 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
                        !snapshot.inspecting && !snapshot.changing && !snapshot.endOfRun)
         ? NormalizedScreenRect(anchor) : CGRectZero;
     BOOL visible = !CGRectIsEmpty(gearRect);
-    BOOL inRun = visible && self.settingsInRun;
+    // Hiding the gear for combat or a popup doesn't imply a return to the lobby.
+    BOOL inRun = anchorAvailable ? self.settingsInRun :
+        (snapshot.activeScene.length ? snapshot.inGameScene : self.lastHudInRun);
+    BOOL runChanged = inRun != self.lastHudInRun;
+    BOOL latencyEnabled = BPPLatencyPreference(NSUserDefaults.standardUserDefaults);
     BOOL latencyChanged = NO;
-    if (visible && BPPLatencyVisible()) {
-        BPPLatencyHeartbeat();
-        if (snapshot.now >= self.nextLatencyAnchor || inRun != self.lastHudInRun) {
+    if (visible && latencyEnabled && ![CoreWebHost sharedHost].isAnyPanelVisible) {
+        if (BPPLatencyVisible()) BPPLatencyHeartbeat();
+        // Measure before posting the first visible frame, even without a running probe.
+        if (!self.lastHudVisible || runChanged || !self.nextLatencyAnchor || snapshot.now >= self.nextLatencyAnchor) {
+            latencyChanged = !self.nextLatencyAnchor;
             self.nextLatencyAnchor = snapshot.now + .5;
             Object *prefs = UnityStaticProperty(FindClassIn2("", "TheBazaar", "PlayerPreferences"), "Data");
             NSString *language = UnityManagedString(Get(prefs, "get_LanguageCode")) ?: @"";
-            latencyChanged = ![language isEqual:self.hudLanguage];
+            latencyChanged = latencyChanged || ![language isEqual:self.hudLanguage];
             self.hudLanguage = language;
             CGRect clock = CGRectZero;
             BPPClockState state = inRun ? ReadWallClock(&clock) : BPPClockUnknown;
             CGFloat currency = inRun ? 0 : MainMenuCurrencyLeft();
-            BOOL missed = inRun == self.lastHudInRun && (inRun
+            BOOL missed = !runChanged && (inRun
                 ? state == BPPClockUnknown && self.clockState == BPPClockVisible
                 : !currency && self.currencyLeftNorm > 0);
             if ((!missed || self.anchorMiss) && (state != self.clockState ||
@@ -779,7 +786,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
             }
             self.anchorMiss = missed;
         }
-    } else if (self.nextLatencyAnchor) {
+    } else if (self.nextLatencyAnchor && (!latencyEnabled || snapshot.changing || runChanged)) {
         self.nextLatencyAnchor = 0;
         self.anchorMiss = NO;
         self.clockState = BPPClockUnknown;
@@ -799,7 +806,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         fabs(gearRect.origin.y - self.lastGearRect.origin.y) > 0.002 ||
         fabs(gearRect.size.width - self.lastGearRect.size.width) > 0.002 ||
         fabs(gearRect.size.height - self.lastGearRect.size.height) > 0.002;
-    if (latencyChanged || !self.hudPosted || visible != self.lastHudVisible || inRun != self.lastHudInRun || rectChanged) {
+    if (latencyChanged || !self.hudPosted || visible != self.lastHudVisible || runChanged || rectChanged) {
         self.hudPosted = YES;
         self.lastHudVisible = visible;
         self.lastHudInRun = inRun;
@@ -809,6 +816,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
             @"visible": @(visible),
             @"inRun": @(inRun),
             @"fightRect": [NSValue valueWithCGRect:fightRect],
+            @"latencyAnchorReady": @(self.nextLatencyAnchor > 0),
             @"wallClock": [NSValue valueWithCGRect:self.wallClock],
             @"clockState": @(self.clockState),
             @"currencyLeftNorm": @(self.currencyLeftNorm),
