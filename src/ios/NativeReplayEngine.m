@@ -356,12 +356,17 @@ static Object *HeroBox(const char *name) {
     return hero ?: (alias ? UnityNamedEnum(type,alias) : NULL);
 }
 
-static const char *HeroOf(Object *target) {
-    Object *value=Get(target,"get_Hero");
-    if (!UnityIsKind(value,CORE("EHero"))) return NULL;
+static BOOL ReadHero(Object *target,const char **heroOut) {
+    *heroOut=NULL;
+    if (!target) return NO;
+    BOOL ok=NO;
+    Object *value=Call(Method(ClassOf(target),"get_Hero",0),target,NULL,&ok);
+    if (!ok || !value) return ok; // A nullable hero can be successfully read as empty.
+    if (!UnityIsKind(value,CORE("EHero"))) return NO;
     NSString *name=UnityEnumName(value);
     // Common is a valid snapshot, never an override.
-    return [name isEqual:@"Common"] ? "Common" : NRIHero(name.UTF8String);
+    *heroOut=[name isEqual:@"Common"] ? "Common" : NRIHero(name.UTF8String);
+    return *heroOut!=NULL;
 }
 
 static BOOL Claim(NRIClaim *slot,Object *target,const char *before,const char *hero) {
@@ -373,8 +378,8 @@ static BOOL Claim(NRIClaim *slot,Object *target,const char *before,const char *h
 }
 
 static BOOL StillOwned(NRIClaim slot,Object *current) {
-    if (!slot.target || !current) return NO;
-    return NRIMatches(slot,current==Target(slot.target),HeroOf(current));
+    const char *hero=NULL;
+    return slot.target && ReadHero(current,&hero) && NRIMatches(slot,current==Target(slot.target),hero);
 }
 
 static Object *MenuSelection(void) {
@@ -395,10 +400,11 @@ static void WriteHero(Object *target,const char *name,BOOL menu) {
 static void BeginIdentity(void) {
     recordedHero=NRIHero(Token([[recordedOpening objectForKey:@"player"] objectForKey:@"hero"]));
     if (!HeroBox(recordedHero)) { recordedHero=NULL; return; }
-    originalHero=HeroOf(Live(0));
+    ReadHero(Live(0),&originalHero);
     Object *menu=MenuSelection();
-    const char *before=HeroOf(menu);
-    if (before && strcmp(before,recordedHero) && Claim(&identity.menu,menu,before,recordedHero))
+    const char *before=NULL;
+    if (ReadHero(menu,&before) && before && strcmp(before,recordedHero) &&
+        Claim(&identity.menu,menu,before,recordedHero))
         WriteHero(menu,recordedHero,YES);
 }
 
@@ -413,8 +419,8 @@ static Object *RefreshHero(NRIScope scope,Object *board) {
 static void ApplyPlayer(Object *warmBoard) {
     if (!recordedHero) return;
     Object *player=Live(0);
-    const char *current=HeroOf(player);
-    if (!current) return;
+    const char *current=NULL;
+    if (!ReadHero(player,&current) || !current) return;
     // Scene bootstrap can install a fresh Player after ResetRunData.
     if (Target(identity.player.target)!=player) {
         Drop(&identity.player.target);
@@ -471,7 +477,8 @@ static BOOL PrepareOpponent(Object *sim) {
     if (!type || unity.class_is_valuetype(type) || (payload && ClassOf(payload)!=type)) return YES;
     NSDictionary *row=[recordedOpening objectForKey:@"opponent"];
     NSString *name=UnityManagedString(Get(payload,"get_Name"));
-    const char *hero=HeroOf(payload);
+    const char *hero=NULL;
+    ReadHero(payload,&hero);
     const char *rank=Token(UnityEnumName(Get(payload,"get_Rank")));
     NRIParticipant chosen=NRIOpponent((NRIParticipant){hero,rank,Token(name)},
         (NRIParticipant){Token([row objectForKey:@"hero"]),Token([row objectForKey:@"rank"]),Token([row objectForKey:@"name"])});
@@ -499,9 +506,11 @@ static void ApplyOpponent(void) {
     if (!StillOwned(identity.opponent,opponent) || !ReadSimOpponent(&current) ||
         (current && current!=opponent)) return;
     const MethodInfo *apply=Overload(DATA,"ApplySimPvpOpponent",1,0,ClassOf(opponent));
-    BOOL ok=NO;
-    if (apply) Call(apply,NULL,(void *[]){opponent},&ok);
-    if (!ok && ReadSimOpponent(&current) && !current)
+    if (apply) {
+        Call(apply,NULL,(void *[]){opponent},NULL);
+        return; // A throwing Apply may already have changed game state.
+    }
+    if (ReadSimOpponent(&current) && !current)
         Static(DATA,"set_SimPvpOpponent",1,(void *[]){opponent});
 }
 
@@ -920,9 +929,9 @@ static BOOL MatchesReplay(Object *state) {
     return sequence && UnityIsKind(state,GAME("ReplayState")) && FIELD(state,"_sequence")==sequence;
 }
 
-static BOOL ForeignSession(Object *state) {
-    if (replayConfirmed || UnityIsKind(state,GAME("ReplayState"))) return !MatchesReplay(state);
-    return UnityIsKind(state,GAME("PVPCombatState")) || UnityIsKind(state,GAME("RunAppState")) ||
+static BOOL ConflictsWithStartup(Object *state) {
+    return UnityIsKind(state,GAME("ReplayState")) ||
+           UnityIsKind(state,GAME("PVPCombatState")) || UnityIsKind(state,GAME("RunAppState")) ||
            UnityIsKind(state,GAME("StartRunAppState")) || UnityIsKind(state,GAME("StartTournamentSpectateAppState"));
 }
 
@@ -951,7 +960,9 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
     Object *state=NULL;
     if (playback || (saved && (inspect || phase>=NRBoard))) {
         state=Current();
-        REQUIRE(playback ? MatchesReplay(state) : !ForeignSession(state),@"游戏已切换对局或回放序列");
+        // TryPushState can expose the sequence before its task completes.
+        if (MatchesReplay(state)) replayConfirmed=YES;
+        else REQUIRE(!playback && !replayConfirmed && !ConflictsWithStartup(state),@"游戏已切换对局或回放序列");
     }
     Object *board=phase>=NRBoard && (!playback || inspect) ? Board() : NULL;
     // Init installs the live run listeners. Bind only once that task has finished.
@@ -1071,8 +1082,7 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
             REQUIRE(Await(Call(pushReplay,NULL,NULL,NULL)),@"进入回放状态失败");
             return NRSkin;
         case NRSkin: {
-            REQUIRE(MatchesReplay(state),@"回放状态或序列不匹配");
-            replayConfirmed=YES;
+            REQUIRE(replayConfirmed,@"回放状态或序列不匹配");
             REQUIRE(board && ToggleBoard(board,false),@"无法隐藏原生控制");
             HidePicker();
             return LoadOpponentSkin(YES) ? NRPortrait : NRHealth;
@@ -1162,10 +1172,18 @@ static void ReleaseIdentity(NRIScope *scope) {
 }
 
 static BOOL RestoreIdentity(NRIScope owned) {
-    Object *menu=owned.menu.target ? MenuSelection() : NULL;
-    if (StillOwned(owned.menu,menu)) WriteHero(menu,owned.menu.original,YES);
+    // Validate both surviving targets before writing either. A later menu
+    // selection is legitimate, but a different run player invalidates cleanup.
     Object *player=owned.player.target ? Live(0) : NULL;
-    if (StillOwned(owned.player,player)) {
+    if (player && !StillOwned(owned.player,player)) return NO;
+    Object *menu=owned.menu.target ? MenuSelection() : NULL;
+    if (menu) {
+        const char *hero=NULL;
+        if (!ReadHero(menu,&hero)) return NO;
+        if (NRIMatches(owned.menu,menu==Target(owned.menu.target),hero))
+            WriteHero(menu,owned.menu.original,YES);
+    }
+    if (player) {
         WriteHero(player,owned.player.original,NO);
         if (owned.warm) RefreshHero(owned,Board());
     }

@@ -58,7 +58,9 @@ static Object *runHero,*menuHero,*liveOpponent;
 static Object common={"EHero"},replacement={"SimPvpOpponent"},emptyState={"EmptyState"};
 static Object recording={"CombatSequenceMessages"},otherRecording={"CombatSequenceMessages"};
 static Object *currentState=&state,*currentSequence=&recording;
-static BOOL missingOpponentGetter,unreadableHero,appReset;
+static BOOL missingOpponentGetter,missingHeroGetter,throwApply,appReset;
+static Object *unreadableHero;
+static int applyCalls;
 static int refreshes,unregisters,opponentReads,failRead,opponentWrites;
 static bool ClassReady(const ClassInfo *k) { return true; }
 static uint32_t StaticFlags(const MethodInfo *m,uint32_t *flags) { return 0x10; }
@@ -135,7 +137,8 @@ static BOOL activeBar;
 Object *Get(Object *o,const char *method) {
     if (o==&rm && runHero && !strcmp(method,"get_Player")) return &player;
     if (!strcmp(method,"get_Hero")) {
-        if (o==&player) return unreadableHero ? NULL : runHero;
+        if (o==unreadableHero) return NULL;
+        if (o==&player) return runHero;
         if (o==&menuChoice) return menuHero;
         if (o==&simOpponent || o==&replacement) return &jules;
     }
@@ -207,6 +210,7 @@ static BOOL missingBoardToggle;
 static int controllerTransitions;
 const MethodInfo *Method(ClassInfo *k,const char *name,int arity) {
     if (missingOpponentGetter && !strcmp(name,"get_SimPvpOpponent")) return NULL;
+    if (missingHeroGetter && !strcmp(name,"get_Hero")) return NULL;
     if (!strcmp(name,"Trigger") && arity==1) return NULL;
     if (missingBoardToggle && !strcmp(name,"ShowReplayAndRecapButtons") && arity==2) return NULL;
     return k ? (const MethodInfo *)name : NULL;
@@ -226,6 +230,17 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (!strcmp(name,"SetHero")) { assert(!*(bool *)args[1]); menuHero=args[0]; }
     if (!strcmp(name,"set_Hero")) runHero=args[0];
     if (!strcmp(name,"RefreshPlayerPortraitAsync")) { refreshes++; return &task; }
+    if (!strcmp(name,"get_Hero")) {
+        assert(ok && o);
+        if (o==unreadableHero) { *ok=NO; return NULL; }
+        return Get(o,name);
+    }
+    if (!strcmp(name,"ApplySimPvpOpponent")) {
+        assert(throwApply && args[0]==&simOpponent);
+        applyCalls++;
+        if (ok) *ok=NO;
+        return NULL;
+    }
     if (!strcmp(name,"get_SimPvpOpponent")) {
         assert(ok);
         if (++opponentReads==failRead) { *ok=NO; return NULL; }
@@ -297,6 +312,7 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     return NULL;
 }
 const MethodInfo *Overload(ClassInfo *c,const char *n,int count,unsigned i,ClassInfo *k) {
+    if (throwApply && !strcmp(n,"ApplySimPvpOpponent")) return (const MethodInfo *)n;
     if (!strcmp(n,"SetHero") || !strcmp(n,"set_Hero") || !strcmp(n,"RefreshPlayerPortraitAsync"))
         return (const MethodInfo *)n;
     if (!strcmp(n,"FindObjectsByType")) {
@@ -404,6 +420,16 @@ static void TestCleanupGuards(void) {
         assert(!opponentReads && !replayConfirmed);
     }
 
+    // The pushed sequence is already visible while its task is incomplete.
+    StartOwnedReplay();
+    completed=faulted=NO;
+    pending=(GCHandle)&task;
+    NSString *failure=nil;
+    assert(NREngineTick(NRSkin,0,YES,&failure)==NRSkin && !failure && pending);
+    currentState=&emptyState;
+    AssertSafeExit();
+    assert(!opponentReads);
+
     // Identical hero, different instance, while the sequence still matches.
     StartOwnedReplay();
     liveOpponent=&replacement;
@@ -430,6 +456,16 @@ static void TestCleanupGuards(void) {
         AssertSafeExit();
     }
 
+    // A thrown Apply must never be retried via the legacy setter.
+    StartOwnedReplay();
+    liveOpponent=NULL;
+    throwApply=YES;
+    ApplyOpponent();
+    assert(applyCalls==1 && opponentReads==1 && !liveOpponent && !opponentWrites);
+    assert(!unregisters && !reset && !appReset);
+    throwApply=NO;
+    NREngineRelease();
+
     // Verified empty allows fallback. A failed post-clear read never proves
     // the slot is empty, so it cannot authorize unregister or a global reset.
     StartOwnedReplay();
@@ -441,13 +477,39 @@ static void TestCleanupGuards(void) {
     assert(!liveOpponent && opponentWrites==2 && !unregisters && !reset && !appReset);
     NREngineRelease();
 
+    // An unreadable or replaced player invalidates the entire cleanup.
+    Object otherPlayer={"Player"};
+    for (int i=0;i<4;i++) {
+        StartOwnedReplay();
+        runHero=i==3 ? &common : &jules;
+        assert(Claim(&identity.player,i==2 ? &otherPlayer : &player,"Mak","Jules"));
+        unreadableHero=i==0 ? &player : NULL;
+        missingHeroGetter=i==1;
+        AssertSafeExit();
+        assert(!opponentReads && runHero==(i==3 ? &common : &jules));
+    }
+
     StartOwnedReplay();
-    runHero=&jules;
+    runHero=menuHero=&jules;
     assert(Claim(&identity.player,&player,"Mak","Jules"));
-    unreadableHero=YES;
+    assert(Claim(&identity.menu,&menuChoice,"Mak","Jules"));
+    unreadableHero=&menuChoice;
+    AssertSafeExit();
+    assert(!opponentReads && runHero==&jules && menuHero==&jules);
+    unreadableHero=NULL;
+
+    // A later valid menu choice is independent of the owned warm player.
+    StartOwnedReplay();
+    runHero=menuHero=&mak;
+    recordedOpening=@{@"player":@{@"hero":@"Jules"}};
+    int before=refreshes;
+    BeginIdentity();
+    ApplyPlayer(&board);
+    assert(runHero==&jules && menuHero==&jules && refreshes==before+1);
+    menuHero=&common;
     NREngineExit(NO);
-    assert(runHero==&jules && !liveOpponent && unregisters==1 && returnedToMenu);
-    unreadableHero=NO;
+    assert(runHero==&mak && menuHero==&common && refreshes==before+2);
+    assert(!liveOpponent && opponentWrites==1 && unregisters==1 && returnedToMenu);
     NREngineRelease();
     puts("Replay session, opponent getter and hero readback guards passed");
 }
