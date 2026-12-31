@@ -2,6 +2,7 @@
 #include "TooltipPresentationRules.h"
 #import "TooltipExtras.h"
 #import "QoL.h"
+#import "HapticsObserver.h"
 #import "DiagnosticExport.h"
 #import "RankDisplay.h"
 #import "RunSkillImpact.h"
@@ -2196,6 +2197,8 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     GCHandle _extra[BPPExtraCount], _modeRow, _sizeRow, _rankRow, _dockRow, _scaleRow;
     BOOL _extraState[BPPExtraCount], _dropdown[BPPExtraCount];
     int _choiceIndex[BPPExtraCount];
+    GCHandle _hapticsSetting;
+    BOOL _previousHapticsSetting;
     GCHandle _latencySetting;
     BOOL _previousLatencySetting;
     GCHandle _skillSetting;
@@ -2205,7 +2208,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     BPPDiagnosticPhase _exportPhase;
     BOOL _previousDebugSetting;
     BOOL _sectionVisible;
-    BPPToggleHitCache _hitRows[7 + BPPExtraCount];
+    BPPToggleHitCache _hitRows[8 + BPPExtraCount];
     float _donorHeight;
     GCHandle _replayRecordingSetting;
     GCHandle _scroll;
@@ -2226,7 +2229,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 }
 
 - (void)clearHandles {
-    GCHandle *handles[] = {&_versionRow, &_extra[0], &_extra[1], &_extra[2], &_extra[3], &_extra[4], &_extra[BPPModeRow], &_extra[BPPSizeRow], &_modeRow, &_sizeRow, &_rankRow, &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_exportButton, &_exportRow, &_skillSetting, &_latencySetting, &_scroll, &_navigationBackground};
+    GCHandle *handles[] = {&_versionRow, &_extra[0], &_extra[1], &_extra[2], &_extra[3], &_extra[4], &_extra[BPPModeRow], &_extra[BPPSizeRow], &_modeRow, &_sizeRow, &_rankRow, &_dockRow, &_scaleRow, &_section, &_navigation, &_setting, &_combatSetting, &_perfHudSetting, &_replayRecordingSetting, &_debugSetting, &_exportButton, &_exportRow, &_skillSetting, &_hapticsSetting, &_latencySetting, &_scroll, &_navigationBackground};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); i++) {
         if (*handles[i]) unity.gchandle_free(*handles[i]);
         *handles[i] = 0;
@@ -2261,7 +2264,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
 
 - (void)syncToggleHitAreas:(Object *)section force:(BOOL)force {
     GCHandle toggles[] = {_setting, _combatSetting, _perfHudSetting, _replayRecordingSetting,
-                          _debugSetting, _skillSetting, _latencySetting};
+                          _debugSetting, _skillSetting, _hapticsSetting, _latencySetting};
     _Static_assert(sizeof(_hitRows) / sizeof(_hitRows[0]) == sizeof(toggles) / sizeof(toggles[0]) + BPPExtraCount,
                    "Each settings row needs a geometry cache slot");
     const size_t fixed = sizeof(toggles) / sizeof(toggles[0]);
@@ -2376,6 +2379,9 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     Object *skillToggle = [UnityComponentsInChildren(skillRow, toggleType) firstObject].pointerValue;
     Object *latencyRow = skillRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
     Object *latencyToggle = [UnityComponentsInChildren(latencyRow, toggleType) firstObject].pointerValue;
+    Object *hapticsRow = latencyRow ? UnityCloneInactiveTransform(donorRoot, section) : NULL;
+    Object *hapticsToggle = [UnityComponentsInChildren(hapticsRow, toggleType) firstObject].pointerValue;
+    _previousHapticsSetting = BPPHapticsPreference(NSUserDefaults.standardUserDefaults);
     _previousLatencySetting = BPPLatencyPreference(NSUserDefaults.standardUserDefaults);
     _previousSkillSetting = BPPRunSkillPreference(NSUserDefaults.standardUserDefaults);
     _previousDebugSetting = BPPDebugLogIsEnabled();
@@ -2390,6 +2396,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     NSString *replayFailure = SettingsResetToggle(replayToggle, _previousReplayRecordingSetting);
     NSString *debugFailure = SettingsResetToggle(debugToggle, _previousDebugSetting);
     if (!settingFailure) settingFailure = SettingsResetToggle(skillToggle, _previousSkillSetting);
+    if (!settingFailure) settingFailure = SettingsResetToggle(hapticsToggle, _previousHapticsSetting);
     if (!settingFailure) settingFailure = SettingsResetToggle(latencyToggle, _previousLatencySetting);
     Object *extraRows[BPPExtraCount] = {}, *extraControls[BPPExtraCount] = {};
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -2487,6 +2494,10 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
     SettingsLabels(latencyRow, [language hasPrefix:@"zh-t"] || [language hasPrefix:@"zh-hant"] ||
         [language hasPrefix:@"zh-hk"] ? @"網路延遲" :
         !language.length || [language hasPrefix:@"zh"] ? @"网络延迟" : @"Network latency");
+    SettingsLabels(hapticsRow, [language hasPrefix:@"zh-t"] || [language hasPrefix:@"zh-hant"] ||
+        [language hasPrefix:@"zh-hk"] ? @"觸覺震動" :
+        !language.length || [language hasPrefix:@"zh"] ? @"触觉震动" : @"Haptic feedback");
+    _hapticsSetting = unity.gchandle_new(hapticsToggle, false);
     _latencySetting = unity.gchandle_new(latencyToggle, false);
     _skillSetting = unity.gchandle_new(skillToggle, false);
     _debugSetting = unity.gchandle_new(debugToggle, false);
@@ -2500,7 +2511,7 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
         if (exportRow) UnityDestroyImmediate(Get(exportRow, "get_gameObject"));
         exportRow = NULL;
     }
-    Object *rows[] = {versionRow, row, combatRow, perfHudRow, replayRow, debugRow, exportRow, skillRow, latencyRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3], extraRows[4],
+    Object *rows[] = {versionRow, row, combatRow, perfHudRow, replayRow, debugRow, exportRow, skillRow, latencyRow, hapticsRow, extraRows[0], extraRows[1], extraRows[2], extraRows[3], extraRows[4],
                       extraRows[BPPModeRow], extraRows[BPPSizeRow]};
     _modeRow = unity.gchandle_new(extraRows[BPPModeRow], false);
     _sizeRow = unity.gchandle_new(extraRows[BPPSizeRow], false);
@@ -2700,6 +2711,13 @@ static Object *ConfigureChoice(Object *root, Object *donorRoot, int row, int ind
             _previousPerfHudSetting = perfHudOn;
             BPPDebugPerfHUDSetEnabled(perfHudOn);
         }
+    }
+    Object *hapticsToggle = _hapticsSetting ? unity.gchandle_get_target(_hapticsSetting) : NULL;
+    Object *hapticsValue = Get(hapticsToggle, "get_isOn");
+    if (UnityIsClass(hapticsValue, "Boolean") && BoxedTrue(hapticsValue) != _previousHapticsSetting) {
+        _previousHapticsSetting = BoxedTrue(hapticsValue);
+        [NSUserDefaults.standardUserDefaults setBool:_previousHapticsSetting forKey:BPPHapticsKey];
+        BPPHapticsSetEnabled(_previousHapticsSetting);
     }
     Object *latencyToggle = _latencySetting ? unity.gchandle_get_target(_latencySetting) : NULL;
     Object *latencyValue = latencyToggle ? Get(latencyToggle, "get_isOn") : NULL;
@@ -4468,6 +4486,7 @@ static NSArray<NSNumber *> *CreateTooltipMasks(Object *controller) {
     Object *player = snapshot.player;
     BOOL combat = snapshot.combat;
     NSTimeInterval now = snapshot.now;
+    BPPHapticsTick(snapshot);
     BPPRunSkillTick(snapshot);
     PresentSkillOverlay(snapshot);
     [self.previewSettings pollExtras];

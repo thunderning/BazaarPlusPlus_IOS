@@ -73,6 +73,7 @@ run_objc() {
     printf '%s passed\n' "$name"
 }
 
+run_c haptics_policy src/ios/HapticsPolicy.c
 run_c network_latency src/ios/NetworkLatencyMath.c src/ios/OverlayLayoutMath.c -lm
 run_c overlay_layout src/ios/OverlayLayoutMath.c -lm
 run_c version_check src/ios/VersionCheckMath.c

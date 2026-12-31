@@ -1,6 +1,8 @@
 #include <math.h>
 #import <Foundation/Foundation.h>
 
+#define BPPHapticsKey @"BPPHaptics"
+BOOL BPPHapticsPreference(NSUserDefaults *defaults);
 #define BPPNetworkLatencyKey @"BPPNetworkLatency"
 BOOL BPPLatencyPreference(NSUserDefaults *defaults);
 #define EnableRunSkillImpact @"EnableRunSkillImpact"

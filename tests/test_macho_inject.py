@@ -1,5 +1,6 @@
 import hashlib
 import os
+import plistlib
 import struct
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import inject_ipa
 import build_plugin  # noqa: E402
 import macho_inject  # noqa: E402
 
@@ -114,6 +116,19 @@ def verify_adhoc_signature(binary):
 
 
 class MachoInjectTests(unittest.TestCase):
+    def test_game_mode_preserves_format_and_nested_keys(self):
+        for fmt in (plistlib.FMT_BINARY, plistlib.FMT_XML):
+            with self.subTest(fmt=fmt):
+                info = {"LSSupportsGameMode": False, "LSApplicationCategoryType": "old",
+                        "custom": ["中文", {"bytes": b"data"}]}
+                original = plistlib.dumps(info, fmt=fmt)
+                result = inject_ipa.game_mode_plist(original, info)
+                updated = plistlib.loads(result, fmt=fmt)
+                self.assertIs(updated["LSSupportsGameMode"], True)
+                self.assertEqual(updated["LSApplicationCategoryType"], "public.app-category.games")
+                self.assertEqual(updated["custom"], info["custom"])
+                self.assertEqual(inject_ipa.game_mode_plist(result, updated), result)
+
     def test_inject_adds_dylib_and_valid_signature(self):
         exe = make_minimal_arm64_exe(cryptid=0, with_rpath=False, with_code_sig=True)
         patched = macho_inject.inject_load_dylib(exe)

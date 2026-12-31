@@ -148,7 +148,8 @@ static NSString *Summary(NSDictionary *snapshot, NSDictionary *fields, NSString 
         [text appendFormat:@"%@=%@\n", key, Label([fields objectForKey:key])];
     for (NSString *key in @[@"fpsMode", @"framePriority", @"previewAlways", @"previewFontPercent",
                             @"scalePercent", @"rankMode", @"bilingual", @"skillImpact",
-                            @"historyRuns", @"pending", @"sending", @"done", @"failed",
+                            @"haptics", @"hapticsCore", @"hapticsRunning", @"hapticsFallback",
+                            @"hapticsHooks", @"hapticsListeners", @"historyRuns", @"pending", @"sending", @"done", @"failed",
                             @"prevSessionClean", @"prevInBackground", @"prevMemWarnings", @"prevWebResets", @"prevPeakMB",
                             @"memWarnings", @"webResets", @"footprintMB"]) {
         id number = [fields objectForKey:key];
@@ -275,6 +276,7 @@ NSDictionary *BPPDiagnosticExport(NSString *cache, NSDictionary *snapshot, NSDic
 #import "SessionHealth.h"
 #import "VersionCheck.h"
 #import "QoL.h"
+#import "HapticsObserver.h"
 #include <sys/sysctl.h>
 
 static BPPDiagnosticSession *DiagnosticSession(void) {
@@ -296,6 +298,7 @@ static NSDictionary *DiagnosticFields(NSDictionary *counts) {
     size_t length = sizeof(model);
     NSString *machine = sysctlbyname("hw.machine", model, &length, NULL, 0) == 0
         ? [NSString stringWithUTF8String:model] : nil;
+    BPPHapticsHealth haptics = BPPHapticsGetHealth();
     NSMutableDictionary *fields = [@{
         @"pluginVersion":@BPP_PLUGIN_VERSION, @"BPP_BUILD_MARKER":@BPP_BUILD_MARKER,
         @"CFBundleShortVersionString":game[@"CFBundleShortVersionString"] ?: @"unknown",
@@ -307,6 +310,9 @@ static NSDictionary *DiagnosticFields(NSDictionary *counts) {
         @"previewFontPercent":@(BPPPreviewPercent(defaults)),
         @"scalePercent":@(ScalePercent([defaults integerForKey:BPPScale])),
         @"rankMode":@(BPPRankPreference(defaults)), @"bilingual":@([defaults boolForKey:BPPNames]),
+        @"haptics":@(BPPHapticsPreference(defaults)), @"hapticsCore":@(haptics.supported),
+        @"hapticsRunning":@(haptics.running), @"hapticsFallback":@(haptics.fallback),
+        @"hapticsHooks":@(BPPHapticsHookMask()), @"hapticsListeners":@(BPPHapticsListenerCount()),
         @"skillImpact":@(BPPRunSkillPreference(defaults))
     } mutableCopy];
     [fields addEntriesFromDictionary:counts];
