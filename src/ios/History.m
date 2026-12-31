@@ -775,21 +775,27 @@ static void RecordHistory(GameFrameSnapshot *frame, BOOL playback) {
         writer = [BPPCheckpointWriter new];
         __block NSDictionary *restored = nil;
         BOOL edge = BPPHistoryEdge(&evidence, BPPBoundaryStart, sample, empty, frame.now, current.day);
-        if (edge) {
+        BOOL resume = !summary && evidence.returning && current.wins >= 0 && current.losses >= 0;
+        evidence.returning = false;
+        if (edge || resume) {
             // One ordered lookup at a qualified start, after any queued checkpoint.
             // No managed pointer crosses the boundary.
             dispatch_sync(BPPHistoryQueue(), ^{
                 BPPHistoryLink link = {sample.run, sample.account, 0};
                 restored = BPPHistoryRestore(BPPHistoryDatabase(), &link, hero, current.day, current.wins, current.losses);
+                // An empty dictionary means the key is unused. Only a verified
+                // edge can reserve that key for a new UUID.
+                if (!edge && !restored[@"summary"]) restored = nil;
                 if (restored) writer.link = link;
             });
-            if (!restored) evidence.bound = false;
+            evidence.bound = restored != nil;
         }
         summary = restored[@"summary"];
         latest = restored[@"latest"];
         battles = [restored[@"battles"] mutableCopy];
         if (BPPDebugLogIsEnabled()) BPPDebugLog(@"history", [NSString stringWithFormat:
-            @"restore %@ run=%d acc=%d edge=%d", summary ? @"hit" : @"miss", !!sample.run, !!sample.account, edge]);
+            @"restore %@ run=%d acc=%d edge=%d resume=%d", summary ? @"hit" : @"miss",
+            !!sample.run, !!sample.account, edge, resume]);
         if (summary) {
             currentRunID = summary[@"id"];
             NSDictionary *last = battles.lastObject;

@@ -340,6 +340,8 @@ static BOOL Normalize(Object *sim) {
 
 // Only the saved single-battle session owns these handles. No selection is saved.
 static NRIScope identity;
+static GCHandle priorOpponent;
+static BOOL ReadSimOpponent(Object **value);
 static const char *recordedHero, *originalHero, *portraitTier;
 
 static const char *Token(id value) {
@@ -397,15 +399,20 @@ static void WriteHero(Object *target,const char *name,BOOL menu) {
     Call(method,target,(void *[]){unity.object_unbox(hero),&notify},NULL);
 }
 
-static void BeginIdentity(void) {
+static BOOL BeginIdentity(void) {
+    // Snapshot before ResetRunData, even if no player portrait is available.
+    Object *prior=NULL;
+    if (!ReadSimOpponent(&prior)) return NO;
+    if (prior && !(priorOpponent=unity.gchandle_new(prior,false))) return NO;
     recordedHero=NRIHero(Token([[recordedOpening objectForKey:@"player"] objectForKey:@"hero"]));
-    if (!HeroBox(recordedHero)) { recordedHero=NULL; return; }
+    if (!HeroBox(recordedHero)) { recordedHero=NULL; return YES; }
     ReadHero(Live(0),&originalHero);
     Object *menu=MenuSelection();
     const char *before=NULL;
     if (ReadHero(menu,&before) && before && strcmp(before,recordedHero) &&
         Claim(&identity.menu,menu,before,recordedHero))
         WriteHero(menu,recordedHero,YES);
+    return YES;
 }
 
 static Object *RefreshHero(NRIScope scope,Object *board) {
@@ -468,10 +475,15 @@ static BOOL ReadSimOpponent(Object **value) {
     return ok;
 }
 
+static BOOL KnownOpponentSlot(Object *opponent) {
+    Object *current=NULL;
+    return ReadSimOpponent(&current) &&
+        (!current || current==opponent || current==Target(priorOpponent));
+}
+
 static BOOL PrepareOpponent(Object *sim) {
     // Handle can publish the payload even when portrait metadata is missing.
-    Object *current=NULL;
-    if (!ReadSimOpponent(&current) || current) return NO;
+    if (!KnownOpponentSlot(NULL)) return NO;
     ClassInfo *type=SIM("SimPvpOpponent");
     Object *payload=FIELD(FIELD(sim,"CurrentState"),"PvpOpponent");
     if (!type || unity.class_is_valuetype(type) || (payload && ClassOf(payload)!=type)) return YES;
@@ -488,7 +500,8 @@ static BOOL PrepareOpponent(Object *sim) {
     // Claim the decoded instance before Handle can publish it, including on
     // partial startup failure. Never adopt a pre-existing live opponent.
     Object *opponent=payload ?: unity.object_new(type);
-    if (!opponent || !Claim(&identity.opponent,opponent,NULL,chosen.hero)) return NO;
+    if (!opponent || opponent==Target(priorOpponent) ||
+        !Claim(&identity.opponent,opponent,NULL,chosen.hero)) return NO;
     if (!NRIHero(hero)) SetOptionalEnum(opponent,"set_Hero",box);
     if (!name.length && chosen.name)
         Invoke(opponent,"set_Name",1,(void *[]){unity.string_new(chosen.name)});
@@ -502,15 +515,14 @@ static BOOL PrepareOpponent(Object *sim) {
 }
 
 static void ApplyOpponent(void) {
-    Object *opponent=Target(identity.opponent.target),*current=NULL;
-    if (!StillOwned(identity.opponent,opponent) || !ReadSimOpponent(&current) ||
-        (current && current!=opponent)) return;
+    Object *opponent=Target(identity.opponent.target);
+    if (!StillOwned(identity.opponent,opponent) || !KnownOpponentSlot(opponent)) return;
     const MethodInfo *apply=Overload(DATA,"ApplySimPvpOpponent",1,0,ClassOf(opponent));
     if (apply) {
         Call(apply,NULL,(void *[]){opponent},NULL);
         return; // A throwing Apply may already have changed game state.
     }
-    if (ReadSimOpponent(&current) && !current)
+    if (KnownOpponentSlot(opponent))
         Static(DATA,"set_SimPvpOpponent",1,(void *[]){opponent});
 }
 
@@ -531,11 +543,15 @@ static BOOL LoadOpponentSkin(BOOL allowPair) {
     return single && Await(Call(single,collection,args,NULL));
 }
 
-static BOOL Inject(void) {
+static BOOL Inject(NSString **failure) {
     Object *p=Target(processor),*seq=Target(saved),*msg=FIELD(seq,"SpawnMessage");
     Object *sim=FIELD(msg,"<Data>k__BackingField");
     if (!Normalize(sim) || !Normalize(FIELD(FIELD(seq,"DespawnMessage"),"<Data>k__BackingField"))) return NO;
-    if (!PrepareOpponent(sim) || !Invoke(p,"set_LastCombatSequence",1,(void *[]){seq})) return NO;
+    if (!PrepareOpponent(sim)) {
+        *failure=@"无法安全准备回放对手";
+        return NO;
+    }
+    if (!Invoke(p,"set_LastCombatSequence",1,(void *[]){seq})) return NO;
     const MethodInfo *handle=Overload(ClassOf(p),"Handle",1,0,ClassOf(msg));
     if (!UnityUnboxBool(Call(handle,p,(void *[]){msg},NULL)) ||
         !Static(DATA,"UpdateFromGameSimAsync",1,(void *[]){msg})) return NO;
@@ -1005,8 +1021,8 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
             // Only preflight can positively identify the cold, unset lobby.
             REQUIRE(Target(saved) && (UnityIsKind(state,GAME("EmptyState")) || (!state && NRLiveLobby())),
                     @"无法确认大厅状态");
+            REQUIRE(BeginIdentity(),@"无法保存大厅对手");
             dirty=YES;
-            BeginIdentity();
             REQUIRE(Static(DATA,"ResetRunData",0,NULL),@"重置局内数据失败");
             ApplyPlayer(NULL);
             REQUIRE(Await(Scene("LoadScene",NRGameScene)),@"加载游戏场景失败");
@@ -1060,7 +1076,7 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
             return NRInject;
         case NRInject:
             REQUIRE(Handler() && Target(processor)==UnityStaticFieldObject(APP,"_messageProcessor") &&
-                    Inject(),@"开场消息处理或属性初始化失败");
+                    Inject(failure),*failure ?: @"开场消息处理或属性初始化失败");
             return NROpening;
         case NROpening:
             REQUIRE(Restore(),@"开场事件、棋盘或技能恢复失败");
@@ -1169,6 +1185,7 @@ static void ReleaseIdentity(NRIScope *scope) {
     Drop(&scope->menu.target);
     Drop(&scope->player.target);
     Drop(&scope->opponent.target);
+    Drop(&priorOpponent);
 }
 
 static BOOL RestoreIdentity(NRIScope owned) {
@@ -1190,8 +1207,9 @@ static BOOL RestoreIdentity(NRIScope owned) {
     // A global reset could also clear an unreadable or replaced opponent.
     Object *current=NULL;
     if (!ReadSimOpponent(&current)) return NO;
-    if (!current) return YES;
-    if (!StillOwned(owned.opponent,current) ||
+    // Startup may fail on either side of the claim, before publication.
+    if (!current || current==Target(priorOpponent)) return YES;
+    if (!owned.opponent.target || !StillOwned(owned.opponent,current) ||
         !Static(DATA,"set_SimPvpOpponent",1,(void *[]){NULL}) ||
         !ReadSimOpponent(&current) || current) return NO;
     Static(GAME("CollectionManager"),"UnregisterOpponentCollectibles",0,NULL);

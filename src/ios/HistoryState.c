@@ -89,7 +89,12 @@ bool BPPHistoryEdge(BPPHistoryEvidence *s, BPPBoundary event, BPPHistoryIdentity
         // binding and a return transition, even on the first day.
         bool accept = same && sample.run && recent &&
             (s->fresh || (s->bound && s->lobby && s->returning && day >= 1));
-        *s = (BPPHistoryEvidence){.last = valid ? sample : (BPPHistoryIdentity){0}, .bound = accept};
+        // A foreground gap can erase the edge while the cache still holds
+        // the same run. Permit a lookup only, never a new binding on this path.
+        bool returning = !accept && valid && sample.run && day > 1 && !s->ambiguous &&
+            (!s->last.account || sameAccount) && (!s->last.run || same);
+        *s = (BPPHistoryEvidence){.last = valid ? sample : (BPPHistoryIdentity){0},
+                                  .bound = accept, .returning = returning};
         return accept;
     }
     if (!valid || event == BPPBoundaryEnd || !sameAccount) {

@@ -58,10 +58,11 @@ static Object *runHero,*menuHero,*liveOpponent;
 static Object common={"EHero"},replacement={"SimPvpOpponent"},emptyState={"EmptyState"};
 static Object recording={"CombatSequenceMessages"},otherRecording={"CombatSequenceMessages"};
 static Object *currentState=&state,*currentSequence=&recording;
-static BOOL missingOpponentGetter,missingHeroGetter,throwApply,appReset;
+static BOOL missingOpponentGetter,missingHeroGetter,throwApply,hasApply,appReset;
 static Object *unreadableHero;
 static int applyCalls;
 static int refreshes,unregisters,opponentReads,failRead,opponentWrites;
+static bool ReferenceType(ClassInfo *k) { return false; }
 static bool ClassReady(const ClassInfo *k) { return true; }
 static uint32_t StaticFlags(const MethodInfo *m,uint32_t *flags) { return 0x10; }
 static Object proc={"NetMessageProcessor"},shared={"SharedVariablesSO"},instance={"GameInstance"};
@@ -78,7 +79,7 @@ static Object *TypeObjectStub(const Type *t) {
 }
 static const Type *ClassType(ClassInfo *k) { return (const Type *)k; }
 static void *Unbox(Object *o) { return o; }
-UnityApi unity={.class_is_inited=ClassReady,.method_get_flags=StaticFlags,
+UnityApi unity={.class_is_valuetype=ReferenceType,.class_is_inited=ClassReady,.method_get_flags=StaticFlags,
     .gchandle_new=RootObject,.string_new=String,.object_new=Allocate,.method_get_param=Param,.class_from_type=FromType,.type_get_object=TypeObjectStub,.class_get_type=ClassType,.object_get_class=ObjectClass,.gchandle_get_target=Unroot,.gchandle_free=Free,.object_unbox=Unbox};
 ClassInfo *FindClass(const char *ns,const char *name) { return (ClassInfo *)name; }
 BOOL UnityIsClass(Object *o,const char *name) { return o && !strcmp(o->kind,name); }
@@ -101,6 +102,8 @@ static Object health={"HealthBarController"},healthGo={"GameObject"};
 BOOL UnityUnboxFloat(Object *value,float *out) { return NO; }
 NSString *UnityManagedString(Object *value) { return nil; }
 Object *UnityFieldObject(Object *o,const char *field) {
+    if (o==&recording && !strcmp(field,"CurrentState")) return &state;
+    if (o==&state && !strcmp(field,"PvpOpponent")) return &simOpponent;
     if (o==&state && !strcmp(field,"_sequence")) return currentSequence;
     if (o==&service && !strcmp(field,"playerBoardUI")) return servicePlayer;
     if (o==&service && !strcmp(field,"opponentBoardUI")) return serviceOpponent;
@@ -142,6 +145,7 @@ Object *Get(Object *o,const char *method) {
         if (o==&menuChoice) return menuHero;
         if (o==&simOpponent || o==&replacement) return &jules;
     }
+    if (o==&simOpponent && !strcmp(method,"get_PlayerLoadout")) return &optional;
     if (!strcmp(method,"get_IsHealthBarActive")) return &done;
     if (healthTrace && o==&rm && (!strcmp(method,"get_Player") || !strcmp(method,"get_Opponent"))) return &player;
     if (o==&playerUI && !strcmp(method,"get_gameObject")) return playerUIDestroyed ? NULL : &playerGo;
@@ -236,9 +240,10 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
         return Get(o,name);
     }
     if (!strcmp(name,"ApplySimPvpOpponent")) {
-        assert(throwApply && args[0]==&simOpponent);
+        assert((throwApply || hasApply) && args[0]==&simOpponent);
         applyCalls++;
-        if (ok) *ok=NO;
+        if (throwApply) { if (ok) *ok=NO; }
+        else liveOpponent=args[0];
         return NULL;
     }
     if (!strcmp(name,"get_SimPvpOpponent")) {
@@ -312,7 +317,7 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     return NULL;
 }
 const MethodInfo *Overload(ClassInfo *c,const char *n,int count,unsigned i,ClassInfo *k) {
-    if (throwApply && !strcmp(n,"ApplySimPvpOpponent")) return (const MethodInfo *)n;
+    if ((throwApply || hasApply) && !strcmp(n,"ApplySimPvpOpponent")) return (const MethodInfo *)n;
     if (!strcmp(n,"SetHero") || !strcmp(n,"set_Hero") || !strcmp(n,"RefreshPlayerPortraitAsync"))
         return (const MethodInfo *)n;
     if (!strcmp(n,"FindObjectsByType")) {
@@ -388,11 +393,61 @@ static void StartOwnedReplay(void) {
 static void AssertSafeExit(void) {
     Object *before=liveOpponent;
     NREngineExit(YES);
-    assert(!dirty && !identity.opponent.target && !identity.player.target);
+    assert(!dirty && !priorOpponent && !identity.opponent.target && !identity.player.target);
     NREngineExit(NO);
     NREngineRelease();
     assert(!appReset && !reset && !returnedToMenu && !loadedMenu);
     assert(liveOpponent==before && !opponentWrites && !unregisters);
+}
+
+static void TestLobbyOpponent(void) {
+    Object prior={"SimPvpOpponent"};
+    for (int i=0;i<6;i++) {
+        saved=(GCHandle)&recording;
+        manager=(GCHandle)&rm;
+        currentState=&emptyState;
+        dirty=YES;
+        liveOpponent=&prior;
+        returnedToMenu=loadedMenu=reset=appReset=NO;
+        opponentWrites=unregisters=failRead=opponentReads=0;
+        runHero=menuHero=&mak;
+        recordedOpening=@{@"player":@{@"hero":@"Jules"}};
+        assert(BeginIdentity() && Target(priorOpponent)==&prior);
+        ApplyPlayer(i==1 ? &board : NULL);
+        assert(identity.warm==(i==1));
+        if (i==4) {
+            liveOpponent=&replacement;
+            assert(!PrepareOpponent(&recording));
+            AssertSafeExit();
+            continue;
+        }
+        if (i!=2) {
+            assert(PrepareOpponent(&recording));
+            assert(Target(identity.opponent.target)==&simOpponent && liveOpponent==&prior);
+        }
+        if (i==5) {
+            liveOpponent=&replacement;
+            ApplyOpponent();
+            AssertSafeExit();
+            continue;
+        }
+        if (i<2) {
+            // Cold board uses the legacy setter, warm board the managed Apply.
+            hasApply=i==1;
+            applyCalls=0;
+            ApplyOpponent();
+            hasApply=NO;
+            assert(liveOpponent==&simOpponent && opponentWrites==1-i && applyCalls==i);
+            currentState=&state;
+        }
+        assert([NREngineExit(i>=2) isEqual:@"原生返回"] && returnedToMenu && !loadedMenu);
+        assert(runHero==&mak && menuHero==&mak);
+        assert(!priorOpponent);
+        if (i<2) assert(!liveOpponent && opponentWrites==2-i && unregisters==1);
+        else assert(liveOpponent==&prior && !opponentWrites && !unregisters);
+        NREngineRelease();
+    }
+    puts("Lobby opponent cold/warm replay, startup abort and replacement guards passed");
 }
 
 static void TestCleanupGuards(void) {
@@ -503,7 +558,9 @@ static void TestCleanupGuards(void) {
     runHero=menuHero=&mak;
     recordedOpening=@{@"player":@{@"hero":@"Jules"}};
     int before=refreshes;
+    liveOpponent=NULL;
     BeginIdentity();
+    liveOpponent=&simOpponent;
     ApplyPlayer(&board);
     assert(runHero==&jules && menuHero==&jules && refreshes==before+1);
     menuHero=&common;
@@ -773,6 +830,7 @@ int main(void) {
         assert(liveOpponent==&simOpponent && unregisters==1 && refreshes==1);
         currentSequence=&recording;
         TestCleanupGuards();
+        TestLobbyOpponent();
         puts("Replay isolation, completion, task failure, native exit and fallback passed");
     }
 }
