@@ -249,7 +249,7 @@ try {
   await page.evaluate(() => {
     window.runs.push({...window.runs[0],id:"3"},{...window.runs[0],id:"4"});
     Object.assign(window.runs[3], {mode:"Tournament"});
-    Object.assign(window.runs[4], {mode:"Ranked",endRank:{source:"sdk",rank:"Legendary",rating:160,peakRating:160},ratingDelta:10,isNewPeak:true});
+    Object.assign(window.runs[4], {mode:"Ranked",endRank:{source:"sdk",rank:"Legendary",division:0,rating:160,peakRating:160},ratingDelta:10,isNewPeak:true});
     window.runs.push({...window.runs[4],id:"5",finished:true,current:false,
       endRank:{source:"sdk",rank:"Gold",division:2,rating:0,peakRating:0}});
     window.turret = true;
@@ -343,7 +343,7 @@ try {
     }));
     window.runs[1].firstRank = {source:"sdk",rank:"Silver",division:3};
     window.runs[2].endRank = {source:"sdk",rank:"Legendary",division:0,rating:1530};
-    window.runs[3].endRank = {source:"sdk",rank:"Legendary",division:0};
+    window.runs[3].endRank = {source:"sdk",rank:"Legendary",division:6}; // Invalid division falls back to firstRank.
     return window.openHistory();
   });
   await root.getByText("第 1-6 局 · 共 8 局").waitFor();
