@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYLIB_INSTALL_NAME = "@rpath/BazaarPlusPlus.dylib"
 DEFAULT_SDK_VERSION = "26.2.0"
 
-C_SOURCES = ("HapticsPolicy.c", "NetworkLatencyMath.c", "VersionCheckMath.c", "AudioBankPolicy.c", "RankDisplayMath.c", "CollectionFilterMath.c", "UnityRuntimeCache.c", "GameFrameSchedule.c", "PowerGovernorMath.c", "TooltipDockMath.c", "OverlayLayoutMath.c", "HistoryState.c", "HistoryStore.c", "NativeReplayStore.c", "NativeReplayGate.c", "BundleV6MsgPack.c")
+C_SOURCES = ("HapticsPolicy.c", "NetworkLatencyMath.c", "VersionCheckMath.c", "AudioBankPolicy.c", "RankDisplayMath.c", "CollectionFilterMath.c", "UnityRuntimeCache.c", "GameFrameSchedule.c", "PowerGovernorMath.c", "TooltipDockMath.c", "OverlayLayoutMath.c", "HistoryState.c", "HistoryStore.c", "NativeReplayStore.c", "NativeReplayGate.c", "NativeReplayIdentity.c", "BundleV6MsgPack.c")
 OBJC_SOURCES = (
     "NetworkLatency.m", "NetworkLatencyView.m",
     "Launcher.m",

@@ -226,6 +226,32 @@ static void largeArchive(void) {
     puts("3000 runs, 1500 filtered, final 6 returned under 1024 bytes");
 }
 
+static void resume_without_battles(void) {
+    sqlite3 *db = BPPHistoryOpen(":memory:");
+    BPPHistoryLink link = {123,456,0}, other = {123,789,0}, fresh = {124,456,0};
+    const char *head = "{\"id\":\"same\",\"firstSeen\":1,\"time\":2,\"finished\":false,\"hero\":\"Mak\",\"day\":3,\"wins\":1,\"losses\":1,\"count\":0}";
+    const char *body = "{\"schema\":2,\"latest\":{},\"battles\":[]}";
+    assert(BPPHistorySaveLinked(db,link,"same",2,false,head,body));
+    assert(!BPPHistoryRestore(db,&other,@"Mak",3,1,1));
+    assert([BPPHistoryRestore(db,&fresh,@"Mak",3,1,1) count]==0);
+    assert(!BPPHistoryRestore(db,&link,@"Mak",1,0,0));
+    assert(!BPPHistoryRestore(db,&link,@"Mak",3,1,0));
+    assert(!BPPHistoryRestore(db,&link,@"Jules",3,1,1));
+    NSDictionary *checkpoint = BPPHistoryRestore(db,&link,@"Mak",3,1,1);
+    NSString *key = [[checkpoint objectForKey:@"summary"] objectForKey:@"id"];
+    assert([key isEqual:@"same"] && ![[checkpoint objectForKey:@"battles"] count]);
+    assert(BPPHistorySaveLinked(db,link,key.UTF8String,3,false,head,body));
+    char *rows = BPPHistoryList(db);
+    NSString *expected = [NSString stringWithFormat:@"[%@]",[NSString stringWithUTF8String:head]];
+    assert(rows && [[NSString stringWithUTF8String:rows] isEqual:expected]);
+    sqlite3_free(rows);
+    checkpoint = BPPHistoryRestore(db,&link,@"Mak",3,1,1);
+    assert(checkpoint && link.generation==2);
+    assert(BPPHistorySaveLinked(db,link,key.UTF8String,4,true,head,body));
+    assert(!BPPHistoryRestore(db,&link,@"Mak",3,1,1));
+    sqlite3_close(db);
+}
+
 static void restore(void) {
     sqlite3 *db = BPPHistoryOpen(":memory:");
     BPPHistoryLink link = {123,456,0};
@@ -333,11 +359,15 @@ static void replayOpening(void) {
     sqlite3 *db=BPPHistoryOpen(path);
     NSDictionary *hand=@{@"board":@[@{@"instanceId":@"i",@"slot":@2}],@"skills":@[@{@"instanceId":@"s"}]};
     NSDictionary *battle=@{@"id":@"b",@"cards":hand,@"attributes":@{@"Level":@3},
-        @"opponent":@{@"cards":hand},@"duringCombat":@{@"cards":@{}}};
+        @"opponent":@{@"cards":hand,@"hero":@"Mak",@"name":@"??",@"rank":@"Gold"},@"duringCombat":@{@"cards":@{}}};
     NSData *json=[NSJSONSerialization dataWithJSONObject:@{@"battles":@[@{@"id":@"a"},battle]} options:0 error:NULL];
     NSString *body=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-    assert(BPPHistorySave(db,"r",1,true,"{}",body.UTF8String));
+    assert(BPPHistorySave(db,"r",1,true,"{\"id\":\"r\",\"hero\":\"Dooley\"}",body.UTF8String));
     NSDictionary *opening=BPPHistoryReplayOpening(path,@"r",@"b");
+    assert([[opening valueForKeyPath:@"player.hero"] isEqual:@"Dooley"]);
+    assert([[opening valueForKeyPath:@"opponent.hero"] isEqual:@"Mak"]);
+    assert([[opening valueForKeyPath:@"opponent.name"] isEqual:@"??"]);
+    assert([[opening valueForKeyPath:@"opponent.rank"] isEqual:@"Gold"]);
     assert([[opening valueForKeyPath:@"player.cards"] isEqual:hand]);
     assert([[opening valueForKeyPath:@"opponent.cards"] isEqual:hand]);
     assert([[opening valueForKeyPath:@"player.attributes.Level"] isEqual:@3]);
@@ -369,6 +399,7 @@ int main(void) {
         replayOpening();
         tooltip();
         restore();
+        resume_without_battles();
         exercise(1);
         exercise(2); // Shared runs_v2 schema with 0.5.9
         exercise(3);

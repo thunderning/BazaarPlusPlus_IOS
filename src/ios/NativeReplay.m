@@ -345,7 +345,17 @@ static void ReplyLaunch(id result, NSString *error) {
 static void StopPlayback(NSString *error) {
     if (!NRGuarded(&playback) || playback.phase>=NRReturning) return;
     playError=error ? [NSString stringWithFormat:@"%@ · %@",Stage(playback.phase),error] : nil;
-    Note(error ? @"failed" : @"exit");
+    if (!error) Note(@"exit");
+    else if (BPPDebugLogIsEnabled()) {
+        NSString *tag = [@{@"无法保存大厅对手":@"opponent-snapshot",
+            @"无法安全准备回放对手":@"opponent-prepare",
+            @"开场消息处理或属性初始化失败":@"inject",
+            @"游戏已切换对局或回放序列":@"session-changed",
+            @"游戏异步任务失败或已取消":@"task",
+            @"等待超时":@"timeout", @"回放启动超时":@"startup-timeout",
+            @"游戏接口异常":@"exception"} objectForKey:error];
+        Note([NSString stringWithFormat:@"failed reason=%@",tag ?: @"other"]);
+    }
     if (!NRStop(&playback,Now())) return;
     if (NRRestoreCover(&handoff)) {
         [[CoreWebHost sharedHost] endReplayCover];
@@ -359,8 +369,14 @@ static void StopPlayback(NSString *error) {
     overlay=nil;
     @try { BPPCombatSetSavedReplay(NO); }
     @catch (__unused NSException *exception) { Note(@"恢复速度异常"); }
-    @try { NREngineExit(error!=nil); Note(@"engine-exit"); }
-    @catch (__unused NSException *exception) { Note(@"退出异常"); }
+    @try {
+        NSString *result=NREngineExit(error!=nil);
+        if (BPPDebugLogIsEnabled()) {
+            NSString *tag=[@{@"未切场":@"unchanged", @"已切换对局":@"guarded", @"原生返回":@"native",
+                @"回退加载大厅":@"fallback", @"回退失败":@"failed"} objectForKey:result];
+            Note([NSString stringWithFormat:@"engine-exit result=%@",tag ?: @"other"]);
+        }
+    } @catch (__unused NSException *exception) { Note(@"engine-exit result=exception"); }
     NREngineRelease();
 }
 static void ReplayAgain(void) {

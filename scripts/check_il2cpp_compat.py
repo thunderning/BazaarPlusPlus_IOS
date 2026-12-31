@@ -607,17 +607,27 @@ TheBazaar.Data get_SimPvpOpponent/0 ?get_SelectedPlayMode/0
 ?BazaarGameShared.Infra.Messages.GameSimEvents.GameSimEventSocketsUnlocked
 ?TheBazaar.AppState TryPushState/0 _messageProcessor _sharedVariablesSo _gameSimHandler Reset/0
 ?TheBazaar.ReplayState Replay/0
-?TheBazaar.Data ResetRunData/0 GetOrCreateCard/3 RegisterPlayerHealthBar/1
+TheBazaar.Data ResetRunData/0 get_SimPvpOpponent/0 set_SimPvpOpponent/1 ?MenuSelection ?ApplySimPvpOpponent/1 ?GetOrCreateCard/3 ?RegisterPlayerHealthBar/1
+?TheBazaar.MenuSelection get_Hero/0 SetHero/2
+BazaarGameClient.Domain.Models.Run get_Player/0
+BazaarGameClient.Domain.Models.Player get_Hero/0 set_Hero/1
+BazaarGameShared.Domain.Core.Types.EHero Common Hero8|TheDragons
+BazaarGameShared.Domain.Core.Types.ETier Bronze
+BazaarGameShared.Infra.Messages.GameSimEvents.GameSim CurrentState
+BazaarGameShared.Infra.Messages.GameSimEvents.SimUpdateRunState PvpOpponent
+BazaarGameShared.Infra.Messages.GameSimEvents.SimPvpOpponent get_Hero/0 get_Name/0 get_Rank/0 get_PlayerLoadout/0 ?set_Hero/1 ?set_Name/1 ?set_Rank/1 ?set_PlayerLoadout/1
+?BazaarGameShared.TempoNet.Models.BazaarCollectionLoadout .ctor/0 heroSkinIds cardSkinIds accountId
+?System.Reflection.MethodBase Invoke/2
 ?TheBazaar.DataExtensions TryAddToContainer/2 Update/3
 ?TheBazaar.Events LoadingScreenFadeOut RunInterrupted TryShowEmptyOpponentHealthBar TryRefillOpponentHealthBar
 ?TheBazaar.GameInstance _sharedVariablesSo
 ?TheBazaar.NetMessageProcessor set_LastCombatSequence/1 get_LastCombatSequence/0 Handle/1 CombatSequenceCreated
 ?TheBazaar.GameSimHandler ProcessEvents/1 ProcessCardSpawnedEvents/3
 ?TheBazaar.SkillPresentationManager Initialize/1
-?TheBazaar.CollectionManager GetEquippedHeroSkin/1
+TheBazaar.CollectionManager GetEquippedHeroSkin/1 ?GetEquippedHeroSkin/2 ?UnregisterOpponentCollectibles/0
 ?RunManager _baseBoardReference BoardBuilder ReturnToMainMenu/0
 ?BoardBuilder .ctor/0 SetUpBoard/1 LoadHeroPortraitAsync/4
-?BoardManager GetAnchor/2 ShowPlayerPortraitInOpponentSocket/0
+?BoardManager GetAnchor/2 RefreshPlayerPortraitAsync/1
 ?GameServiceManager Init/1
 ?SceneLoader LoadScene/6 LoadSceneAdditive/2 SetActiveScene/2 LoadingComplete/0 UnloadScene/2
 ?UnityEngine.Object FindObjectsByType/3

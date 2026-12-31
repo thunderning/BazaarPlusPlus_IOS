@@ -519,6 +519,31 @@ static void linked_checkpoints(void) {
     sqlite3_close(db);
     assert(!remove(path));
 }
+static void resume_without_edge(void) {
+    BPPHistoryIdentity id = {7,1};
+    BPPHistoryEvidence e = {0};
+    BPPHistoryEdge(&e, BPPBoundaryLobby, id, false, 480, 0);
+    BPPHistoryEdge(&e, BPPBoundaryTransition, id, false, 490, 0);
+    assert(!BPPHistoryEdge(&e, BPPBoundaryStart, id, false, 495, 3));
+    assert(e.returning && !e.bound);
+    BPPHistoryProgress saved = {"Mak",3,1,1};
+    assert(BPPHistoryContinues(e.returning, saved, saved));
+    assert(!BPPHistoryContinues(e.returning, saved, (BPPHistoryProgress){"Jules",3,1,1}));
+    assert(!BPPHistoryContinues(e.returning, saved, (BPPHistoryProgress){"Mak",2,1,1}));
+    assert(!BPPHistoryContinues(e.returning, saved, (BPPHistoryProgress){"Mak",3,0,1}));
+    BPPHistoryState state = {.active=true, .wins=1, .losses=1};
+    assert(!BPPHistoryObserve(&state, BPPHistoryPlay, 1, 1));
+    assert(BPPHistoryObserve(&state, BPPHistoryPvp, 1, 1)==BPPHistoryBattle);
+    for (int i=0;i<6;i++) {
+        e = (BPPHistoryEvidence){.last=id, .ambiguous=i==5};
+        BPPHistoryIdentity sample = i==0 ? (BPPHistoryIdentity){7,2} :
+            i==1 ? (BPPHistoryIdentity){9,1} : i==2 ? (BPPHistoryIdentity){0,1} :
+            i==3 ? (BPPHistoryIdentity){7,0} : id;
+        assert(!BPPHistoryEdge(&e, BPPBoundaryStart, sample, false, 500, i==4 ? 1 : 3));
+        assert(!e.returning && !e.bound);
+    }
+}
+
 static void ambiguous_edges(void) {
     BPPHistoryIdentity old = {7,1}, empty = {0,1}, other = {7,2}, failed = {0,0};
     BPPHistoryEvidence e = {0};
@@ -567,6 +592,7 @@ int main(void) {
     restart_and_lobby();
     linked_checkpoints();
     ambiguous_edges();
+    resume_without_edge();
     cold_start_segments();
     paged_archive();
     migration_keeps_excess_until_an_update_settles();

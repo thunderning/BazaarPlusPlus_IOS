@@ -99,6 +99,7 @@ run_c runtime_and_frame src/ios/UnityRuntimeCache.c src/ios/GameFrameSchedule.c
 run_c power_governor src/ios/PowerGovernorMath.c
 run_c tooltip_dock src/ios/TooltipDockMath.c -lm
 run_c tooltip_presentation
+run_c native_replay_identity src/ios/NativeReplayIdentity.c
 run_c native_replay_gate src/ios/NativeReplayGate.c
 if $macos; then export BPP_BUNDLE_SAMPLE="$output/native.bundle"; fi
 run_objc bundle_v6 src/ios/BundleV6.m src/ios/BundleOutbox.m src/ios/BundleV6MsgPack.c -lz
@@ -128,4 +129,4 @@ HEADER
 run_objc native_replay_cleanup -include "$output/compare.h" src/ios/NativeReplayCleanup.m src/ios/HistoryStore.c
 run_objc native_replay_cold src/ios/NativeReplayCodec.m
 run_objc native_replay_preflight src/ios/NativeReplayPreflight.m src/ios/NativeReplayGate.c
-run_objc native_replay_engine -D_GNU_SOURCE src/ios/NativeReplayGate.c
+run_objc native_replay_engine -D_GNU_SOURCE src/ios/NativeReplayIdentity.c src/ios/NativeReplayGate.c

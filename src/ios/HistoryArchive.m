@@ -89,7 +89,7 @@ static NSDictionary *Marks(sqlite3 *db, NSString *run) {
     return sqlite3_finalize(s) == SQLITE_OK && rc == SQLITE_DONE ? marks : nil;
 }
 
-static BOOL AddFavorite(sqlite3 *db, NSString *key, int index) {
+static NSDictionary *RunSummary(sqlite3 *db, NSString *key) {
     sqlite3_stmt *s = NULL;
     NSDictionary *summary = nil;
     if (sqlite3_prepare_v2(db, "SELECT summary FROM runs_v2 WHERE id=?", -1, &s, NULL) == SQLITE_OK &&
@@ -99,7 +99,13 @@ static BOOL AddFavorite(sqlite3 *db, NSString *key, int index) {
         if (data) summary = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     }
     if (sqlite3_finalize(s) != SQLITE_OK || ![summary isKindOfClass:NSDictionary.class] ||
-        ![[summary objectForKey:@"id"] isEqual:key]) return NO;
+        ![[summary objectForKey:@"id"] isEqual:key]) return nil;
+    return summary;
+}
+
+static BOOL AddFavorite(sqlite3 *db, NSString *key, int index) {
+    NSDictionary *summary = RunSummary(db, key);
+    if (!summary) return NO;
     NSString *hero = [summary objectForKey:@"hero"];
     NSDictionary *detail = DecodeHistory(BPPHistoryDetail(db, key.UTF8String));
     if (![detail isKindOfClass:NSDictionary.class]) return NO;
@@ -144,6 +150,7 @@ NSDictionary *BPPHistoryReplayOpening(const char *path, NSString *run, NSString 
         sqlite3_close(db);
         return nil;
     }
+    NSString *hero = [RunSummary(db, run) objectForKey:@"hero"];
     NSArray *rows = [Map(DecodeHistory(BPPHistoryDetail(db, run.UTF8String))) objectForKey:@"battles"];
     NSDictionary *match = nil;
     if ([rows isKindOfClass:NSArray.class]) {
@@ -155,7 +162,7 @@ NSDictionary *BPPHistoryReplayOpening(const char *path, NSString *run, NSString 
     }
     if (!match) {
         sqlite3_stmt *statement = NULL;
-        if (sqlite3_prepare_v2(db, "SELECT battle FROM favorites WHERE run=?", -1, &statement, NULL) == SQLITE_OK &&
+        if (sqlite3_prepare_v2(db, "SELECT battle,hero FROM favorites WHERE run=?", -1, &statement, NULL) == SQLITE_OK &&
             sqlite3_bind_text(statement, 1, run.UTF8String, -1, SQLITE_TRANSIENT) == SQLITE_OK) {
             int step;
             while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
@@ -164,6 +171,7 @@ NSDictionary *BPPHistoryReplayOpening(const char *path, NSString *run, NSString 
                 if (![battle isEqual:[Map(value) objectForKey:@"id"]]) continue;
                 if (match) { match = nil; break; }
                 match = value;
+                hero = Column(statement, 1);
             }
             if (step != SQLITE_DONE) match = nil;
         }
@@ -174,8 +182,19 @@ NSDictionary *BPPHistoryReplayOpening(const char *path, NSString *run, NSString 
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     for (NSString *key in @[@"player", @"opponent"]) {
         NSDictionary *side = [key isEqual:@"player"] ? match : Map([match objectForKey:key]);
-        [result setObject:@{@"cards": Map([side objectForKey:@"cards"]) ?: @{},
-                            @"attributes": Map([side objectForKey:@"attributes"]) ?: @{}} forKey:key];
+        NSMutableDictionary *sample = [NSMutableDictionary dictionaryWithDictionary:@{
+            @"cards": Map([side objectForKey:@"cards"]) ?: @{},
+            @"attributes": Map([side objectForKey:@"attributes"]) ?: @{}
+        }];
+        if ([key isEqual:@"player"]) {
+            if ([hero isKindOfClass:NSString.class]) [sample setObject:hero forKey:@"hero"];
+        } else {
+            for (NSString *field in @[@"hero", @"name", @"rank"]) {
+                id value = [side objectForKey:field];
+                if ([value isKindOfClass:NSString.class]) [sample setObject:value forKey:field];
+            }
+        }
+        [result setObject:sample forKey:key];
     }
     return result;
 }
