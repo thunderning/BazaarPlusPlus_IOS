@@ -333,11 +333,15 @@ static void replayOpening(void) {
     sqlite3 *db=BPPHistoryOpen(path);
     NSDictionary *hand=@{@"board":@[@{@"instanceId":@"i",@"slot":@2}],@"skills":@[@{@"instanceId":@"s"}]};
     NSDictionary *battle=@{@"id":@"b",@"cards":hand,@"attributes":@{@"Level":@3},
-        @"opponent":@{@"cards":hand},@"duringCombat":@{@"cards":@{}}};
+        @"opponent":@{@"cards":hand,@"hero":@"Mak",@"name":@"??",@"rank":@"Gold"},@"duringCombat":@{@"cards":@{}}};
     NSData *json=[NSJSONSerialization dataWithJSONObject:@{@"battles":@[@{@"id":@"a"},battle]} options:0 error:NULL];
     NSString *body=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-    assert(BPPHistorySave(db,"r",1,true,"{}",body.UTF8String));
+    assert(BPPHistorySave(db,"r",1,true,"{\"id\":\"r\",\"hero\":\"Dooley\"}",body.UTF8String));
     NSDictionary *opening=BPPHistoryReplayOpening(path,@"r",@"b");
+    assert([[opening valueForKeyPath:@"player.hero"] isEqual:@"Dooley"]);
+    assert([[opening valueForKeyPath:@"opponent.hero"] isEqual:@"Mak"]);
+    assert([[opening valueForKeyPath:@"opponent.name"] isEqual:@"??"]);
+    assert([[opening valueForKeyPath:@"opponent.rank"] isEqual:@"Gold"]);
     assert([[opening valueForKeyPath:@"player.cards"] isEqual:hand]);
     assert([[opening valueForKeyPath:@"opponent.cards"] isEqual:hand]);
     assert([[opening valueForKeyPath:@"player.attributes.Level"] isEqual:@3]);
