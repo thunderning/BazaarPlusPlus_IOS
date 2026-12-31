@@ -55,7 +55,13 @@ static Object *servicePlayer,*serviceOpponent;
 static int boardSetups,serviceInits;
 static Object mak={"EHero"},jules={"EHero"},menuChoice={"MenuSelection"},simOpponent={"SimPvpOpponent"};
 static Object *runHero,*menuHero,*liveOpponent;
-static int refreshes,unregisters;
+static Object common={"EHero"},replacement={"SimPvpOpponent"},emptyState={"EmptyState"};
+static Object recording={"CombatSequenceMessages"},otherRecording={"CombatSequenceMessages"};
+static Object *currentState=&state,*currentSequence=&recording;
+static BOOL missingOpponentGetter,unreadableHero,appReset;
+static int refreshes,unregisters,opponentReads,failRead,opponentWrites;
+static bool ClassReady(const ClassInfo *k) { return true; }
+static uint32_t StaticFlags(const MethodInfo *m,uint32_t *flags) { return 0x10; }
 static Object proc={"NetMessageProcessor"},shared={"SharedVariablesSO"},instance={"GameInstance"};
 bool NRLiveLobby(void) { return liveLobby; }
 NRFlag NRSceneLoaded(int sceneID) { return sceneID==NRGameScene ? NRYes : NRNo; }
@@ -70,7 +76,8 @@ static Object *TypeObjectStub(const Type *t) {
 }
 static const Type *ClassType(ClassInfo *k) { return (const Type *)k; }
 static void *Unbox(Object *o) { return o; }
-UnityApi unity={.gchandle_new=RootObject,.string_new=String,.object_new=Allocate,.method_get_param=Param,.class_from_type=FromType,.type_get_object=TypeObjectStub,.class_get_type=ClassType,.object_get_class=ObjectClass,.gchandle_get_target=Unroot,.gchandle_free=Free,.object_unbox=Unbox};
+UnityApi unity={.class_is_inited=ClassReady,.method_get_flags=StaticFlags,
+    .gchandle_new=RootObject,.string_new=String,.object_new=Allocate,.method_get_param=Param,.class_from_type=FromType,.type_get_object=TypeObjectStub,.class_get_type=ClassType,.object_get_class=ObjectClass,.gchandle_get_target=Unroot,.gchandle_free=Free,.object_unbox=Unbox};
 ClassInfo *FindClass(const char *ns,const char *name) { return (ClassInfo *)name; }
 BOOL UnityIsClass(Object *o,const char *name) { return o && !strcmp(o->kind,name); }
 BOOL UnityIsKind(Object *o,ClassInfo *k) { return k && UnityIsClass(o,(const char *)k); }
@@ -79,8 +86,7 @@ Object *BPPCombatBoard(NSTimeInterval now) { boardReads++; return &board; }
 Object *BPPCombatGameService(NSTimeInterval now) { return &service; }
 Object *UnityStaticGetter(ClassInfo *k,const char *method) {
     if ((healthTrace || runHero) && !strcmp(method,"get_Run")) return &rm;
-    if (!strcmp(method,"get_SimPvpOpponent")) return liveOpponent;
-    if (!strcmp(method,"get_CurrentState")) { reads++; return &state; }
+    if (!strcmp(method,"get_CurrentState")) { reads++; return currentState; }
     if (!strcmp(method,"get_BlockInput")) return closingRecap ? &done : &off;
     return !strcmp(method,"get_Instance") ? &instance : NULL;
 }
@@ -93,6 +99,7 @@ static Object health={"HealthBarController"},healthGo={"GameObject"};
 BOOL UnityUnboxFloat(Object *value,float *out) { return NO; }
 NSString *UnityManagedString(Object *value) { return nil; }
 Object *UnityFieldObject(Object *o,const char *field) {
+    if (o==&state && !strcmp(field,"_sequence")) return currentSequence;
     if (o==&service && !strcmp(field,"playerBoardUI")) return servicePlayer;
     if (o==&service && !strcmp(field,"opponentBoardUI")) return serviceOpponent;
     assert(!playerUIDestroyed || o!=&playerUI);
@@ -128,9 +135,9 @@ static BOOL activeBar;
 Object *Get(Object *o,const char *method) {
     if (o==&rm && runHero && !strcmp(method,"get_Player")) return &player;
     if (!strcmp(method,"get_Hero")) {
-        if (o==&player) return runHero;
+        if (o==&player) return unreadableHero ? NULL : runHero;
         if (o==&menuChoice) return menuHero;
-        if (o==&simOpponent) return &jules;
+        if (o==&simOpponent || o==&replacement) return &jules;
     }
     if (!strcmp(method,"get_IsHealthBarActive")) return &done;
     if (healthTrace && o==&rm && (!strcmp(method,"get_Player") || !strcmp(method,"get_Opponent"))) return &player;
@@ -199,6 +206,7 @@ void UnitySetArg(Object *o,const char *method,void *arg) {
 static BOOL missingBoardToggle;
 static int controllerTransitions;
 const MethodInfo *Method(ClassInfo *k,const char *name,int arity) {
+    if (missingOpponentGetter && !strcmp(name,"get_SimPvpOpponent")) return NULL;
     if (!strcmp(name,"Trigger") && arity==1) return NULL;
     if (missingBoardToggle && !strcmp(name,"ShowReplayAndRecapButtons") && arity==2) return NULL;
     return k ? (const MethodInfo *)name : NULL;
@@ -218,9 +226,15 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (!strcmp(name,"SetHero")) { assert(!*(bool *)args[1]); menuHero=args[0]; }
     if (!strcmp(name,"set_Hero")) runHero=args[0];
     if (!strcmp(name,"RefreshPlayerPortraitAsync")) { refreshes++; return &task; }
+    if (!strcmp(name,"get_SimPvpOpponent")) {
+        assert(ok);
+        if (++opponentReads==failRead) { *ok=NO; return NULL; }
+        return liveOpponent;
+    }
     if (!strcmp(name,"set_SimPvpOpponent")) {
-        assert(!identity.opponent.target && !identity.player.target && !dirty && !args[0]);
-        liveOpponent=NULL;
+        if (!args[0]) assert(!identity.opponent.target && !identity.player.target && !dirty);
+        opponentWrites++;
+        liveOpponent=args[0];
     }
     if (!strcmp(name,"UnregisterOpponentCollectibles")) { assert(!liveOpponent); unregisters++; }
     if (!strcmp(name,"GetOrCreateCard")) {
@@ -275,6 +289,7 @@ Object *Call(const MethodInfo *m,void *o,void **args,BOOL *ok) {
     if (!strcmp(name,"get_Item")) return &rm;
     if (!strcmp(name,"Replay")) { assert(continueAction==&action && exitAction==&action); calls++; continueAction=&handler; }
     if (!strcmp(name,"DisableButton")) { disabled++; exitEnabled=NO; }
+    if (!strcmp(name,"Reset")) appReset=YES;
     if (!strcmp(name,"ResetRunData")) reset=YES;
     if (!strcmp(name,"ReturnToMainMenu")) returnedToMenu=YES;
     if (!strcmp(name,"get_None")) return &token;
@@ -293,11 +308,13 @@ const MethodInfo *Overload(ClassInfo *c,const char *n,int count,unsigned i,Class
     return NULL;
 }
 Object *UnityNamedEnum(ClassInfo *k,const char *s) {
+    if (!strcmp(s,"Common")) return &common;
     if (!strcmp(s,"Mak")) return &mak;
     if (!strcmp(s,"Jules")) return &jules;
     return &enumBox;
 }
 NSString *UnityEnumName(Object *v) {
+    if (v==&common) return @"Common";
     if (v==&mak) return @"Mak";
     if (v==&jules) return @"Jules";
     return healthTrace && v==&enumBox ? @"Opponent" : nil;
@@ -339,6 +356,100 @@ static void RecapFrames(double start,int frames) {
         assert(!controls.replay && !controls.exit);
         AssertNoRecapHint();
     }
+}
+
+static void StartOwnedReplay(void) {
+    saved=(GCHandle)&recording;
+    manager=(GCHandle)&rm;
+    dirty=YES;
+    currentState=&state;
+    liveOpponent=&simOpponent;
+    opponentReads=failRead=opponentWrites=unregisters=0;
+    appReset=reset=returnedToMenu=loadedMenu=NO;
+    assert(Claim(&identity.opponent,&simOpponent,NULL,"Jules"));
+}
+
+static void AssertSafeExit(void) {
+    Object *before=liveOpponent;
+    NREngineExit(YES);
+    assert(!dirty && !identity.opponent.target && !identity.player.target);
+    NREngineExit(NO);
+    NREngineRelease();
+    assert(!appReset && !reset && !returnedToMenu && !loadedMenu);
+    assert(liveOpponent==before && !opponentWrites && !unregisters);
+}
+
+static void TestCleanupGuards(void) {
+    NSString *denial=nil;
+    saved=(GCHandle)&recording;
+    currentState=NULL;
+    reset=liveLobby=NO;
+    NREngineTick(NRLoadGame,0,YES,&denial);
+    assert(denial && !dirty && !reset);
+    NREngineRelease();
+
+    // EmptyState is only acceptable before confirming the saved sequence.
+    for (int i=0;i<3;i++) {
+        StartOwnedReplay();
+        NSString *failure=nil;
+        if (i) {
+            assert(NREngineTick(NRSkin,0,YES,&failure)==NRHealth && !failure && replayConfirmed);
+        }
+        currentState=i==2 ? &emptyState : NULL;
+        if (i) {
+            NREngineTick(NRPlaying,0,YES,&failure);
+            assert(failure);
+        }
+        AssertSafeExit();
+        assert(!opponentReads && !replayConfirmed);
+    }
+
+    // Identical hero, different instance, while the sequence still matches.
+    StartOwnedReplay();
+    liveOpponent=&replacement;
+    ApplyOpponent();
+    AssertSafeExit();
+    assert(opponentReads==2);
+
+    // A missing method and a managed exception both fail closed, including
+    // the second read just before falling back to the 13334 setter.
+    missingOpponentGetter=YES;
+    assert(!PrepareOpponent(NULL) && !identity.opponent.target);
+    StartOwnedReplay();
+    ApplyOpponent();
+    AssertSafeExit();
+    missingOpponentGetter=NO;
+    for (int i=1;i<=2;i++) {
+        StartOwnedReplay();
+        liveOpponent=i==1 ? &replacement : NULL;
+        failRead=i;
+        ApplyOpponent();
+        assert(opponentReads==i && !opponentWrites);
+        liveOpponent=&simOpponent;
+        failRead=opponentReads+1;
+        AssertSafeExit();
+    }
+
+    // Verified empty allows fallback. A failed post-clear read never proves
+    // the slot is empty, so it cannot authorize unregister or a global reset.
+    StartOwnedReplay();
+    liveOpponent=NULL;
+    ApplyOpponent();
+    assert(liveOpponent==&simOpponent && opponentWrites==1);
+    failRead=opponentReads+2;
+    NREngineExit(YES);
+    assert(!liveOpponent && opponentWrites==2 && !unregisters && !reset && !appReset);
+    NREngineRelease();
+
+    StartOwnedReplay();
+    runHero=&jules;
+    assert(Claim(&identity.player,&player,"Mak","Jules"));
+    unreadableHero=YES;
+    NREngineExit(NO);
+    assert(runHero==&jules && !liveOpponent && unregisters==1 && returnedToMenu);
+    unreadableHero=NO;
+    NREngineRelease();
+    puts("Replay session, opponent getter and hero readback guards passed");
 }
 
 int main(void) {
@@ -411,6 +522,7 @@ int main(void) {
         assert(hintVisible && hintInterceptsTouches);
         continueAction=exitAction=&handler;
         missingBoardToggle=YES;
+        saved=(GCHandle)&recording;
         assert(NREngineReplay() && continueAction==&action && exitAction==&action && disabled && hidden && calls==1);
         AssertNoRecapHint();
         playing=YES; replayShown=NO;
@@ -516,6 +628,7 @@ int main(void) {
         assert(Suppress(&board,YES) && !continueAction && !exitAction && !activeButton && !interactable);
         assert(NREngineControls().replay && !NREngineControls().exit);
         NREngineRelease();
+        saved=(GCHandle)&recording;
         failBind=NO; blocked=YES; continueAction=exitAction=&handler;
         NREngineTick(NRFinished,3,YES,&failure);
         assert(failure && !activeButton && !interactable);
@@ -540,6 +653,7 @@ int main(void) {
         assert(!dirty && !pending);
 
         // A genuinely stranded native recap exits through the existing error path.
+        saved=(GCHandle)&recording;
         recap=YES;
         backShown=NO;
         failure=nil;
@@ -553,10 +667,12 @@ int main(void) {
         NREngineExit(YES);
         assert(reset && returnedToMenu);
         NREngineRelease();
-        // 13334 has no MenuSelection. The post-reset Common/default player
-        // still receives the recording hero before a cold board is built.
+        // 13334 startup failure while still in EmptyState. Common can be
+        // restored from a snapshot, but must never be used as an override.
+        saved=(GCHandle)&recording;
+        currentState=&emptyState;
         recordedOpening=@{@"player":@{@"hero":@"Jules"}};
-        runHero=&mak;
+        runHero=&common;
         dirty=YES;
         BeginIdentity();
         ApplyPlayer(NULL);
@@ -565,7 +681,16 @@ int main(void) {
         assert(Claim(&identity.opponent,liveOpponent,NULL,"Jules"));
         NREngineExit(YES);
         NREngineExit(NO);
-        assert(runHero==&mak && !liveOpponent && unregisters==1);
+        assert(runHero==&common && !liveOpponent && unregisters==1);
+        NREngineRelease();
+
+        currentState=&state;
+        runHero=menuHero=&mak;
+        recordedOpening=@{@"player":@{@"hero":@"Common"}};
+        BeginIdentity();
+        ApplyPlayer(&board);
+        assert(!identity.player.target && !identity.menu.target && !recordedHero);
+        assert(runHero==&mak && menuHero==&mak && !refreshes);
         NREngineRelease();
 
         recordedOpening=@{@"player":@{@"hero":@"Jules"}};
@@ -576,13 +701,16 @@ int main(void) {
         assert(runHero==&jules && menuHero==&jules && refreshes==1);
         menuHero=&mak;
         liveOpponent=&simOpponent; // a native replay replaced ours
-        saved=(GCHandle)&task;
+        saved=(GCHandle)&recording;
+        currentSequence=&otherRecording;
         assert(Claim(&identity.opponent,liveOpponent,NULL,"Jules"));
         reset=returnedToMenu=NO;
         NREngineExit(YES);
         NREngineRelease();
         assert(!reset && !returnedToMenu && runHero==&jules && menuHero==&mak);
         assert(liveOpponent==&simOpponent && unregisters==1 && refreshes==1);
+        currentSequence=&recording;
+        TestCleanupGuards();
         puts("Replay isolation, completion, task failure, native exit and fallback passed");
     }
 }

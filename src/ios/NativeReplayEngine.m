@@ -13,7 +13,7 @@
 #define MODEL(n) FindClass("BazaarGameClient.Domain.Models.Cards",n)
 static GCHandle saved, pending, manager, processor, previous, skillLists[2], portraitHandle;
 static const MethodInfo *pushReplay;
-static BOOL dirty;
+static BOOL dirty,replayConfirmed;
 static NSDictionary *recordedOpening;
 static double quietSince;
 static unsigned retriedSkills;
@@ -449,12 +449,26 @@ static Object *EmptyLoadout(void) {
     return loadout;
 }
 
-static Object *SimOpponent(void) { return UnityStaticGetter(DATA,"get_SimPvpOpponent"); }
+// Keep UnityStaticGetter's static/initialization guards, but distinguish an
+// empty slot from a missing getter or a managed exception.
+static BOOL ReadSimOpponent(Object **value) {
+    ClassInfo *data=DATA;
+    *value=NULL;
+    if (!data || (!unity.class_is_inited(data) && Method(data,".cctor",0))) return NO;
+    const MethodInfo *getter=Method(data,"get_SimPvpOpponent",0);
+    if (!getter || !(unity.method_get_flags(getter,NULL)&0x10)) return NO;
+    BOOL ok=NO;
+    *value=Call(getter,NULL,NULL,&ok);
+    return ok;
+}
 
-static void PrepareOpponent(Object *sim) {
+static BOOL PrepareOpponent(Object *sim) {
+    // Handle can publish the payload even when portrait metadata is missing.
+    Object *current=NULL;
+    if (!ReadSimOpponent(&current) || current) return NO;
     ClassInfo *type=SIM("SimPvpOpponent");
     Object *payload=FIELD(FIELD(sim,"CurrentState"),"PvpOpponent");
-    if (!type || unity.class_is_valuetype(type) || (payload && ClassOf(payload)!=type)) return;
+    if (!type || unity.class_is_valuetype(type) || (payload && ClassOf(payload)!=type)) return YES;
     NSDictionary *row=[recordedOpening objectForKey:@"opponent"];
     NSString *name=UnityManagedString(Get(payload,"get_Name"));
     const char *hero=HeroOf(payload);
@@ -463,11 +477,11 @@ static void PrepareOpponent(Object *sim) {
         (NRIParticipant){Token([row objectForKey:@"hero"]),Token([row objectForKey:@"rank"]),Token([row objectForKey:@"name"])});
     portraitTier=chosen.rank;
     Object *box=HeroBox(chosen.hero);
-    if (!box) return;
+    if (!box) return YES;
     // Claim the decoded instance before Handle can publish it, including on
     // partial startup failure. Never adopt a pre-existing live opponent.
     Object *opponent=payload ?: unity.object_new(type);
-    if (!opponent || opponent==SimOpponent() || !Claim(&identity.opponent,opponent,NULL,chosen.hero)) return;
+    if (!opponent || !Claim(&identity.opponent,opponent,NULL,chosen.hero)) return NO;
     if (!NRIHero(hero)) SetOptionalEnum(opponent,"set_Hero",box);
     if (!name.length && chosen.name)
         Invoke(opponent,"set_Name",1,(void *[]){unity.string_new(chosen.name)});
@@ -477,15 +491,18 @@ static void PrepareOpponent(Object *sim) {
         Object *empty=EmptyLoadout();
         if (empty) Call(Overload(type,"set_PlayerLoadout",1,0,ClassOf(empty)),opponent,(void *[]){empty},NULL);
     }
+    return YES;
 }
 
 static void ApplyOpponent(void) {
-    Object *opponent=Target(identity.opponent.target),*current=SimOpponent();
-    if (!StillOwned(identity.opponent,opponent) || (current && current!=opponent)) return;
+    Object *opponent=Target(identity.opponent.target),*current=NULL;
+    if (!StillOwned(identity.opponent,opponent) || !ReadSimOpponent(&current) ||
+        (current && current!=opponent)) return;
     const MethodInfo *apply=Overload(DATA,"ApplySimPvpOpponent",1,0,ClassOf(opponent));
     BOOL ok=NO;
     if (apply) Call(apply,NULL,(void *[]){opponent},&ok);
-    if (!ok && !SimOpponent()) Static(DATA,"set_SimPvpOpponent",1,(void *[]){opponent});
+    if (!ok && ReadSimOpponent(&current) && !current)
+        Static(DATA,"set_SimPvpOpponent",1,(void *[]){opponent});
 }
 
 static BOOL tryingRecordedSkin;
@@ -509,8 +526,7 @@ static BOOL Inject(void) {
     Object *p=Target(processor),*seq=Target(saved),*msg=FIELD(seq,"SpawnMessage");
     Object *sim=FIELD(msg,"<Data>k__BackingField");
     if (!Normalize(sim) || !Normalize(FIELD(FIELD(seq,"DespawnMessage"),"<Data>k__BackingField"))) return NO;
-    if (!Invoke(p,"set_LastCombatSequence",1,(void *[]){seq})) return NO;
-    PrepareOpponent(sim);
+    if (!PrepareOpponent(sim) || !Invoke(p,"set_LastCombatSequence",1,(void *[]){seq})) return NO;
     const MethodInfo *handle=Overload(ClassOf(p),"Handle",1,0,ClassOf(msg));
     if (!UnityUnboxBool(Call(handle,p,(void *[]){msg},NULL)) ||
         !Static(DATA,"UpdateFromGameSimAsync",1,(void *[]){msg})) return NO;
@@ -899,16 +915,20 @@ static BOOL Ready(Object *board) {
     }
     return !Flag(Skills(0),"get_IsUpdatingSkillBoard") && !Flag(Skills(1),"get_IsUpdatingSkillBoard");
 }
+static BOOL MatchesReplay(Object *state) {
+    Object *sequence=Target(saved);
+    return sequence && UnityIsKind(state,GAME("ReplayState")) && FIELD(state,"_sequence")==sequence;
+}
+
 static BOOL ForeignSession(Object *state) {
-    if (!saved) return NO;
-    if (UnityIsKind(state,GAME("ReplayState"))) return FIELD(state,"_sequence")!=Target(saved);
+    if (replayConfirmed || UnityIsKind(state,GAME("ReplayState"))) return !MatchesReplay(state);
     return UnityIsKind(state,GAME("PVPCombatState")) || UnityIsKind(state,GAME("RunAppState")) ||
            UnityIsKind(state,GAME("StartRunAppState")) || UnityIsKind(state,GAME("StartTournamentSpectateAppState"));
 }
 
 BOOL NREngineReplay(void) {
     Object *state=Current(),*b=Board();
-    if (!b || !UnityIsKind(state,GAME("ReplayState")) || ForeignSession(state)) return NO;
+    if (!b || !MatchesReplay(state)) return NO;
     // A native replay may already have started before the next low-frequency poll.
     if (Flag(state,"get_IsReplaying")) return lastPhase==NRFinished && Suppress(b,NO);
     HidePicker();
@@ -928,8 +948,11 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
     if (playback && !changed && !lowFreq) return phase;
     BOOL inspect=changed || (lowFreq && (elapsed<lastCheck || elapsed-lastCheck>=0.25));
     if (inspect) lastCheck=elapsed;
-    if (saved && (inspect || (!playback && phase>=NRBoard)))
-        REQUIRE(!ForeignSession(Current()),@"游戏已切换对局或回放序列");
+    Object *state=NULL;
+    if (playback || (saved && (inspect || phase>=NRBoard))) {
+        state=Current();
+        REQUIRE(playback ? MatchesReplay(state) : !ForeignSession(state),@"游戏已切换对局或回放序列");
+    }
     Object *board=phase>=NRBoard && (!playback || inspect) ? Board() : NULL;
     // Init installs the live run listeners. Bind only once that task has finished.
     if (inspect && phase>=NRActivate) {
@@ -968,6 +991,9 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
     }
     switch (phase) {
         case NRLoadGame:
+            // Only preflight can positively identify the cold, unset lobby.
+            REQUIRE(Target(saved) && (UnityIsKind(state,GAME("EmptyState")) || (!state && NRLiveLobby())),
+                    @"无法确认大厅状态");
             dirty=YES;
             BeginIdentity();
             REQUIRE(Static(DATA,"ResetRunData",0,NULL),@"重置局内数据失败");
@@ -1045,8 +1071,8 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
             REQUIRE(Await(Call(pushReplay,NULL,NULL,NULL)),@"进入回放状态失败");
             return NRSkin;
         case NRSkin: {
-            REQUIRE(UnityIsKind(Current(),GAME("ReplayState")) && FIELD(Current(),"_sequence")==Target(saved),
-                    @"回放状态或序列不匹配");
+            REQUIRE(MatchesReplay(state),@"回放状态或序列不匹配");
+            replayConfirmed=YES;
             REQUIRE(board && ToggleBoard(board,false),@"无法隐藏原生控制");
             HidePicker();
             return LoadOpponentSkin(YES) ? NRPortrait : NRHealth;
@@ -1094,8 +1120,6 @@ NRPhase NREngineTick(NRPhase phase,double elapsed,BOOL lowFreq,NSString **failur
             REQUIRE(NREngineReplay(),@"调用原生回放失败");
             return NRStarting;
         case NRStarting: case NRPlaying: case NRFinished: {
-            Object *state=Current();
-            REQUIRE(UnityIsKind(state,GAME("ReplayState")),@"已离开回放状态");
             Object *playing=Get(state,"get_IsReplaying");
             REQUIRE(UnityIsClass(playing,"Boolean"),@"无法读取播放状态");
             // The Unity Replay button starts playback directly, without ReplayAgain.
@@ -1137,7 +1161,7 @@ static void ReleaseIdentity(NRIScope *scope) {
     Drop(&scope->opponent.target);
 }
 
-static void RestoreIdentity(NRIScope owned) {
+static BOOL RestoreIdentity(NRIScope owned) {
     Object *menu=owned.menu.target ? MenuSelection() : NULL;
     if (StillOwned(owned.menu,menu)) WriteHero(menu,owned.menu.original,YES);
     Object *player=owned.player.target ? Live(0) : NULL;
@@ -1145,9 +1169,15 @@ static void RestoreIdentity(NRIScope owned) {
         WriteHero(player,owned.player.original,NO);
         if (owned.warm) RefreshHero(owned,Board());
     }
-    if (owned.opponent.target && StillOwned(owned.opponent,SimOpponent()) &&
-        Static(DATA,"set_SimPvpOpponent",1,(void *[]){NULL}) && !SimOpponent())
-        Static(GAME("CollectionManager"),"UnregisterOpponentCollectibles",0,NULL);
+    // A global reset could also clear an unreadable or replaced opponent.
+    Object *current=NULL;
+    if (!ReadSimOpponent(&current)) return NO;
+    if (!current) return YES;
+    if (!StillOwned(owned.opponent,current) ||
+        !Static(DATA,"set_SimPvpOpponent",1,(void *[]){NULL}) ||
+        !ReadSimOpponent(&current) || current) return NO;
+    Static(GAME("CollectionManager"),"UnregisterOpponentCollectibles",0,NULL);
+    return YES;
 }
 
 NSString *NREngineExit(BOOL failed) {
@@ -1155,13 +1185,16 @@ NSString *NREngineExit(BOOL failed) {
     dirty=NO;
     NRIScope owned=NRIConsume(&identity);
     @try {
-        if (saved && ForeignSession(Current())) {
+        // Startup may still be in EmptyState. Once the replay was observed,
+        // only its exact non-null sequence authorizes any game-state cleanup.
+        Object *state=Current();
+        BOOL startup=!replayConfirmed && Target(saved) && UnityIsKind(state,GAME("EmptyState"));
+        if ((!startup && !MatchesReplay(state)) || !RestoreIdentity(owned)) {
             // The shared controller may now belong to native post-combat UI.
             Drop(&exitController);
             Drop(&exitActionHandle);
             return @"已切换对局";
         }
-        RestoreIdentity(owned);
     } @finally {
         ReleaseIdentity(&owned);
     }
@@ -1202,6 +1235,7 @@ void NREngineRelease(void) {
     recordedHero=originalHero=portraitTier=NULL;
     tryingRecordedSkin=NO;
     recordedOpening=nil;
+    replayConfirmed=NO;
     pushReplay=NULL;
     dirty=NO;
 }
