@@ -32,7 +32,7 @@
       </div>
       <div id="stats" aria-live="polite"></div>
     </aside>
-    <section class="ten-win-tray" id="inventory" aria-label="当前区域物品">
+    <section class="ten-win-tray" id="inventory" role="tabpanel" aria-label="当前区域物品">
       <div class="ten-win-scroll">
         <p id="empty-region" hidden></p>
         <div id="candidates" class="ten-win-cards"></div>
@@ -41,13 +41,10 @@
     <aside class="ten-win-actions">
       <div class="browse" aria-label="阵容翻页">
         <button class="ten-win-plate" type="button" id="previous" aria-label="上一套阵容" disabled>‹</button>
-        <span id="rank" aria-live="polite">0 / 0</span>
+        <div class="ten-win-progress" aria-live="polite"><span id="rank">0 / 0</span><small id="region-selection" hidden></small></div>
         <button class="ten-win-plate" type="button" id="next" aria-label="下一套阵容" disabled>›</button>
       </div>
-      <button class="ten-win-plate" id="cycle-region" type="button" disabled>
-        <span id="region-label">棋盘</span><span aria-hidden="true"> ›</span>
-        <small id="region-selection" hidden></small>
-      </button>
+      <div id="region-tabs" role="tablist" aria-label="物品区域"></div>
     </aside>
   </main>
 </body>

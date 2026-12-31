@@ -8,6 +8,17 @@ import {
 
 const regions = { board: "棋盘", stash: "仓库", shop: "商店" };
 const regionOrder = Object.keys(regions);
+
+export function regionTabs(run, active, lang) {
+  const english = /^en(?:-|$)/i.test(lang);
+  return regionOrder.map(id => ({
+    id,
+    name: english ? id[0].toUpperCase() + id.slice(1) : regions[id],
+    entries: run[id] ?? [],
+    selected: id === active,
+  }));
+}
+
 export const heroes = {
   Vanessa: "瓦内莎", Pygmalien: "皮格马利翁", Dooley: "杜利", Mak: "麦克",
   Stelle: "斯黛尔", Jules: "朱尔斯", Karnok: "卡诺克", TheDragons: "双龙", Hero8: "双龙",
@@ -70,7 +81,7 @@ export function createTenWinPanel({
   const includeTinyEl = $("include-tiny");
   const previousEl = $("previous");
   const nextEl = $("next");
-  const cycleRegionEl = $("cycle-region");
+  const tabsEl = $("region-tabs");
   const refreshLibraryEl = $("refresh-library");
   const libraryStatusEl = $("library-status");
   const guidanceEl = $("guidance");
@@ -79,7 +90,6 @@ export function createTenWinPanel({
   const candidatesEl = $("candidates");
   const emptyRegionEl = $("empty-region");
   const rankEl = $("rank");
-  const regionLabelEl = $("region-label");
   const regionSelectionEl = $("region-selection");
   const inventoryEl = $("inventory");
 
@@ -162,9 +172,17 @@ export function createTenWinPanel({
   }
 
   function renderInventory() {
-    const entries = run[region] ?? [];
-    regionLabelEl.textContent = `${regions[region]} (${entries.length})`;
-    inventoryEl.setAttribute("aria-label", regions[region]);
+    const tabs = regionTabs(run, region, document.documentElement.lang);
+    for (const { id, name, entries, selected } of tabs) {
+      const tab = tabButtons.get(id);
+      tab.querySelector("span").textContent = name;
+      tab.querySelector("small").textContent = ` (${entries.length})`;
+      tab.classList.toggle("empty", !entries.length);
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+    const { entries } = tabs.find(tab => tab.selected);
+    inventoryEl.setAttribute("aria-labelledby", tabButtons.get(region).id);
     candidatesEl.hidden = entries.length === 0;
     renderCards(candidatesEl, entries, true, region !== "shop");
     emptyRegionEl.hidden = entries.length > 0;
@@ -325,9 +343,31 @@ export function createTenWinPanel({
     match();
   });
   refreshLibraryEl.addEventListener("click", refreshLibrary);
-  cycleRegionEl.addEventListener("click", () => {
-    region = regionOrder[(regionOrder.indexOf(region) + 1) % regionOrder.length];
-    renderInventory();
+  const tabButtons = new Map();
+  for (const id of regionOrder) {
+    const tab = make("button", "ten-win-plate");
+    tab.type = "button";
+    tab.id = `region-${id}`;
+    tab.disabled = true;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", "inventory");
+    tab.append(make("span", "", regions[id]), make("small", ""));
+    tab.addEventListener("click", () => {
+      if (region === id) return;
+      region = id;
+      renderInventory();
+    });
+    tabButtons.set(id, tab);
+    tabsEl.append(tab);
+  }
+  tabsEl.addEventListener("keydown", event => {
+    const index = regionOrder.indexOf(region);
+    const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: -1 }[event.key];
+    if (next == null) return;
+    event.preventDefault();
+    const tab = tabButtons.get(regionOrder[(next + regionOrder.length) % regionOrder.length]);
+    tab.focus();
+    tab.click();
   });
   closeButton?.addEventListener("click", close);
 
@@ -376,7 +416,7 @@ export function createTenWinPanel({
     }
 
     libraryStatusEl.textContent = "阵容库已就绪";
-    cycleRegionEl.disabled = false;
+    for (const tab of tabButtons.values()) tab.disabled = false;
     includeTinyEl.disabled = false;
     refreshLibraryEl.disabled = false;
     renderInventory();
@@ -410,6 +450,8 @@ export function createTenWinPanel({
 
   function evict() {
     initialized = false;
+    selected.clear();
+    region = "board";
     initPromise = undefined;
     corpus = undefined;
     matches = [];
@@ -421,7 +463,7 @@ export function createTenWinPanel({
     buildEl.replaceChildren();
     candidatesEl.replaceChildren();
     statsEl.replaceChildren();
-    cycleRegionEl.disabled = true;
+    for (const tab of tabButtons.values()) tab.disabled = true;
     includeTinyEl.disabled = true;
     refreshLibraryEl.disabled = true;
     previousEl.disabled = true;

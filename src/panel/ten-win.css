@@ -4,7 +4,7 @@
 }
 #ten-win {
   --ground: #100c08;
-  --rail: clamp(144px, 27%, 260px);
+  --rail: clamp(156px, 27%, 260px);
   --gap: clamp(7px, 1.35dvh, 12px);
   display: grid;
   width: 100%;
@@ -41,7 +41,7 @@
   background: transparent;
   color: inherit;
 }
-.ten-win-plate:active, .ten-win-plate[aria-pressed="true"] { border-image-source: url("art/control-selected.png"); }
+.ten-win-plate[aria-selected="true"], .ten-win-plate:active, .ten-win-plate[aria-pressed="true"] { border-image-source: url("art/control-selected.png"); }
 .ten-win-plate:disabled { opacity: .49; cursor: default; }
 #ten-win-close, .ten-win-page #close { width: clamp(44px, 29%, 68px); font-size: 28px; line-height: 1; }
 .ten-win-tray {
@@ -153,5 +153,16 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-#cycle-region { font-size: clamp(15px, 2vw, 21px); }
+.ten-win-progress { display: grid; align-content: center; gap: 2px; }
+#region-tabs { display: grid; grid-template-columns: repeat(3, minmax(44px, 1fr)); gap: 3px; }
+#region-tabs button {
+  padding: 0;
+  border-width: 5px;
+  font-size: clamp(12px, 1.55vw, 16px);
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+#region-tabs small { display: block; font-size: 11px; font-variant-numeric: tabular-nums; }
+#region-tabs .empty[aria-selected="false"] { color: #b9a991; }
+#region-tabs [aria-selected="true"] { color: #fff1c4; font-weight: bold; }
 #region-selection { display: block; color: #e4c896; font-size: 11px; }
