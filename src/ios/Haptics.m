@@ -1,10 +1,11 @@
-// Waveforms and feedback styles from BazaarPlusPlus ec175a15, runtime/bridge/haptics_ios.m.
+// CoreHaptics patterns from upstream #1600 and #1620.
 #import "Haptics.h"
 #import "UnityRuntime.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreHaptics/CoreHaptics.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#include <math.h>
 
 static bool active, fallback;
 static BOOL g_core_checked = NO;
@@ -12,6 +13,33 @@ static BOOL g_core_supported = NO;
 static CHHapticEngine *g_engine = nil;
 static BOOL g_engine_started = NO;
 static CHHapticPattern *g_patterns[HPPatternCount];
+static id<CHHapticPatternPlayer> players[HPPatternCount];
+static float scales[HPPatternCount], biases[HPPatternCount];
+
+// A submitted pattern can still have delayed pulses after the frame queue drains.
+static bool submitted;
+
+static void StopPlayer(id<CHHapticPatternPlayer> player) {
+    if (!player) return;
+    @try {
+        NSError *err = nil;
+        if (![player stopAtTime:CHHapticTimeImmediate error:&err])
+            BPPDebugLog(@"haptics", @"stop=failed");
+    } @catch (NSException *exception) {
+        BPPDebugLog(@"haptics", @"stop=exception");
+    }
+}
+
+void BPPHapticsCancelPlaying(void) {
+    if (!submitted) return;
+    submitted = false;
+    for (int i = 0; i < HPPatternCount; i++) StopPlayer(players[i]);
+}
+
+static void ClearPlayers(void) {
+    BPPHapticsCancelPlaying();
+    for (int i = 0; i < HPPatternCount; i++) players[i] = nil;
+}
 
 static UIImpactFeedbackGenerator *g_rigid_gen = nil;
 static UIImpactFeedbackGenerator *g_soft_gen = nil;
@@ -90,48 +118,57 @@ static CHHapticParameterCurve *bpp_curve_reset(
                                                   relativeTime:start_time];
 }
 
-static CHHapticPattern *bpp_ios_pattern_for(int cue) {
+static CHHapticEvent *Modulated(float scale, float bias, double time, float intensity, float sharpness) {
+    return bpp_transient(time, fminf(1, fmaxf(.05f, intensity * scale)), fminf(1, fmaxf(0, sharpness + bias)));
+}
+
+static CHHapticPattern *bpp_ios_pattern_for(int cue, float scale, float bias) {
     if (cue < 0 || cue >= HPPatternCount) return nil;
-    if (g_patterns[cue]) return g_patterns[cue];
+    if (g_patterns[cue] && scales[cue] == scale && biases[cue] == bias) return g_patterns[cue];
+    if (submitted) StopPlayer(players[cue]);
+    players[cue] = nil;
+    g_patterns[cue] = nil;
+    scales[cue] = scale;
+    biases[cue] = bias;
 
     NSArray<CHHapticEvent *> *events = nil;
     NSArray<CHHapticParameterCurve *> *curves = @[];
     switch (cue) {
         case HPSoftTick:
-            events = @[bpp_transient(0.0, 0.34f, 0.88f)];
+            events = @[Modulated(scale, bias, 0.0, 0.34f, 0.88f)];
             break;
         case HPButtonTap:
-            events = @[bpp_transient(0.0, 0.46f, 0.92f)];
+            events = @[Modulated(scale, bias, 0.0, 0.46f, 0.92f)];
             break;
         case HPEventSelect:
             events = @[
-                bpp_transient(0.0, 0.52f, 0.74f),
-                bpp_transient(0.036, 0.30f, 0.42f),
+                Modulated(scale, bias, 0.0, 0.52f, 0.74f),
+                Modulated(scale, bias, 0.036, 0.30f, 0.42f),
             ];
             break;
         case HPCardDrop:
             events = @[
-                bpp_transient(0.0, 0.64f, 0.22f),
-                bpp_transient(0.028, 0.22f, 0.14f),
+                Modulated(scale, bias, 0.0, 0.64f, 0.22f),
+                Modulated(scale, bias, 0.028, 0.22f, 0.14f),
             ];
             break;
         case HPCoinClink:
             events = @[
-                bpp_transient(0.0, 0.56f, 0.80f),
-                bpp_transient(0.052, 0.38f, 0.96f),
+                Modulated(scale, bias, 0.0, 0.56f, 0.80f),
+                Modulated(scale, bias, 0.052, 0.38f, 0.96f),
             ];
             break;
         case HPReroll:
             events = @[
-                bpp_transient(0.0, 0.32f, 0.82f),
-                bpp_transient(0.044, 0.42f, 0.88f),
-                bpp_transient(0.090, 0.56f, 0.95f),
+                Modulated(scale, bias, 0.0, 0.32f, 0.82f),
+                Modulated(scale, bias, 0.044, 0.42f, 0.88f),
+                Modulated(scale, bias, 0.090, 0.56f, 0.95f),
             ];
             break;
         case HPUpgradeSpark:
             events = @[
                 bpp_continuous(0.0, 0.100, 1.0f, 0.50f),
-                bpp_transient(0.108, 0.78f, 0.92f),
+                Modulated(scale, bias, 0.108, 0.78f, 0.92f),
             ];
             curves = @[
                 bpp_curve_reset(
@@ -146,13 +183,13 @@ static CHHapticPattern *bpp_ios_pattern_for(int cue) {
             break;
         case HPSoftReject:
             events = @[
-                bpp_transient(0.0, 0.42f, 0.18f),
-                bpp_transient(0.075, 0.30f, 0.10f),
+                Modulated(scale, bias, 0.0, 0.42f, 0.18f),
+                Modulated(scale, bias, 0.075, 0.30f, 0.10f),
             ];
             break;
         case HPImpactWin:
             events = @[
-                bpp_transient(0.0, 0.98f, 0.18f),
+                Modulated(scale, bias, 0.0, 0.98f, 0.18f),
                 bpp_continuous(0.014, 0.140, 1.0f, 0.12f),
             ];
             curves = @[
@@ -161,7 +198,7 @@ static CHHapticPattern *bpp_ios_pattern_for(int cue) {
             break;
         case HPImpactLoss:
             events = @[
-                bpp_transient(0.0, 0.76f, 0.14f),
+                Modulated(scale, bias, 0.0, 0.76f, 0.14f),
                 bpp_continuous(0.014, 0.105, 1.0f, 0.10f),
             ];
             curves = @[
@@ -170,9 +207,9 @@ static CHHapticPattern *bpp_ios_pattern_for(int cue) {
             break;
         case HPVictory:
             events = @[
-                bpp_transient(0.0, 0.44f, 0.46f),
-                bpp_transient(0.082, 0.64f, 0.68f),
-                bpp_transient(0.172, 0.92f, 0.88f),
+                Modulated(scale, bias, 0.0, 0.44f, 0.46f),
+                Modulated(scale, bias, 0.082, 0.64f, 0.68f),
+                Modulated(scale, bias, 0.172, 0.92f, 0.88f),
                 bpp_continuous(0.186, 0.110, 1.0f, 0.78f),
             ];
             curves = @[
@@ -181,14 +218,33 @@ static CHHapticPattern *bpp_ios_pattern_for(int cue) {
             break;
         case HPDefeat:
             events = @[
-                bpp_transient(0.0, 0.68f, 0.20f),
-                bpp_transient(0.110, 0.48f, 0.08f),
+                Modulated(scale, bias, 0.0, 0.68f, 0.20f),
+                Modulated(scale, bias, 0.110, 0.48f, 0.08f),
                 bpp_continuous(0.122, 0.150, 1.0f, 0.08f),
             ];
             curves = @[
                 bpp_curve(CHHapticDynamicParameterIDHapticIntensityControl, 0.122, 0.30f, 0.150, 0.0f),
             ];
             break;
+        case HPStorageOpen:
+            events = @[Modulated(scale, bias, 0,.60,.72), Modulated(scale, bias, .246,.78,.24)];
+            break;
+        case HPStorageClose:
+            events = @[Modulated(scale, bias, 0,.54,.54), Modulated(scale, bias, .167,.84,.18), Modulated(scale, bias, .206,.46,.78)];
+            break;
+        case HPCardLand:
+            events = @[Modulated(scale, bias, 0,.74,.20)];
+            break;
+        case HPBoardSlam: case HPSkillSlam: case HPHeavyHit: {
+            BOOL skill = cue == HPSkillSlam, hit = cue == HPHeavyHit;
+            double duration = skill ? .032 : hit ? .046 : .052;
+            CHHapticEvent *first = Modulated(scale, bias, 0, skill ? .92 : hit ? .96 : .98, skill ? .56 : hit ? .34 : .24);
+            CHHapticEvent *tail = bpp_continuous(.010, duration, 1, skill ? .48 : hit ? .16 : .14);
+            events = hit ? @[first, tail] : @[first, tail, Modulated(scale, bias, skill ? .184 : .083, .42, skill ? .74 : .36)];
+            curves = @[bpp_curve_reset(CHHapticDynamicParameterIDHapticIntensityControl,
+                .010, (skill ? .26 : hit ? .48 : .42) * scale, duration, 0, duration + .004, 1)];
+            break;
+        }
         default:
             return nil;
     }
@@ -242,6 +298,7 @@ static CHHapticEngine *bpp_ios_ensure_engine(NSError **error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!owner || owner != g_engine) return;
                 g_engine_started = NO;
+                ClearPlayers();
                 BPPDebugLog(@"haptics", [NSString stringWithFormat:@"stopped reason=%ld", (long)reason]);
             });
         };
@@ -249,6 +306,7 @@ static CHHapticEngine *bpp_ios_ensure_engine(NSError **error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!owner || owner != g_engine) return;
                 g_engine_started = NO;
+                ClearPlayers();
                 BPPDebugLog(@"haptics", @"reset");
             });
         };
@@ -257,7 +315,7 @@ static CHHapticEngine *bpp_ios_ensure_engine(NSError **error) {
     return g_engine;
 }
 
-static BOOL bpp_ios_try_core_haptics(int cue, BOOL prepare_only) {
+static BOOL bpp_ios_try_core_haptics(int cue, BOOL prepare_only, float scale, float bias) {
     @try {
         NSError *err = nil;
         CHHapticEngine *engine = g_engine;
@@ -273,18 +331,19 @@ static BOOL bpp_ios_try_core_haptics(int cue, BOOL prepare_only) {
             }
             if (!g_engine_started) return NO;
         }
-        CHHapticPattern *pattern = bpp_ios_pattern_for(cue);
+        CHHapticPattern *pattern = bpp_ios_pattern_for(cue, scale, bias);
         if (!pattern) return NO;
-        if (prepare_only) return YES;
-
-        id<CHHapticPatternPlayer> player = [engine createPlayerWithPattern:pattern error:&err];
+        if (!players[cue]) players[cue] = [engine createPlayerWithPattern:pattern error:&err];
+        id<CHHapticPatternPlayer> player = players[cue];
         if (!player) return NO;
+        if (prepare_only) return YES;
         if ([player startAtTime:CHHapticTimeImmediate error:&err]) return YES;
 
         g_engine_started = NO;
+        ClearPlayers();
         if (![engine startAndReturnError:&err]) return NO;
         g_engine_started = YES;
-        player = [engine createPlayerWithPattern:pattern error:&err];
+        player = players[cue] = [engine createPlayerWithPattern:pattern error:&err];
         return player != nil && [player startAtTime:CHHapticTimeImmediate error:&err];
     } @catch (NSException *exception) {
         (void)exception;
@@ -307,6 +366,7 @@ static void bpp_ios_perform_uikit_fallback(int cue, BOOL prepare_only) {
             [g_rigid_gen impactOccurredWithIntensity:intensity];
             return;
         }
+        case HPStorageOpen: case HPStorageClose: case HPCardLand:
         case HPCardDrop:
         case HPSoftReject: {
             if (!g_soft_gen)
@@ -325,6 +385,7 @@ static void bpp_ios_perform_uikit_fallback(int cue, BOOL prepare_only) {
             [g_medium_gen impactOccurredWithIntensity:intensity];
             return;
         }
+        case HPBoardSlam: case HPSkillSlam: case HPHeavyHit:
         case HPImpactWin: {
             if (!g_heavy_gen)
                 g_heavy_gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
@@ -352,18 +413,23 @@ static void bpp_ios_perform_uikit_fallback(int cue, BOOL prepare_only) {
 void BPPHapticsSetActive(bool value) {
     active = value;
     fallback = false;
-    if (!active) g_engine_started = NO;
+    if (!active) { g_engine_started = NO; ClearPlayers(); }
 }
 
 void BPPHapticsPlay(HPCue cue, bool prepare) {
-    HPPattern pattern = HPWave(cue);
+    BPPHapticsBeat((HPBeat){.cue=cue, .scale=1}, prepare);
+}
+
+void BPPHapticsBeat(HPBeat beat, bool prepare) {
+    HPPattern pattern = HPWave(beat.cue);
     if (!active || !NSThread.isMainThread || !bpp_ios_app_active() || pattern >= HPPatternCount) return;
-    if (prepare && !g_engine_started) return;
-    if (bpp_ios_try_core_haptics(pattern, prepare)) {
+    if (bpp_ios_try_core_haptics(pattern, prepare, beat.scale, beat.bias)) {
+        if (!prepare) submitted = true;
         fallback = false;
         return;
     }
     g_engine_started = NO;
+    ClearPlayers();
     if (!fallback) BPPDebugLog(@"haptics", [NSString stringWithFormat:@"fallback pattern=%d supported=%d", pattern, g_core_supported]);
     fallback = true;
     bpp_ios_perform_uikit_fallback(pattern, prepare);

@@ -86,13 +86,15 @@ static bool Compatible(void) {
         !memcmp(code, expected, sizeof(expected));
 }
 
-BOOL BPPInstallPrivateVoidHook(const MethodInfo *method, void *replacement, void **originalSlot) {
+static BOOL InstallEntry(const MethodInfo *method, void *replacement, void **originalSlot, BOOL privateVoid) {
     if (!NSThread.isMainThread || !method || !replacement || !originalSlot || *originalSlot ||
         !BindUnity() || strcmp(health, "ok") ||
         !Region(method, 2 * sizeof(void *), VM_PROT_READ | VM_PROT_WRITE)) return NO;
-    const Type *result = unity.method_get_return_type(method);
-    if (!result || unity.class_from_type(result) != FindClass("System", "Void") ||
-        unity.method_get_flags(method, NULL) != 0x81) return NO; // private hidebysig
+    if (privateVoid) {
+        const Type *result = unity.method_get_return_type(method);
+        if (!result || unity.class_from_type(result) != FindClass("System", "Void") ||
+            unity.method_get_flags(method, NULL) != 0x81) return NO;
+    }
     void **entry = (void **)method;
     void *fn = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
     if (!fn || !Framework(fn) || !Region(fn, 4, VM_PROT_READ | VM_PROT_EXECUTE) ||
@@ -102,6 +104,14 @@ BOOL BPPInstallPrivateVoidHook(const MethodInfo *method, void *replacement, void
         return YES;
     __atomic_store_n(originalSlot, NULL, __ATOMIC_RELEASE);
     return NO;
+}
+
+BOOL BPPInstallPrivateVoidHook(const MethodInfo *method, void *replacement, void **originalSlot) {
+    return InstallEntry(method, replacement, originalSlot, YES);
+}
+
+BOOL BPPInstallAnimationHook(const MethodInfo *method, void *replacement, void **originalSlot) {
+    return InstallEntry(method, replacement, originalSlot, NO);
 }
 
 void BPPInstallRunMessageHooks(void) {

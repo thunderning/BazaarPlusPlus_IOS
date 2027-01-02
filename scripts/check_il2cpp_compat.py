@@ -322,6 +322,54 @@ CAVEAT = "静态指令序列存在，方法入口需运行时核验"
 # Required rows include the frame loop and interception points, even when
 # the native installer can safely abandon a hook on an incompatible build.
 CONTRACTS = {
+    "D1Presentation": {
+        "GameFrameCoordinator.m": """
+SearchOpponentTransition|TheBazaar.SearchOpponentTransition get_IsInTransition/0
+TheBazaar.Data get_NewDayTransitionController/0
+NewDayTransitionController|TheBazaar.NewDayTransitionController get_IsActive/0
+""",
+        "NotoFallback.m": """
+TheBazaar.Localization.NotoFontFallbackRuntime _configuration
+TheBazaar.Localization.FontFallbackConfiguration TryGetRuleForLocale/2
+TheBazaar.Localization.FontFallbackConfiguration+LocaleFallbackRule get_NotoSansFallbacksOrdered/0 get_NotoSerifFallbacksOrdered/0 MatchesLanguageCode/1 get_IsDefault/0
+UnityEngine.AddressableAssets.AssetReference get_Asset/0
+UnityEngine.Object op_Implicit/1
+TMPro.TMP_FontAsset get_atlasPopulationMode/0 get_isMultiAtlasTexturesEnabled/0 set_isMultiAtlasTexturesEnabled/1
+TMPro.AtlasPopulationMode Dynamic
+System.Type get_IsByRef/0
+""",
+    },
+    "D1Haptics": {
+        "HapticsObserver.m": """
+UnityEngine.Time get_frameCount/0 get_deltaTime/0
+TheBazaar.Events CardStoppedMoving ItemMoveCancelled CardDealtSimEvent CardEnchantedSimEvent CardFusedSimEvent EffectTriggered PlayerHealthChanged SandstormCountdownStarted SandstormStarted CombatantDied ?TournamentSpectateStarted ReplayStarted RecapStarted
+TheBazaar.EffectTriggeredEvent get_Data/0
+TheBazaar.PlayerHealthChangedEvent get_Update/0 get_CombatantId/0
+TheBazaar.CombatActionData get_SourceCard/0 HealthBefore HealthAfter
+BazaarGameShared.Infra.Messages.CombatSimEvents.CombatSimPlayerHealthAdjustment Amount DamageType IsCrit
+TheBazaar.CombatSimHandler get_SpeedMultiplier/0
+BoardManager get_SocketConnectionLost/0 get_IsRecapViewOpen/0 get_IsPlayingUpgradeOrFuseAnimation/0
+GameServiceManager get_GamePaused/0
+CardController boardSection CardAction/0 get_CardData/0
+ItemController OnEnchanted/0
+SkillController
+TheBazaar.SoundPortraitHandler SoundPortraitAppear/1
+TheBazaar.SoundRewardHandler PlayRewardAppear/1
+TheBazaar.BaseCardBoardAnimationController ?PlayCardDealVFX/2
+TheBazaar.Game.Cards.Animation.BaseCardRevealAnimationDriver Play/3
+TheBazaar.Game.Cards.CardVFXController PlayCardVFX/1 PlayCardUpgradeVFX/0
+TheBazaar.EncounterCardClickPresentation PlayClickPresentation/0
+UnityEngine.Playables.PlayableDirector get_state/0 get_playableAsset/0
+TheBazaar.SkillPurchaseAnimationDriver Play/3
+TheBazaar.SkillPresentationManager PlayUpdateImpact/1 get_SelectedPresentationType/0
+TheBazaar.Game.Cards.Animation.CardPlayerCarpetAnimationDriver Play/2
+TheBazaar.Game.Cards.Animation.CardStashAnimationDriver Play/1
+TheBazaar.HitStunAVFXMod StartHitStunFX/2
+TheBazaar.AbilityVFX projectile get_data/0
+Projectile get_TravelTime/0
+TheBazaar.LevelUpVisualController StartLevelUp/0 ShouldUseTimeMachine/0
+""",
+    },
     "RuntimeCore": {
         "UnityRuntime.m": """
 System.Delegate method_ptr invoke_impl method_code

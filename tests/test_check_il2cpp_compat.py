@@ -156,6 +156,7 @@ class CommandTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.app = self.root / "A.app"
         self.contract = {"Core": {"Source.m": "Old|Game.Outer+Inner FindFirstObjectByType/1|FindObjectOfType/1 字段"}}
+        self.d1_rows = compat.CONTRACTS["D1Haptics"]["HapticsObserver.m"]
         self.enterContext(patch.multiple(compat, CONTRACTS=self.contract, HISTORY_PATHS={},
                                          BINDINGS=["a"], GUARDED={"b": "Guard.m"}))
 
@@ -172,6 +173,26 @@ class CommandTests(unittest.TestCase):
         report = json.loads(out.getvalue())
         self.assertEqual(code, report["exitCode"])
         return report
+
+    def test_d1_deal_is_optional_but_battle_events_are_required(self):
+        self.install()
+        source = "HapticsObserver.m"
+        # Exercise the real rows against a partial 13334-style index.
+        rows = self.d1_rows
+        owners = {"TheBazaar.Events", "TheBazaar.BaseCardBoardAnimationController"}
+        rows = [line.split() for line in rows.splitlines() if line.split() and line.split()[0] in owners]
+        self.assertEqual(len(rows), 2)
+        self.contract["D1Haptics"] = {source: "\n".join(" ".join(row) for row in rows)}
+        index = compat.metadata(metadata(), {})
+        for owner, *members in rows:
+            index[owner] = [{m.lstrip("?") for m in members}]
+        index["TheBazaar.BaseCardBoardAnimationController"][0].remove("PlayCardDealVFX/2")
+        with patch.object(compat, "metadata", return_value=index):
+            report = self.run_json(self.app)
+            self.assertEqual(report["exitCode"], 2, report)
+            self.assertEqual(report["modules"]["D1Haptics"]["WARN"], 1)
+            index["TheBazaar.Events"][0].remove("EffectTriggered")
+            self.assertEqual(self.run_json(self.app)["exitCode"], 1)
 
     def test_app_and_flat(self):
         self.install(split=True)
