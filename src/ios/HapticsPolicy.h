@@ -19,7 +19,7 @@ typedef enum {
 
 typedef enum { HPUnknown, HPPlayer, HPOpponent } HPCombatant;
 typedef struct {
-    uint64_t sequence, last, hover, quietUntil, focusAfter, lastFrame;
+    uint64_t sequence, last, hover, quietUntil, focusAfter, lastFrame, nextMuteProbe;
     unsigned priority, deaths, frameMask;
     HPCombatant loser;
     HPCue banner;
@@ -59,7 +59,8 @@ typedef struct {
     struct { uint64_t id, until; } recent[16];
 } HPFrame;
 
-bool HPNeedsTick(const HPFrame *f, const HapticsPolicy *p, bool edges);
+bool HPNeedsTick(const HPFrame *f, HapticsPolicy *p, bool edges, uint64_t now);
+void HPExpireReveals(HPFrame *f, int32_t currentFrame);
 bool HPEnqueue(HPFrame *f, HPBeat beat);
 void HPSuppressCard(HPFrame *f, uint64_t id, uint64_t until);
 HPBeat HPAdvance(HPFrame *f, int32_t frame, double delta, uint64_t now,

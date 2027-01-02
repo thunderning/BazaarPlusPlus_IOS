@@ -34,12 +34,43 @@ static void testWaves(void) {
     assert(!HPAdvance(&f,4,120,1000,false,false,false,false).cue);
 }
 
+static void testMuteProbe(void) {
+    HPFrame f = {0};
+    HapticsPolicy p = {.muted=true};
+    assert(HPNeedsTick(&f,&p,false,0)); // initial safety check
+    for (uint64_t t=1; t<500; t++) assert(!HPNeedsTick(&f,&p,false,t));
+    assert(HPNeedsTick(&f,&p,false,500));
+    assert(!HPNeedsTick(&f,&p,false,501));
+    assert(HPNeedsTick(&f,&p,true,510)); // edge bypasses deadline
+    HPInterrupt(&p,false);
+    assert(HPInteraction(&p,HPTick,511,false)==HPTick);
+    HPFlush(&p,512,false,false);
+    for (uint64_t t=513; t<=1513; t++) assert(!HPNeedsTick(&f,&p,false,t));
+    HPInterrupt(&p,true);
+    assert(HPNeedsTick(&f,&p,false,1514));
+    assert(!HPNeedsTick(&f,&p,false,2013));
+    assert(HPNeedsTick(&f,&p,false,2014)); // connection recovered without an edge
+    HPInterrupt(&p,false);
+    assert(!p.muted && !HPNeedsTick(&f,&p,false,2015));
+}
+
+static void testRevealStateChange(void) {
+    HPFrame f = {0};
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPReveal,.frame=8,.remaining=120,.card=1}));
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPReveal,.frame=9,.remaining=120,.card=2}));
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPSlam,.frame=8,.remaining=400}));
+    HPExpireReveals(&f,9);
+    assert(!HPAdvance(&f,9,120,120,false,false,false,false).cue && f.count==2);
+    assert(HPAdvance(&f,10,120,240,false,false,false,false).card==2);
+    assert(HPAdvance(&f,11,160,400,false,false,false,false).cue==HPSlam);
+}
+
 static void testFrames(void) {
     HPFrame f = {0};
     HapticsPolicy p = {0};
-    assert(!HPNeedsTick(&f,&p,false) && HPNeedsTick(&f,&p,true));
+    assert(!HPNeedsTick(&f,&p,false,0) && HPNeedsTick(&f,&p,true,0));
     p.deaths = 1;
-    assert(HPNeedsTick(&f,&p,false));
+    assert(HPNeedsTick(&f,&p,false,0));
     p.deaths = 0;
     assert(!HPEnqueue(&f,(HPBeat){.cue=HPNone}));
     assert(!HPEnqueue(&f,(HPBeat){.cue=HPCueCount}));
@@ -47,7 +78,7 @@ static void testFrames(void) {
     assert(!HPEnqueue(&f,(HPBeat){.cue=HPSlam,.remaining=-1}));
     assert(!HPEnqueue(&f,(HPBeat){.cue=HPSlam,.scale=INFINITY}));
     assert(HPEnqueue(&f,(HPBeat){.cue=HPSlam,.remaining=667,.frame=10}));
-    assert(HPNeedsTick(&f,&p,false));
+    assert(HPNeedsTick(&f,&p,false,0));
     assert(!HPAdvance(&f,10,300,0,false,false,false,false).cue);
     assert(!HPAdvance(&f,11,999,500,false,false,false,false).cue);
     assert(!HPAdvance(&f,11,200,600,false,false,false,false).cue);
@@ -55,7 +86,7 @@ static void testFrames(void) {
     assert(!HPAdvance(&f,13,NAN,900,false,false,false,false).cue);
     assert(f.queue[0].remaining==167);
     assert(HPAdvance(&f,14,167,1100,false,false,false,false).cue==HPSlam);
-    assert(!HPNeedsTick(&f,&p,false));
+    assert(!HPNeedsTick(&f,&p,false,1100));
     assert(HPEnqueue(&f,(HPBeat){.cue=HPLevelBurst,.remaining=1417}));
     assert(!HPAdvance(&f,15,1,1111,true,false,false,false).cue && !f.count);
     for (int j=1;j<=HPQueueCapacity;j++)
@@ -94,6 +125,8 @@ static void testBattle(void) {
 
 int main(void) {
     testWaves();
+    testMuteProbe();
+    testRevealStateChange();
     testFrames();
     testBattle();
     for (int j = HPOpen; j < HPCueCount; j++) assert(HPWave(j) < HPPatternCount);

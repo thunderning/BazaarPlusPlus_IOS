@@ -130,10 +130,21 @@ static int Rank(HPCue cue) {
     }
 }
 
-bool HPNeedsTick(const HPFrame *f, const HapticsPolicy *p, bool edges) {
+bool HPNeedsTick(const HPFrame *f, HapticsPolicy *p, bool edges, uint64_t now) {
     bool hasFrameWork = f->count || p->banner || p->deaths || p->frameMask || p->animating;
     bool needsEdgeChecks = edges || p->levelActive;
-    return hasFrameWork || needsEdgeChecks;
+    if (!hasFrameWork && !needsEdgeChecks && (!p->muted || now < p->nextMuteProbe)) return false;
+    if (p->muted) p->nextMuteProbe = now + 500;
+    return true;
+}
+
+void HPExpireReveals(HPFrame *f, int32_t currentFrame) {
+    // New-state callbacks may enqueue before the first render of that state.
+    // HPAdvance compacts cancelled entries and the caller releases their handles.
+    for (unsigned i = 0; i < f->count; i++) {
+        HPBeat *b = &f->queue[i];
+        if (b->cue == HPReveal && b->frame != currentFrame) b->cue = HPNone;
+    }
 }
 
 bool HPEnqueue(HPFrame *f, HPBeat b) {

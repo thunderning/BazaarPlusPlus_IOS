@@ -30,6 +30,7 @@ unsigned BPPHapticsListenerCount(void) { return listeners; }
 static uint64_t Now(void) { return (uint64_t)(CACurrentMediaTime() * 1000); }
 
 static void Interrupt(BOOL muted) {
+    if (muted) BPPHapticsCancelPlaying();
     CancelBeats();
     dragging = NO;
     HPInterrupt(&policy, muted);
@@ -40,6 +41,8 @@ static void Interrupt(BOOL muted) {
 
 void BPPHapticsSilence(void) {
     if (!policy.muted || beats.count) Interrupt(YES);
+    else BPPHapticsCancelPlaying();
+    policy.nextMuteProbe = 0; // Recheck immediately after the replay/transition guard clears.
 }
 
 void BPPHapticsActivate(BOOL foreground) {
@@ -733,8 +736,8 @@ void BPPHapticsTick(GameFrameSnapshot *frame) {
             InstallAnimations();
             ReadScheme();
         }
-        BOOL edge = combat != frame.combat || changing != frame.changing ||
-            lastState != (uintptr_t)frame.appState;
+        BOOL stateChanged = lastState != (uintptr_t)frame.appState;
+        BOOL edge = combat != frame.combat || changing != frame.changing || stateChanged;
         lastState = (uintptr_t)frame.appState;
         combat = frame.combat;
         changing = frame.changing;
@@ -743,9 +746,10 @@ void BPPHapticsTick(GameFrameSnapshot *frame) {
             return;
         }
         uint64_t now = Now();
-        BOOL sample = now <= sampleUntil || dragging || hover || pressed || armed ||
-            focused != (frame.primaryVisible ? (uintptr_t)frame.primaryCurrentCard : 0);
-        if (!HPNeedsTick(&beats,&policy,edge || sample || policy.muted || confirmEnable || lost || syncing)) return;
+        // ObserveUI cannot update focused while muted. A visible card is not a recurring edge.
+        BOOL sample = now <= sampleUntil || (!policy.muted && (dragging || hover || pressed || armed ||
+            focused != (frame.primaryVisible ? (uintptr_t)frame.primaryCurrentCard : 0)));
+        if (!HPNeedsTick(&beats, &policy, edge || sample || confirmEnable, now)) return;
         Object *board = Singleton("BoardManager");
         lost = Flag(board,"get_SocketConnectionLost");
         syncing = UnityUnboxBool(UnityStaticGetter(FindClass("TheBazaar","AppState"),"get_IsSyncingRun"));
@@ -772,6 +776,8 @@ void BPPHapticsTick(GameFrameSnapshot *frame) {
         if (cue && policy.banner) BPPHapticsPlay(policy.banner, true);
         Emit(cue);
         if (!beats.count && !death) return;
+        int32_t currentFrame = GameFrame();
+        if (stateChanged && !combat) HPExpireReveals(&beats, currentFrame);
         GCHandle handles[HPQueueCapacity];
         unsigned n = 0;
         for (unsigned j = 0; j < beats.count; j++) {
@@ -788,7 +794,7 @@ void BPPHapticsTick(GameFrameSnapshot *frame) {
         float dt = 0;
         BOOL timed = UnityUnboxFloat(UnityStaticGetter(FindClass("UnityEngine","Time"),"get_deltaTime"), &dt);
         if (!timed || !isfinite(dt) || dt < 0) { CancelBeats(); return; }
-        HPBeat beat = HPAdvance(&beats,GameFrame(),dt*1000.,now,combat,paused,death && !policy.loser,
+        HPBeat beat = HPAdvance(&beats,currentFrame,dt*1000.,now,combat,paused,death && !policy.loser,
                                 death || cue || now < policy.quietUntil);
         for (unsigned j = 0; j < n; j++) {
             BOOL retained = NO;

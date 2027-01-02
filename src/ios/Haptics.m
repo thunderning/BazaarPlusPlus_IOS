@@ -16,7 +16,28 @@ static CHHapticPattern *g_patterns[HPPatternCount];
 static id<CHHapticPatternPlayer> players[HPPatternCount];
 static float scales[HPPatternCount], biases[HPPatternCount];
 
+// A submitted pattern can still have delayed pulses after the frame queue drains.
+static bool submitted;
+
+static void StopPlayer(id<CHHapticPatternPlayer> player) {
+    if (!player) return;
+    @try {
+        NSError *err = nil;
+        if (![player stopAtTime:CHHapticTimeImmediate error:&err])
+            BPPDebugLog(@"haptics", @"stop=failed");
+    } @catch (NSException *exception) {
+        BPPDebugLog(@"haptics", @"stop=exception");
+    }
+}
+
+void BPPHapticsCancelPlaying(void) {
+    if (!submitted) return;
+    submitted = false;
+    for (int i = 0; i < HPPatternCount; i++) StopPlayer(players[i]);
+}
+
 static void ClearPlayers(void) {
+    BPPHapticsCancelPlaying();
     for (int i = 0; i < HPPatternCount; i++) players[i] = nil;
 }
 
@@ -104,6 +125,7 @@ static CHHapticEvent *Modulated(float scale, float bias, double time, float inte
 static CHHapticPattern *bpp_ios_pattern_for(int cue, float scale, float bias) {
     if (cue < 0 || cue >= HPPatternCount) return nil;
     if (g_patterns[cue] && scales[cue] == scale && biases[cue] == bias) return g_patterns[cue];
+    if (submitted) StopPlayer(players[cue]);
     players[cue] = nil;
     g_patterns[cue] = nil;
     scales[cue] = scale;
@@ -402,6 +424,7 @@ void BPPHapticsBeat(HPBeat beat, bool prepare) {
     HPPattern pattern = HPWave(beat.cue);
     if (!active || !NSThread.isMainThread || !bpp_ios_app_active() || pattern >= HPPatternCount) return;
     if (bpp_ios_try_core_haptics(pattern, prepare, beat.scale, beat.bias)) {
+        if (!prepare) submitted = true;
         fallback = false;
         return;
     }
