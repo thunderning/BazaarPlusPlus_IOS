@@ -1,5 +1,7 @@
 #import "DisplayTuning.h"
 #import "NetworkLatency.h"
+#import "NativePresentation.h"
+#import "HapticsObserver.h"
 #import "QoL.h"
 #import "OverlayLayoutMath.h"
 #import "AudioBankSupervisor.h"
@@ -570,7 +572,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     NSString *dataLoadingReason = nil;
     BOOL dataLoadingCovering = LoadingControllerCoversScreen(dataLoading, &dataLoadingReason);
     Object *newDay = UnityStaticProperty(data, "NewDayTransitionController");
-    BOOL newDayActive = newDay && UnityIsActiveInHierarchy(newDay) && UnityUnboxBool(Get(newDay, "get_IsActive"));
+    BOOL newDayActive = newDay && UnityUnboxBool(Get(newDay, "get_IsActive"));
 
     ClassInfo *searchType = FindClassIn2("", "TheBazaar", "SearchOpponentTransition");
     BOOL searchStaticTrans = NO;
@@ -581,7 +583,8 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
             searchStaticTrans = YES;
         }
     }
-    BOOL staticActive = newDayActive || searchStaticTrans || dataLoadingCovering;
+    BOOL covered = BPPHudCovered(searchStaticTrans, newDayActive);
+    BOOL staticActive = covered || dataLoadingCovering;
 
     BOOL canScan = isLowFreq && GameFrameScheduleCanScanTransitions(&_scheduler, now,
         GameFrameHashCString(sceneName.UTF8String), (uintptr_t)appState, staticActive);
@@ -619,9 +622,9 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         }
     }
 
-    if (newDayActive) {
+    if (covered) {
         if (didScan) GameFrameScheduleNoteTransitionScan(&_scheduler, now, YES);
-        if (outReason) *outReason = @"new_day";
+        if (outReason) *outReason = newDayActive ? @"new_day" : @"search_opp";
         return YES;
     }
 
@@ -638,11 +641,6 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     }
 
     if (searchType) {
-        if (searchStaticTrans) {
-            if (didScan) GameFrameScheduleNoteTransitionScan(&_scheduler, now, YES);
-            if (outReason) *outReason = @"search_opp";
-            return YES;
-        }
         if (![self isSlotAlive:&_searchTransitionHandle] && canScan) didScan = YES;
         Object *search = [self cachedObjectInSlot:&_searchTransitionHandle type:searchType allowSearch:canScan];
         if (search && UnityIsActiveInHierarchy(search) &&
@@ -841,6 +839,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     // No stale Unity references from the lobby. Only the replay driver and clock
     // consume this sample. The full path resumes as soon as return starts.
     if (NativeReplayReducedFrame()) {
+        BPPHapticsSilence();
         BPPAudioBankReset();
         BPPDisplayTick(FindAllObjects, now, BPPProtected, 0);
         BPPRankDisplayTick(false, false, false, now, NULL);
@@ -925,6 +924,7 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
         (isInCombat || isReplay || (anchorAvailable && self.settingsInRun));
 
     GameFrameSnapshot *snap = self.snapshot;
+    BOOL refreshHud = BPPHudRefresh(plan.isLowFreq, changing, snap.changing);
     snap.now = now;
     snap.isLowFreq = plan.isLowFreq;
     snap.isFallbackTick = plan.isFallback;
@@ -970,8 +970,10 @@ static BOOL LoadingControllerCoversScreen(Object *loading, NSString * __autorele
     BPPCombatStatusTick(plan.isFallback, hasPopup, inspecting, changing || replayGuard, endOfRun,
         clockInRunReady, inGameScene && isReplay, inGameScene && isInCombat, now);
 
+    if (replayGuard) BPPHapticsSilence();
+    if (refreshHud) [self updateShortcutHudWithSnapshot:snap anchor:anchor];
     if (plan.isLowFreq) {
-        [self updateShortcutHudWithSnapshot:snap anchor:anchor];
+        if (!changing && !replayGuard) BPPFontTick(activeScene, now);
         [[CoreWebHost sharedHost] setInRun:(role != nil || isInCombat || self.settingsInRun)];
     }
 

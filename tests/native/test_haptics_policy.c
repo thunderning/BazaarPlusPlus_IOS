@@ -1,7 +1,102 @@
 #include "HapticsPolicy.h"
 #include <assert.h>
 
+#include <math.h>
+
+static HPCue fire(HPFrame *f, HPCue cue, uint64_t now, bool combat) {
+    assert(HPEnqueue(f, (HPBeat){.cue=cue}));
+    return HPAdvance(f, f->frame+1, 16, now, combat, false, false, false).cue;
+}
+
+static void testWaves(void) {
+    HPFrame f = {0};
+    assert(fire(&f,HPPortrait,0,false) == HPPortrait);
+    assert(!fire(&f,HPPortrait,99,false));
+    assert(fire(&f,HPLand,99,false) == HPLand);
+    assert(fire(&f,HPPortrait,100,false) == HPPortrait);
+    assert(!fire(&f,HPLand,183,false));
+    assert(fire(&f,HPReward,184,false) == HPReward);
+    assert(fire(&f,HPPortrait,200,false) == HPPortrait);
+    assert(!fire(&f,HPPortrait,300,false));
+    for (int j=0;j<4;j++) assert(fire(&f,HPLand,310+j*85,false) == HPLand);
+    assert(!fire(&f,HPLand,1499,false));
+    assert(fire(&f,HPPortrait,1500,false) == HPPortrait);
+    assert(fire(&f,HPLand,1599,false) == HPLand);
+    f = (HPFrame){0};
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPDeal,.card=100}));
+    assert(HPAdvance(&f,1,0,0,false,false,false,false).cue==HPDeal);
+    for (int j=0;j<2;j++) {
+        assert(HPEnqueue(&f,(HPBeat){.cue=HPLand,.card=100}));
+        assert(HPAdvance(&f,2+j,0,259+j,false,false,false,false).cue==(j ? HPLand : HPNone));
+    }
+    HPSuppressCard(&f,101,1300);
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPReveal,.card=101,.remaining=120}));
+    assert(!HPAdvance(&f,4,120,1000,false,false,false,false).cue);
+}
+
+static void testFrames(void) {
+    HPFrame f = {0};
+    HapticsPolicy p = {0};
+    assert(!HPNeedsTick(&f,&p,false) && HPNeedsTick(&f,&p,true));
+    p.deaths = 1;
+    assert(HPNeedsTick(&f,&p,false));
+    p.deaths = 0;
+    assert(!HPEnqueue(&f,(HPBeat){.cue=HPNone}));
+    assert(!HPEnqueue(&f,(HPBeat){.cue=HPCueCount}));
+    assert(!HPEnqueue(&f,(HPBeat){.cue=HPSlam,.remaining=NAN}));
+    assert(!HPEnqueue(&f,(HPBeat){.cue=HPSlam,.remaining=-1}));
+    assert(!HPEnqueue(&f,(HPBeat){.cue=HPSlam,.scale=INFINITY}));
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPSlam,.remaining=667,.frame=10}));
+    assert(HPNeedsTick(&f,&p,false));
+    assert(!HPAdvance(&f,10,300,0,false,false,false,false).cue);
+    assert(!HPAdvance(&f,11,999,500,false,false,false,false).cue);
+    assert(!HPAdvance(&f,11,200,600,false,false,false,false).cue);
+    assert(!HPAdvance(&f,12,200,800,false,true,false,false).cue);
+    assert(!HPAdvance(&f,13,NAN,900,false,false,false,false).cue);
+    assert(f.queue[0].remaining==167);
+    assert(HPAdvance(&f,14,167,1100,false,false,false,false).cue==HPSlam);
+    assert(!HPNeedsTick(&f,&p,false));
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPLevelBurst,.remaining=1417}));
+    assert(!HPAdvance(&f,15,1,1111,true,false,false,false).cue && !f.count);
+    for (int j=1;j<=HPQueueCapacity;j++)
+        assert(HPEnqueue(&f,(HPBeat){.cue=HPHit,.remaining=j}));
+    assert(!HPEnqueue(&f,(HPBeat){.cue=HPSlam}));
+    assert(!HPAdvance(&f,16,10,1122,true,false,true,false).cue && !f.count);
+    assert(!HPEnqueue(&f,(HPBeat){.cue=HPHit}));
+}
+
+static void testBattle(void) {
+    HPFrame f = {0};
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPTrigger}));
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPStormTick}));
+    assert(fire(&f,HPCritical,0,true)==HPCritical);
+    assert(!fire(&f,HPTrigger,119,true));
+    assert(fire(&f,HPTrigger,120,true)==HPTrigger);
+    assert(!fire(&f,HPCritical,219,true));
+    assert(fire(&f,HPCritical,220,true)==HPCritical);
+    assert(!fire(&f,HPFastTrigger,419,true));
+    assert(fire(&f,HPFastTrigger,420,true)==HPFastTrigger);
+    assert(fire(&f,HPStormTick,540,true)==HPStormTick);
+    assert(!fire(&f,HPStormTick,989,true));
+    assert(fire(&f,HPStormTick,990,true)==HPStormTick);
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPCountdown}));
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPStorm}));
+    assert(fire(&f,HPHit,1000,true)==HPHit && f.count==1);
+    assert(HPAdvance(&f,20,16,1016,true,false,false,false).cue==HPStorm);
+    assert(!HPEnqueue(&f,(HPBeat){.cue=HPCountdown}));
+    assert(!fire(&f,HPHit,1349,true));
+    assert(fire(&f,HPHit,1350,true)==HPHit);
+    f = (HPFrame){0};
+    assert(HPEnqueue(&f,(HPBeat){.cue=HPCountdown}));
+    assert(!HPAdvance(&f,30,500,1850,true,false,false,true).cue);
+    assert(!HPAdvance(&f,31,101,1951,true,false,false,false).cue && !f.count);
+}
+
 int main(void) {
+    testWaves();
+    testFrames();
+    testBattle();
+    for (int j = HPOpen; j < HPCueCount; j++) assert(HPWave(j) < HPPatternCount);
     const HPPattern expected[] = {HPSoftTick, HPButtonTap, HPEventSelect, HPCardDrop,
         HPCoinClink, HPReroll, HPSoftReject, HPUpgradeSpark, HPUpgradeSpark, HPImpactWin,
         HPImpactLoss, HPSoftTick, HPVictory, HPDefeat};

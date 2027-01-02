@@ -2,6 +2,7 @@
 #import "GameFrameCoordinator.h"
 #import "Haptics.h"
 
+void BPPHapticsSilence(void);
 void BPPHapticsTick(GameFrameSnapshot *frame);
 void BPPHapticsActivate(BOOL foreground);
 void BPPHapticsTouchBegan(void);

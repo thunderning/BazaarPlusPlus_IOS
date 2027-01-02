@@ -5,12 +5,16 @@
 // Logical cues share the upstream upgrade and soft-tick patterns.
 typedef enum {
     HPNone, HPTick, HPConfirm, HPImpact, HPDrop, HPAcquire, HPHeavy, HPReject,
-    HPUpgrade, HPLevelUp, HPCombatWin, HPCombatLoss, HPSlot, HPVictoryBanner, HPDefeatBanner
+    HPUpgrade, HPLevelUp, HPCombatWin, HPCombatLoss, HPSlot, HPVictoryBanner, HPDefeatBanner,
+    HPOpen, HPClose, HPLand, HPPortrait, HPDeal, HPReward, HPReveal, HPSlam, HPSkill,
+    HPHit, HPTrigger, HPCritical, HPStormTick, HPCountdown, HPStorm, HPFlash, HPFusion,
+    HPLevelBurst, HPFastTrigger, HPCueCount
 } HPCue;
 
 typedef enum {
     HPSoftTick, HPButtonTap, HPEventSelect, HPCardDrop, HPCoinClink, HPReroll,
-    HPUpgradeSpark, HPSoftReject, HPImpactWin, HPImpactLoss, HPVictory, HPDefeat, HPPatternCount
+    HPUpgradeSpark, HPSoftReject, HPImpactWin, HPImpactLoss, HPVictory, HPDefeat,
+    HPStorageOpen, HPStorageClose, HPCardLand, HPBoardSlam, HPSkillSlam, HPHeavyHit, HPPatternCount
 } HPPattern;
 
 typedef enum { HPUnknown, HPPlayer, HPOpponent } HPCombatant;
@@ -33,3 +37,30 @@ void HPResult(HapticsPolicy *p, HPCombatant winner, HPCombatant loser, bool draw
 void HPDeath(HapticsPolicy *p, HPCombatant dead);
 void HPEndCombat(HapticsPolicy *p);
 HPCue HPFlush(HapticsPolicy *p, uint64_t now, bool bannerAnimating, bool paused);
+
+enum { HPQueueCapacity = 12, DefaultPortraitAppearCooldownMs = 100 };
+typedef struct {
+    HPCue cue;
+    double remaining;
+    int32_t frame;
+    uint64_t card;
+    float scale, bias;
+    uintptr_t guard;
+    enum { HPAny, HPCarpet, HPStash } action;
+} HPBeat;
+
+typedef struct {
+    HPBeat queue[HPQueueCapacity];
+    unsigned count;
+    int32_t frame;
+    bool sampled, finished, stormStarted;
+    uint64_t after[HPCueCount], lightAfter, waveStart[3];
+    unsigned waveCount[3], nextCard;
+    struct { uint64_t id, until; } recent[16];
+} HPFrame;
+
+bool HPNeedsTick(const HPFrame *f, const HapticsPolicy *p, bool edges);
+bool HPEnqueue(HPFrame *f, HPBeat beat);
+void HPSuppressCard(HPFrame *f, uint64_t id, uint64_t until);
+HPBeat HPAdvance(HPFrame *f, int32_t frame, double delta, uint64_t now,
+                 bool combat, bool paused, bool outcome, bool blocked);
